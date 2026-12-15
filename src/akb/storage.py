@@ -1,5 +1,4 @@
 import json
-import os
 import sqlite3
 import stat
 from contextlib import contextmanager
@@ -9,7 +8,7 @@ from typing import Iterator
 
 from akb.errors import AKBError
 from akb.importers.instagram import ImportResult, merge_post
-from akb.paths import managed_child
+from akb.paths import file_lock, managed_child
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -314,20 +313,5 @@ def candidates(connection: sqlite3.Connection, limit: int, now: float) -> list[s
 def processor_lock(workspace: Path) -> Iterator[None]:
     workspace.mkdir(parents=True, exist_ok=True)
     path = managed_child(workspace, "process.lock")
-    with path.open("a+b") as handle:
-        handle.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise AKBError(
-                "Another process or cleanup command is active in this workspace."
-            ) from None
-        # The OS releases the lock on close, including after interruption.
+    with file_lock(path, "Another process or cleanup command is active in this workspace."):
         yield

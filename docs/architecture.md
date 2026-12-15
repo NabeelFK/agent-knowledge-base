@@ -59,11 +59,21 @@ Cleanup builds a list of files that match AKB's own names, then deletes exactly 
 
 Obsidian renders the structured record as a categorized note with readable excerpts, dedicated literal blocks, and local evidence links. Source isolation checks can use `scripts/isolation_audit.py` to compare vault content hashes and explicitly named database files. The inventory skips symlinks, junctions and known volatile Obsidian workspace/cache paths, and reports added, removed, and modified paths.
 
+## Configuration
+
+`config.py` builds the typed runtime configuration from the shared schema in `config_schema.py`. Each setting defines its file representation, default, validation, override sources and impact. The loader and `ConfigurationService` use the same resolution rules for persistent and effective values. Unknown TOML fields stay in the file and outside runtime settings. The ordered scope fingerprint identifies a set of effective relevance preferences for later comparison.
+
+`ConfigurationService` provides schema descriptions, inspection, offline validation, batch edits, resets and topic operations. It prepares an in-process change object and a structured preview before applying any change. Callers can review the preview and check authorization before invoking `apply`. The CLI handles argument parsing and output. A future terminal wizard or local MCP interface can call the same service directly.
+
+The writer serializes the types in the schema and verifies the full edited document using `tomllib`. It replaces targeted assignments and preserves text elsewhere. Persistence uses an operating-system lock, compares the preview revision with the current file, and publishes a flushed temporary file within the same directory. Configuration commands do not open the workspace database. [Configuration reference](configuration.md)
+
 ## Modules
 
 | Module in `src/akb/` | Responsibility |
 | --- | --- |
-| `cli.py`, `config.py` | Commands and validated TOML or environment settings |
+| `cli.py`, `config_cli.py` | Command parsing and configuration output |
+| `config.py`, `config_schema.py`, `config_service.py` | Supported settings, typed runtime configuration, inspection and previews |
+| `config_edit.py`, `config_file.py` | Verified TOML edits and local file persistence |
 | `importers/instagram.py`, `storage.py` | Export parsing, SQLite state, workspace lock |
 | `commands.py`, `library.py` | Knowledge commands and validated manual imports |
 | `queries.py` | Reading commands, text and JSON output |

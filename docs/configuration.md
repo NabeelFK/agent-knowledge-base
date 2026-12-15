@@ -1,8 +1,62 @@
 # Configuration and troubleshooting
 
-AKB reads `config.toml` in the current directory if present. Pass `akb --config <file> <command>` to use another UTF-8 TOML file. Paths from that file are relative to its directory. The default workspace is `.akb` relative to the config directory or current directory when the config is absent. The vault path is optional. The default Whisper path is `<workspace>/models/ggml-small.en.bin`.
+AKB reads `config.toml` in the current directory if present. Pass `akb --config <file> <command>` to select an independent workspace configuration. With no file, AKB uses its built-in defaults. A command to edit configuration can create the selected file in an existing directory. Start from [config.example.toml](../config.example.toml) for direct editing.
 
-Environment variables `AKB_WORKSPACE`, `AKB_VAULT`, and `AKB_MODEL` override file settings. Relative environment paths are based on the current directory. Global `--workspace` overrides the workspace environment value and `init --vault` overrides the configured vault. AKB does not auto-load `.env` files. Windows paths in TOML can use forward slashes or single-quoted literal strings. Start from [config.example.toml](../config.example.toml).
+## Inspect, validate and edit
+
+```text
+akb config show --json
+akb config get ollama.model
+akb config describe media.frame_rate
+akb config validate --json
+akb config set media.frame_rate 0.5 --dry-run --json
+akb config set media.frame_rate 0.5
+akb config reset media.frame_rate
+```
+
+Use dotted keys such as `paths.vault` or `retention.video`. The schema lists each key's type, description, default, constraints, applicable override, and whether it affects processing, filesystem access, a service or future relevance decisions. `config describe` reads the schema independently of the TOML file. `config show` includes derived locations and model selections, such as the database at `<workspace>/state.sqlite3`, the default Whisper weights at `<workspace>/models/ggml-small.en.bin`, and the Ollama vision model fallback.
+
+Use `true` or `false` for booleans and literal values for strings, paths and enumerated settings. Lists passed to `config set` use a JSON array of strings. On Windows PowerShell 5.1, the `config topics` commands avoid passing embedded JSON quotes. To unset a value, use `config reset <key>`. Reset removes the assignment so the built-in default applies unless a higher layer supplies a value.
+
+### Precedence
+
+| Priority | Layer | Resolution |
+| --- | --- | --- |
+| 1 | Built-in defaults | The default workspace is `.akb` relative to the selected configuration file. The vault is optional. |
+| 2 | UTF-8 TOML | Relative paths start at the resolved file's directory. Windows paths can use forward slashes or single-quoted literal strings. |
+| 3 | Environment | Nonempty `AKB_WORKSPACE`, `AKB_VAULT`, and `AKB_MODEL` override `paths.workspace`, `paths.vault`, and `whisper.model`. Relative values start at the current directory. AKB does not load `.env` files. |
+| 4 | Runtime options | Global `--workspace`, `init --vault` and `extract --ocr-device` apply to one invocation. Relative CLI paths start at the current directory. |
+
+`config show` and `config get` report `configured` as the literal TOML value, or `null` when absent. `effective` is the resolved value from the layer named by `origin`. Use `akb --workspace <path> config show` to inspect a workspace runtime override. File edits never persist environment or runtime values. If a runtime layer masks the saved change, the preview identifies it.
+
+Changing `paths.workspace` selects the database and artifacts at that location for later commands. Changing `paths.vault` selects the destination for later note writes. A configuration edit itself leaves existing files in place.
+
+### Knowledge interests
+
+```text
+akb config topics list
+akb config topics add "SEO" "Blender"
+akb config topics remove "Photography" --dry-run
+akb config topics remove "Photography"
+akb config topics replace "Education" "Photography" "Copywriting"
+akb config topics reset
+```
+
+The scope accepts 1 to 20 topics in the user's own words, with up to 100 characters each. AKB trims surrounding whitespace, matches duplicates and removals case-insensitively, and keeps the first spelling and original order. Removing the last topic is invalid. Reset restores the built-in topics. A scope change affects future classification and explicit reprocessing. It leaves existing knowledge, original sources, evidence, acquired resources and manual relevance decisions in place.
+
+### Validation and previews
+
+`config validate` checks known fields, ranges, paths, loopback HTTP endpoints, list items and related settings such as Ollama's output limit and context. Unknown fields produce a warning and are preserved. A valid configuration can also report unavailable optional executables, absent weights, additional setup or unusual settings. The command uses local filesystem checks. Use `akb doctor` for capability probes and `akb doctor --intelligence` for an explicit Ollama and OCR check. These probes are separate from configuration validation.
+
+Use `--dry-run` with `set`, `reset` or a topic edit to review the old and new persistent and effective values, overrides, setting impact and warnings. Dry runs leave the configuration file, vault and processing workspace untouched. Configuration commands perform no downloads, inference, source processing or database operations. JSON uses the same versioned output convention as retrieval. Exit status 0 indicates success, 2 indicates invalid input, invalid configuration or a stale preview, and 1 indicates a file or operation failure.
+
+### File compatibility and safety
+
+Writes target a regular local file in an existing directory. AKB refuses links, junctions, read-only files and unsafe Windows device or share paths. The writer validates the proposed TOML and verifies that only the requested values changed. It preserves unrelated comments, formatting, sections and unknown values. For a complex layout such as an inline table, edit the file directly if AKB declines the targeted edit. Use direct editing to repair malformed TOML or invalid existing settings. Reads accept files up to 1 MiB and targeted edits accept files up to 256 KiB.
+
+An actual write uses a directory-local lock, checks the file again and publishes a flushed same-directory staging file. An existing file is atomically replaced. Saving an identical assignment leaves the file untouched. A concurrent edit detected after preview requires a fresh preview. If an interrupted process leaves a `.akb-config-*.tmp` file, the complete configuration is still the selected TOML file. Remove the staging file only after confirming no configuration writer is active.
+
+## Workspace and tools
 
 - `[media].frame_rate` accepts 0.01 to 10 frames per second. The default is 1 and frames retain the decoded video dimensions.
 - `[media].pace_seconds` accepts 2 to 300 seconds between downloader operations. The default is 3.

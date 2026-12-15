@@ -39,6 +39,14 @@ def loopback_endpoint(value: str) -> str:
     return f"http://{literal}:{port if port is not None else 11434}"
 
 
+def validate_model_name(model: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
+        raise AKBError("Invalid Ollama model name.")
+    lower = model.lower()
+    if re.search(r"(?:[:/-])cloud\b|^cloud\b", lower) or lower.startswith("ollama.com/"):
+        raise AKBError("Cloud Ollama models are disabled.")
+
+
 def strict_json(text: str | bytes) -> object:
     def unique(pairs: list[tuple[str, object]]) -> dict:
         result = {}
@@ -99,11 +107,7 @@ class Ollama:
 
     def check(self, model: str, *, vision: bool = False) -> dict:
         if model not in self.checked:
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
-                raise AKBError("Invalid Ollama model name.")
-            lower = model.lower()
-            if re.search(r"(?:[:/-])cloud\b|^cloud\b", lower) or lower.startswith("ollama.com/"):
-                raise AKBError("Cloud Ollama models are disabled.")
+            validate_model_name(model)
             models = self.request("/api/tags").get("models")
             if not isinstance(models, list):
                 raise AKBError("Ollama model list is malformed.")

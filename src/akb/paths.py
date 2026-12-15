@@ -1,5 +1,7 @@
+import os
 import re
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 from akb.errors import AKBError
@@ -17,6 +19,25 @@ def source_key(shortcode: str) -> str:
 
 def linked(path: Path) -> bool:
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+
+@contextmanager
+def file_lock(path: Path, busy_message: str):
+    """Keep a lock on a stable file. The OS releases it when the handle closes."""
+    with path.open("a+b") as handle:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise AKBError(busy_message) from None
+        yield
 
 
 def managed_file(root: Path, relative: str) -> Path:

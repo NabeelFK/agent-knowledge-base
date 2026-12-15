@@ -41,6 +41,8 @@ config.toml
 config.yaml
 config.yml
 config.local.*
+.akb-config.lock
+.akb-config-*.tmp
 *.local.toml
 *.local.yaml
 *.local.yml

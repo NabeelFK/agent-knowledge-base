@@ -80,6 +80,20 @@ Configure `paths.vault` or `AKB_VAULT` before requesting notes. With `--no-downl
 
 The setup scripts create or reuse a project virtual environment. The package build may fetch its Python build backend. Use `-Dev` on PowerShell or `--dev` on POSIX to include Ruff. The vault-only wrappers are `scripts/setup-vault.ps1 -Vault <path>` and `sh scripts/setup-vault.sh <path>`.
 
+## Configure AKB
+
+Edit `config.toml` directly or use the offline configuration commands. Use `--config <file>` before the command to select a different file.
+
+```text
+akb config show
+akb config get paths.workspace --json
+akb config set media.frame_rate 0.5 --dry-run
+akb config topics replace "Marketing" "Photography"
+akb config validate
+```
+
+Topic changes apply to future relevance decisions. Existing sources, evidence and your relevance corrections stay available. [Configuration reference](docs/configuration.md)
+
 ## Extract Reel media
 
 Copy [config.example.toml](config.example.toml) to `config.toml` to set machine-local paths. Use `AKB_MODEL` or `[whisper].model` for a previously downloaded model. `akb model verify` verifies it offline. The following commands assume `akb` is on PATH. You can also use the virtual-environment executable shown above.

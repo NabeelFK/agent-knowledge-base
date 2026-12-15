@@ -1,3 +1,6 @@
+# Copy to config.toml, use --config to select another file, or create a file with akb config set.
+# Run akb config describe <key> for constraints and akb config validate for offline checks.
+# Paths are relative to this file. AKB_WORKSPACE, AKB_VAULT and AKB_MODEL override their file values.
 [paths]
 workspace = ".akb"
 # vault = "/path/to/vault"
@@ -23,6 +26,8 @@ vision = true
 vision_frames = 2
 evidence_chars = 12000
 chunk_chars = 5200
+# Replace these examples with 1 to 20 topics in your own words.
+# Changes affect future relevance decisions. Existing knowledge remains available.
 scope = [
     "AI engineering",
     "software development",

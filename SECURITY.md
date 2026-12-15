@@ -18,4 +18,10 @@ The search index copies titles, extracted text, captions and imported text into 
 
 Cleanup requires `--yes`, stays inside the workspace, refuses links and removes only files with AKB's own names. It never removes vault content, manual imports or attached resources.
 
+Configuration edits originate from explicit configuration commands or direct file edits. Configuration validation and previews use local checks and do not execute tools or contact providers. Inspection returns recognized AKB settings and the origins of overrides. Unknown TOML fields and unrelated environment variables are omitted. Configuration output can still include private paths and interests, so review it before sharing.
+
+Treat workspace and vault paths, executable selections, the loopback provider endpoint, request pacing and retention settings as consequential. The shared schema marks them for future authorization decisions. A successful validation only establishes that the value is usable by the application. Future application-level authorization will apply to operations through the application. Agents with direct shell or filesystem access can edit files using the operating system's permissions.
+
+Keep the configuration file in a directory writable only by trusted users. AKB rejects links and uses a lock and revision checks to coordinate its writers and detect edits from other programs. An editor outside AKB can still race the final replacement, because it does not participate in the lock. Configuration commands do not accept credential settings. Use trusted local executables and keep arbitrary credentials out of TOML.
+
 Report vulnerabilities privately to the repository owner. Share the affected version, impact, and a minimal synthetic example. Remove private export contents, URLs, credentials, and vault paths from public issue reports.

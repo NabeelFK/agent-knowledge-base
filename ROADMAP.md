@@ -31,6 +31,10 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Review of skipped, uncertain and failed sources
 - Statistics and JSON output for scripts and tools
 
+**Configuration**
+- Shared TOML and CLI settings with offline validation, previews and JSON output
+- Custom knowledge interests that guide future relevance decisions
+
 ## Planned for v0.1.0
 
 **Semantic search**
@@ -43,7 +47,6 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Conservative defaults, with destructive operations turned off
 
 **Knowledge that fits your interests**
-- Your own domains and topics, from software and design to marketing, finance or research
 - Reassessment of skipped sources when your interests change, without a new export
 - Knowledge collections and better duplicate detection
 
@@ -64,7 +67,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 
 **Setup and documentation**
 - A guided terminal wizard for installation and preferences
-- The same settings through the wizard, the configuration file or an authorized agent
+- Reuse of the CLI and TOML settings through the wizard and authorized agent operations
 - Core, CPU, NVIDIA GPU and custom installation profiles
 - Guides for Windows, macOS and Linux, plus example workflows
 

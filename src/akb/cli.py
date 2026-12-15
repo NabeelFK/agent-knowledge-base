@@ -1,15 +1,14 @@
 import argparse
 import json
-import re
 import sqlite3
 import sys
 import time
-from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
 from akb.commands import HANDLERS, OUTCOMES, add_parsers, run_command
 from akb.config import Config, load_config
+from akb.config_cli import add_config_parser, config_command
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import parse_export
 from akb.intelligence.ocr import invoke
@@ -123,6 +122,7 @@ def parser() -> argparse.ArgumentParser:
     )
 
     add_parsers(commands)
+    add_config_parser(commands)
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
     model_commands = model.add_subparsers(dest="model_command", required=True)
@@ -190,10 +190,6 @@ def doctor(config: Config, args: argparse.Namespace) -> int:
 
 
 def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
-    if args.ocr_device is not None:
-        if not re.fullmatch(r"cpu|gpu:[0-9]{1,2}", args.ocr_device):
-            raise AKBError("Set --ocr-device to cpu or gpu:<index>.")
-        config = replace(config, ocr=replace(config.ocr, device=args.ocr_device))
     if args.write_note and config.vault is None:
         raise AKBError("Configure paths.vault or AKB_VAULT before requesting notes.")
     if args.reprocess and args.source_id is None:
@@ -360,7 +356,7 @@ def process(config: Config, args: argparse.Namespace) -> int:
 
 def dispatch(args: argparse.Namespace, config: Config) -> int:
     if args.command == "init":
-        vault = args.vault or config.vault
+        vault = config.vault
         if vault is None:
             raise AKBError("Specify --vault or set paths.vault.")
         print(
@@ -406,9 +402,18 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(errors="backslashreplace")
     args = parser().parse_args(argv)
     try:
-        config = load_config(args.config)
-        if args.workspace is not None:
-            config = replace(config, workspace=args.workspace.expanduser().resolve())
+        overrides = {}
+        for key, attribute in (
+            ("paths.workspace", "workspace"),
+            ("paths.vault", "vault"),
+            ("ocr.device", "ocr_device"),
+        ):
+            value = getattr(args, attribute, None)
+            if value is not None:
+                overrides[key] = value
+        if args.command == "config":
+            return config_command(args, overrides)
+        config = load_config(args.config, overrides=overrides)
         return dispatch(args, config)
     except AKBError as error:
         return report_error(args, error, str(error))

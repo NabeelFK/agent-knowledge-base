@@ -47,8 +47,12 @@ def verify_model(path: Path, expected: str, size: int | None = None) -> str:
     return actual
 
 
+def configured_model_path(config: Config) -> Path:
+    return config.model or (config.workspace / "models" / SMALL_EN.filename)
+
+
 def configured_model(config: Config) -> tuple[Path, str]:
-    path = config.model or (config.workspace / "models" / SMALL_EN.filename)
+    path = configured_model_path(config)
     expected = config.model_sha256
     if expected is None and path.name == SMALL_EN.filename:
         expected = SMALL_EN.sha256
