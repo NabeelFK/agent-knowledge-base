@@ -39,6 +39,8 @@ PERMISSIONS = MappingProxyType(
         "intelligence.external": "Send bounded evidence to an explicitly authorized external intelligence provider.",
         "processing.inspect": "Inspect the state of processing.",
         "processing.execute": "Run media processing or extraction.",
+        "sources.register": "Register one public source URL offline without downloading.",
+        "sources.acquire": "Resolve short URLs or acquire public metadata from external sources.",
         "index.manage": "Synchronize or rebuild derived indexes.",
         "external.fetch": "Retrieve media or weights from an external destination.",
         "retention.manage": "Inspect and apply retention policy.",

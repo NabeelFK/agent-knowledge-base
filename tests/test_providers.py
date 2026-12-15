@@ -122,7 +122,7 @@ class ProviderRegistryAndConfigTests(unittest.TestCase):
 
     def test_mcp_gateway_redacts_and_blocks_provider_config_changes(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+            root = Path(td).resolve()
             ws = root / "workspace"
             ws.mkdir()
             settings_path = root / "settings.toml"
@@ -616,7 +616,7 @@ class ProviderCLITests(unittest.TestCase):
 class ExternalAuthorizationAndHybridPipelineTests(unittest.TestCase):
     def test_agent_reassessment_stays_local_only_even_with_external_config_and_permission(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+            root = Path(td).resolve()
             ws = root / "workspace"
             ws.mkdir()
             settings_path = root / "settings.toml"
@@ -662,7 +662,7 @@ class ExternalAuthorizationAndHybridPipelineTests(unittest.TestCase):
 
     def test_hybrid_pipeline_local_relevance_external_synthesis_and_failed_reprocess(self):
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+            root = Path(td).resolve()
             ws = root / "workspace"
             ws.mkdir()
             cfg = _make_config(

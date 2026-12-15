@@ -326,6 +326,14 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
         "visual_needed": False,
     }
     if not captions:
+        if confirmed:
+            return {
+                "decision": "insufficient",
+                "anchors": [],
+                "needs_review": False,
+                "visual_needed": False,
+                "rule": "reader_override_captionless",
+            }
         return uncertain
     try:
         model = (
@@ -489,7 +497,11 @@ def collect_media(conn, config, post, timings, client, route, flags, *, offline)
     need_media = route["decision"] == "insufficient"
     if route["decision"] == "irrelevant" or not (need_media or reusable):
         return None
-    if post["kind"] != "reel":
+    platform = post.get("platform", "instagram")
+    is_video = (platform == "instagram" and post.get("kind") == "reel") or (
+        platform == "tiktok" and post.get("kind") == "video" and post.get("identity_resolved", True)
+    )
+    if not is_video:
         if need_media:
             flags.add("media_type_unsupported")
         return None
@@ -824,8 +836,10 @@ def run_source(
     fresh: bool = False,
 ) -> dict:
     key = post["id"]
-    manual = post.get("platform") == "manual"
-    if not SOURCE_ID.fullmatch(key) or (not manual and source_key(post["shortcode"]) != key):
+    platform = post.get("platform", "instagram")
+    if not SOURCE_ID.fullmatch(key) or (
+        platform == "instagram" and source_key(post["shortcode"]) != key
+    ):
         raise AKBError("An imported source has an inconsistent ID.")
     decision = decision_for(conn, key)
     if decision and decision["decision"] == "irrelevant":
@@ -885,9 +899,16 @@ def extract_source(
         "knowledge_scope": config.intelligence.scope,
     }
     captions, _ = text_payload(evidence, 4500)
+    attached_images = post.get("attached_images") or []
     if manual:
         # Importing something by hand already states that it is relevant.
         route = {**IMPORTED_ROUTE, "visual_needed": post["kind"] == "image"}
+    elif attached_images and (confirmed or not captions):
+        route = {
+            **IMPORTED_ROUTE,
+            "visual_needed": True,
+            "rule": "user_supplied_images",
+        }
     else:
         route = classify_caption(
             config,
@@ -907,6 +928,16 @@ def extract_source(
     if manual and post["kind"] == "image":
         picture = Frame("image-1", 0.0, managed_file(config.workspace, post["file"]["path"]))
         frames, index, ocr = frame_evidence(config, client, timings, [picture], evidence, flags)
+    elif attached_images:
+        pictures = [
+            Frame(
+                f"image-{item['ordinal']}",
+                float(item["ordinal"]),
+                managed_file(config.workspace, item["relative_path"]),
+            )
+            for item in sorted(attached_images, key=lambda x: x["ordinal"])
+        ]
+        frames, index, ocr = frame_evidence(config, client, timings, pictures, evidence, flags)
     elif not manual:
         media = collect_media(conn, config, post, timings, client, route, flags, offline=offline)
     if media is not None:

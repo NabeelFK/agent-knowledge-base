@@ -10,9 +10,10 @@ from pathlib import Path
 from akb.config import Config
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import normalize_url
+from akb.importers.tiktok import normalize_tiktok_url
 from akb.media import check_tool, download, extract_path
 from akb.models import configured_model
-from akb.paths import managed_child, source_key
+from akb.paths import SOURCE_ID, managed_child, source_key
 from akb.storage import candidates, processor_lock, write_json
 
 STAGING = re.compile(r"item-[a-z0-9_]{8}")
@@ -45,7 +46,11 @@ def media_tools(config: Config, no_transcript: bool) -> MediaTools:
 
 
 def extraction_mode(post: dict, captions_only: bool, no_transcript: bool) -> str:
-    if captions_only or post["kind"] != "reel":
+    platform = post.get("platform", "instagram")
+    is_video = (platform == "instagram" and post.get("kind") == "reel") or (
+        platform == "tiktok" and post.get("kind") == "video" and post.get("identity_resolved", True)
+    )
+    if captions_only or not is_video:
         return "captions-only"
     return "media" if no_transcript else "media-and-transcript"
 
@@ -122,7 +127,13 @@ def process_one(
     *,
     destination: Path | None = None,
 ) -> Path:
-    key = source_key(post["shortcode"])
+    platform = post.get("platform", "instagram")
+    if platform == "instagram":
+        key = source_key(post["shortcode"])
+    else:
+        key = post.get("id", "")
+        if not SOURCE_ID.fullmatch(key):
+            raise ProcessingError("invalid_source_url")
     path = destination if destination is not None else published(config.workspace, key)
     if path.exists():
         if completed_artifact(path, key):
@@ -137,8 +148,17 @@ def process_one(
         assets.mkdir()
         extraction: dict = {"mode": mode}
         if tools is not None and mode != "captions-only":
-            url = normalize_url(post["url"])
-            if url.shortcode != post["shortcode"] or url.kind != "reel":
+            if platform == "instagram":
+                url = normalize_url(post["url"])
+                if url.shortcode != post["shortcode"] or url.kind != "reel":
+                    raise ProcessingError("invalid_source_url")
+                canonical_media_url = url.canonical
+            elif platform == "tiktok":
+                tt_url = normalize_tiktok_url(post["url"])
+                if not tt_url.resolved or tt_url.kind != "video" or tt_url.source_id != key:
+                    raise ProcessingError("invalid_source_url")
+                canonical_media_url = tt_url.canonical
+            else:
                 raise ProcessingError("invalid_source_url")
             delay = next_request(conn) - time.time()
             if delay > config.pace_seconds + 1:
@@ -148,7 +168,7 @@ def process_one(
             defer_requests(conn, time.time() + config.pace_seconds)
             started = time.perf_counter()
             try:
-                video = download(tools.yt_dlp, tools.ffmpeg, url.canonical, working)
+                video = download(tools.yt_dlp, tools.ffmpeg, canonical_media_url, working)
             finally:
                 defer_requests(conn, time.time() + config.pace_seconds)
             download_seconds = round(time.perf_counter() - started, 4)

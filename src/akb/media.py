@@ -9,6 +9,7 @@ from pathlib import Path
 from akb.config import Config
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import normalize_url
+from akb.importers.tiktok import normalize_tiktok_url
 from akb.storage import write_json
 
 INPUT_FORMATS = "mov,matroska,webm"
@@ -84,9 +85,21 @@ def whisper_filter(model: Path, config: Config, destination: Path) -> str:
 
 
 def download_command(tool: str, ffmpeg: str, url: str) -> list[str]:
-    location = normalize_url(url)
-    if location.kind != "reel":
-        raise ProcessingError("invalid_source_url")
+    extractor = "Instagram"
+    try:
+        location = normalize_url(url)
+        if location.kind != "reel":
+            raise ProcessingError("invalid_source_url")
+        canonical = location.canonical
+    except ValueError:
+        try:
+            tt = normalize_tiktok_url(url)
+        except Exception:
+            raise ProcessingError("invalid_source_url") from None
+        if not tt.resolved or tt.kind != "video":
+            raise ProcessingError("invalid_source_url")
+        canonical = tt.canonical
+        extractor = "TikTok"
     return [
         tool,
         "--ignore-config",
@@ -95,7 +108,7 @@ def download_command(tool: str, ffmpeg: str, url: str) -> list[str]:
         "--playlist-items",
         "1",
         "--use-extractors",
-        "Instagram",
+        extractor,
         "--no-progress",
         "--no-cache-dir",
         "--no-cookies",
@@ -117,7 +130,7 @@ def download_command(tool: str, ffmpeg: str, url: str) -> list[str]:
         "--output",
         "input.%(ext)s",
         "--",
-        location.canonical,
+        canonical,
     ]
 
 

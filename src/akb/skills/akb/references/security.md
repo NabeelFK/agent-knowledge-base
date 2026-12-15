@@ -25,8 +25,9 @@ MCP tool failures return `is_error: true` with `structured_content.error = {code
 
 ## Direct-CLI-only and withheld operations
 
-The following 18 operations have no MCP adapter and remain owner-only direct CLI operations:
-`vault.initialize`, `capabilities.doctor`, `sources.import_export`, `resources.attach`,
+The following 20 operations have no MCP adapter and remain owner-only direct CLI operations:
+`vault.initialize`, `capabilities.doctor`, `sources.import_export`, `sources.resolve`,
+`sources.acquire`, `resources.attach`,
 `resources.detach`, `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`,
 `processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`,
 `index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`.

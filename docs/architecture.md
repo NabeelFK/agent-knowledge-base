@@ -84,7 +84,8 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `mcp_tools.py`, `mcp_server.py` | Optional local stdio MCP server, tool schemas, and gateway dispatch |
 | `skill_assets.py`, `skills/akb/` | Packaged portable agent skill (`SKILL.md`) and progressive reference guides |
 | `agents.py`, `agents_cli.py` | Owner-controlled client integration planning, materialization, MCP registration, and rollback |
-| `importers/instagram.py`, `storage.py` | Export parsing, SQLite state, workspace lock |
+| `importers/instagram.py`, `importers/tiktok.py`, `storage.py` | Export parsing (Instagram, TikTok JSON/TXT/ZIP), SQLite state, workspace lock |
+| `adapters.py`, `ingestion.py`, `network_safety.py` | Shared source adapters (Instagram, TikTok, GitHub, Web), unified ingestion, deduplication, conflict-safe reconciliation, and public URL safety |
 | `commands.py`, `library.py` | Knowledge commands and validated manual imports |
 | `queries.py` | Reading commands, text and JSON output |
 | `collections.py`, `reassessment.py`, `organization_cli.py` | Collection and reassessment services with a separate CLI adapter |

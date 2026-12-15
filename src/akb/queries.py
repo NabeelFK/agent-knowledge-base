@@ -6,8 +6,9 @@ import sqlite3
 import sys
 import unicodedata
 from datetime import date
+from pathlib import Path
 
-from akb import retrieval, search
+from akb import adapters, ingestion, retrieval, search
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.spans import display_text
@@ -168,6 +169,35 @@ def add_parsers(commands) -> None:
     add_paging(rows, 20)
     one = actions.add_parser("get", help="Show how AKB handled one source")
     one.add_argument("id", help="Source ID")
+    adp = actions.add_parser("adapters", help="List built-in source adapters and capabilities")
+    det = actions.add_parser("detect", help="Detect which adapter matches a URL (offline)")
+    det.add_argument("url", help="Public HTTP(S) URL")
+    reg = actions.add_parser("add", help="Register one source URL offline without downloading")
+    reg.add_argument("url", help="Public HTTP(S) URL")
+    reg.add_argument("--dry-run", action="store_true", help="Preview without modifying database")
+    res = actions.add_parser("resolve", help="Resolve an unresolved short URL (network)")
+    res.add_argument("id", help="Source ID")
+    res.add_argument("--dry-run", action="store_true", help="Preview without network access")
+    acq = actions.add_parser(
+        "acquire", help="Acquire public metadata for a registered source (network)"
+    )
+    acq.add_argument("id", help="Source ID")
+    acq.add_argument("--dry-run", action="store_true", help="Preview without network access")
+    att = actions.add_parser(
+        "attach-images",
+        help="Attach ordered user-supplied images to an existing source (e.g. carousels/slideshows)",
+    )
+    att.add_argument("id", help="Source ID")
+    att.add_argument(
+        "--file",
+        dest="files",
+        action="append",
+        required=True,
+        type=Path,
+        help="Image file (.png, .jpg, .jpeg, .webp). Repeatable in order.",
+    )
+    att.add_argument("--dry-run", action="store_true", help="Validate without storing images")
+    add_json(adp, det, reg, res, acq, att)
 
     stats = commands.add_parser("stats", help="Count sources, knowledge, resources and frames")
 
@@ -408,6 +438,90 @@ def evidence_command(config: Config, args: argparse.Namespace) -> int:
 
 
 def sources_command(config: Config, args: argparse.Namespace) -> int:
+    if args.action == "adapters":
+        found = {"adapters": adapters.list_adapters()}
+        if args.json:
+            emit(found)
+        else:
+            for item in found["adapters"]:
+                print(
+                    f"{item['adapter']}  platform={item['platform']}  "
+                    f"exports={','.join(item['export_formats']) or 'none'}"
+                )
+        return 0
+    if args.action == "detect":
+        adapter, normalized = adapters.detect_url(args.url)
+        found = {
+            "adapter": adapter.spec.id,
+            "platform": normalized.platform,
+            "source_id": normalized.source_id,
+            "kind": normalized.kind,
+            "original_url": normalized.original_url,
+            "canonical_url": normalized.canonical_url,
+            "identity_resolved": normalized.identity_resolved,
+            "network_accessed": False,
+        }
+        if args.json:
+            emit(found)
+        else:
+            print(f"{found['adapter']}  {found['source_id']}  {found['canonical_url']}")
+        return 0
+    if args.action == "add":
+        if args.dry_run:
+            with database(config.database, readonly=True) as conn:
+                found = ingestion.register_url(conn, args.url, dry_run=True)
+        else:
+            with processor_lock(config.workspace), database(config.database) as conn:
+                found = ingestion.register_url(conn, args.url, dry_run=False)
+        if args.json:
+            emit(found)
+        else:
+            print(f"{found['source_id']} {found['action']} ({found['platform']})")
+        return 0
+    if args.action == "resolve":
+        if args.dry_run:
+            with database(config.database, readonly=True) as conn:
+                found = ingestion.resolve_source(conn, args.id, dry_run=True)
+        else:
+            with processor_lock(config.workspace), database(config.database) as conn:
+                found = ingestion.resolve_source(
+                    conn, args.id, dry_run=False, workspace=config.workspace
+                )
+        if args.json:
+            emit(found)
+        else:
+            print(f"{found['source_id']} {found['action']}")
+        return 0
+    if args.action == "acquire":
+        if args.dry_run:
+            with database(config.database, readonly=True) as conn:
+                found = ingestion.acquire_source(conn, config, args.id, dry_run=True)
+        else:
+            with processor_lock(config.workspace), database(config.database) as conn:
+                found = ingestion.acquire_source(conn, config, args.id, dry_run=False)
+        if args.json:
+            emit(found)
+        else:
+            print(f"{found['source_id']} {found['availability']}")
+        return 0
+    if args.action == "attach-images":
+        if args.dry_run:
+            with database(config.database, readonly=True) as conn:
+                found = ingestion.attach_source_images(
+                    conn, config, args.id, args.files, dry_run=True
+                )
+        else:
+            with processor_lock(config.workspace), database(config.database) as conn:
+                found = ingestion.attach_source_images(
+                    conn, config, args.id, args.files, dry_run=False
+                )
+        if args.json:
+            emit(found)
+        else:
+            print(
+                f"{found['source_id']} images={found.get('total_images', found.get('would_attach'))}"
+            )
+        return 0
     with database(config.database, readonly=True) as conn:
         if args.action == "get":
             found = retrieval.source(conn, config, args.id)

@@ -8,6 +8,7 @@ Perform writes only when explicitly requested by the user and permitted by the a
   - `kind` enum: `prompt`, `skill`, `repository`, `tool`, `library`, `article`, `design_reference`,
     `dataset`, `other`, or `""`.
 - `akb_import_file` (required `file` absolute path; optional `title`, `category`, `kind`)
+- `akb_register_source` (required `url`; optional `dry_run`) — registers one public source URL offline without downloading media or contacting external hosts.
 - `akb_set_relevance` (required `source_id`, `decision`; optional `reason`)
   - `decision` enum: `relevant`, `irrelevant`, `uncertain`, `clear`.
 

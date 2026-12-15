@@ -2,7 +2,7 @@
 
 AKB is a local-first CLI for developers who save technical posts and want to revisit what they learned. It imports Instagram exports, tracks saved posts in SQLite, and turns the evidence into structured records that you can search, with optional Obsidian notes.
 
-AKB initializes a generic vault scaffold, preserves original export entries alongside normalized captions and metadata, and processes a bounded batch of sources. A Reel can produce full-resolution PNG frames with a timestamp index, mono 16 kHz WAV audio, a raw Whisper transcript, and a JSON source record. Caption-only processing is available for posts whose captions already supply the evidence you need. Other Instagram post types currently produce source records.
+AKB initializes a generic vault scaffold, preserves original export entries alongside normalized captions and metadata, and processes a bounded batch of sources. A Reel or public TikTok video can produce full-resolution PNG frames with a timestamp index, mono 16 kHz WAV audio, a raw Whisper transcript, and a JSON source record. Individual Instagram, TikTok, GitHub, and public web URLs can be registered offline via `akb sources add`, and official TikTok exports via `akb import tiktok`. [Source adapters and ingestion](docs/sources.md)
 
 ## Install
 

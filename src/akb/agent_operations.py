@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
-from akb import collections, reassessment, retrieval, search
+from akb import collections, ingestion, reassessment, retrieval, search
 from akb.access_paths import Boundary, allowed_import, outside, read_bounded
 from akb.config import Config
 from akb.config_schema import SETTINGS
@@ -387,6 +387,14 @@ def manual_input(ctx, action, args):
 
 def write_operation(ctx, action, args, expected=None):
     config = ctx.config
+    if action == "sources.register":
+        url = string(args, "url", 2048)
+        dry_run = boolean(args, "dry_run")
+        if dry_run:
+            with ctx.read() as conn:
+                return ingestion.register_url(conn, url, dry_run=True, origin="agent_url")
+        with processor_lock(config.workspace), database(config.database) as conn:
+            return ingestion.register_url(conn, url, dry_run=False, origin="agent_url")
     if action in {"knowledge.add", "knowledge.import", "resources.register"}:
         supplied, details = manual_input(ctx, action, args)
         with processor_lock(config.workspace), database(config.database) as conn:

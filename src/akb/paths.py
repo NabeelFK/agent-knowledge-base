@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import stat
@@ -7,7 +8,13 @@ from pathlib import Path
 from akb.errors import AKBError
 
 SHORTCODE = re.compile(r"[A-Za-z0-9_-]{1,64}")
-SOURCE_ID = re.compile(r"instagram-(?:[a-f0-9]{2}){1,64}|manual-[a-f0-9]{24}")
+SOURCE_ID = re.compile(
+    r"instagram-(?:[a-f0-9]{2}){1,64}"
+    r"|manual-[a-f0-9]{24}"
+    r"|tiktok-(?:[0-9]{1,32}|short-[a-f0-9]{24})"
+    r"|github-[a-f0-9]{24}"
+    r"|web-[a-f0-9]{24}"
+)
 
 
 def source_key(shortcode: str) -> str:
@@ -15,6 +22,11 @@ def source_key(shortcode: str) -> str:
         raise AKBError("Invalid Instagram shortcode.")
     # Instagram IDs are case-sensitive, including on case-insensitive filesystems.
     return f"instagram-{shortcode.encode('ascii').hex()}"
+
+
+def hashed_source_key(prefix: str, canonical: str) -> str:
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
+    return f"{prefix}-{digest}"
 
 
 def linked(path: Path) -> bool:

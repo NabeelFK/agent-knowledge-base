@@ -188,6 +188,28 @@ _SPECS = (
         content_trust="metadata",
     ),
     ToolSpec(
+        "akb_register_source",
+        "sources.register",
+        "Register source URL offline",
+        "Validate and register one public source URL offline (Instagram, TikTok, GitHub, or Web) "
+        "without making any network request or downloading media.",
+        _schema(
+            {
+                "url": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "description": "Public HTTP(S) URL to validate and register offline.",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "Preview normalization and deduplication without writing.",
+                },
+            },
+            required=("url",),
+        ),
+        content_trust="metadata",
+    ),
+    ToolSpec(
         "akb_list_resources",
         "resources.list",
         "List registered resources",

@@ -7,8 +7,10 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 ## Available now
 
 **Importing and media**
-- Instagram saved posts and collections from an official export
-- Resumable, rate-limited processing of public Reels into frames, audio and transcripts
+- Shared source adapter and unified ingestion architecture (`akb sources adapters|detect|add|resolve|acquire|attach-images`) for Instagram, TikTok, GitHub, and public web references
+- Instagram saved posts and collections from an official export, plus individual Instagram URL ingestion with automatic deduplication
+- Official TikTok saved-content exports (JSON, TXT, safe ZIP; favorites separated from likes), individual TikTok URLs, short-URL reconciliation, and public TikTok video processing
+- Resumable, rate-limited processing of public Reels and TikTok videos into frames, audio and transcripts, plus ordered user-supplied image attachment for carousels and slideshows
 - Import of your own text, Markdown, prompts, skills, images and links
 
 **Local and provider-independent intelligence**
@@ -62,9 +64,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - More evidence-aware relevance decisions and better duplicate detection
 
 **More sources**
-- TikTok saved content
-- Single Instagram and TikTok links
-- More import formats and an extensible way to add sources
+- Additional regional TikTok export verification and expanded source adapters as needed
 
 **Continuous capture**
 - A persistent inbox with manual or automatic processing

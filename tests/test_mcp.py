@@ -36,11 +36,11 @@ class MCPCoreTests(test_organization.OrganizationCase):
         }
         direct_only = {name for name, spec in OPERATIONS.items() if not spec.agent}
         approval_only = {name for name, spec in OPERATIONS.items() if spec.agent and spec.approval}
-        self.assertEqual(len(OPERATIONS), 48)
-        self.assertEqual(len(agent_non_approval), 29)
+        self.assertEqual(len(OPERATIONS), 51)
+        self.assertEqual(len(agent_non_approval), 30)
         self.assertEqual(len(approval_only), 1)
-        self.assertEqual(len(direct_only), 18)
-        self.assertEqual(len(TOOL_SPECS), 30)
+        self.assertEqual(len(direct_only), 20)
+        self.assertEqual(len(TOOL_SPECS), 31)
         exposed_ops = {spec.operation for spec in TOOL_SPECS.values()}
         self.assertEqual(exposed_ops, agent_non_approval)
         self.assertTrue(exposed_ops.isdisjoint(direct_only))

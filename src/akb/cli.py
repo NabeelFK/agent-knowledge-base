@@ -6,6 +6,7 @@ import time
 from datetime import date
 from pathlib import Path
 
+from akb import ingestion
 from akb.agents_cli import add_agents_parser, agents_command
 from akb.commands import HANDLERS, OUTCOMES, add_parsers, run_command
 from akb.config import Config, load_config
@@ -65,7 +66,8 @@ def parser() -> argparse.ArgumentParser:
     )
 
     importer = commands.add_parser("import", help="Import a local export")
-    instagram = importer.add_subparsers(dest="platform", required=True).add_parser("instagram")
+    import_platforms = importer.add_subparsers(dest="platform", required=True)
+    instagram = import_platforms.add_parser("instagram")
     instagram.add_argument("--posts", type=Path, help="Saved-post JSON")
     instagram.add_argument("--collections", type=Path, help="Saved-collection JSON")
     instagram.add_argument(
@@ -77,6 +79,17 @@ def parser() -> argparse.ArgumentParser:
     instagram.add_argument(
         "--dry-run", action="store_true", help="Parse and count without storing data"
     )
+    tiktok = import_platforms.add_parser("tiktok", help="Import an official TikTok data export")
+    tiktok.add_argument("--file", type=Path, required=True, help="TikTok JSON, TXT, or ZIP export")
+    tiktok.add_argument(
+        "--include-liked",
+        action="store_true",
+        help="Also import Like List entries (kept tagged separately from Favorite Videos)",
+    )
+    tiktok.add_argument(
+        "--dry-run", action="store_true", help="Parse and count without storing data"
+    )
+    tiktok.add_argument("--json", action="store_true", help="Print one JSON object")
 
     status = commands.add_parser("status", help="Show queue counts and failure details")
     status.add_argument(
@@ -395,6 +408,26 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
     elif args.command == "doctor":
         return doctor(config, args)
     elif args.command == "import":
+        if args.platform == "tiktok":
+            if args.dry_run:
+                result = ingestion.import_tiktok(
+                    None, args.file, dry_run=True, include_liked=args.include_liked
+                )
+            else:
+                with processor_lock(config.workspace), database(config.database) as connection:
+                    result = ingestion.import_tiktok(
+                        connection, args.file, dry_run=False, include_liked=args.include_liked
+                    )
+            if args.json:
+                from akb.queries import emit
+
+                emit(result)
+            else:
+                print(
+                    f"TikTok export: parsed={result['parsed']} created={result['created']} "
+                    f"reconciled={result['reconciled']}"
+                )
+            return 0
         return import_instagram(config, args)
     elif args.command == "status":
         return status(config, args.details)

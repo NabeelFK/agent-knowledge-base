@@ -76,3 +76,7 @@ Future MCP work must validate schemas and negotiate a trusted approval path for 
 ## External intelligence authorization
 
 `intelligence.external` is registered in the permission vocabulary and excluded from `disabled`, `read-only`, and `knowledge-editor` profiles. All 19 `providers.*` settings are marked sensitive so the gateway and MCP server redact them on read and refuse to modify them. External inference requires owner-controlled `[providers]` configuration, explicit provider allowlisting, operation-specific gates (images, reassessment), and verified `restricted_inference` adapter support. [Intelligence providers](providers.md)
+
+## Source ingestion authorization
+
+`sources.register` (offline URL registration only, exposed as `akb_register_source` in MCP when explicitly granted) and `sources.acquire` (network-gated resolution and public metadata acquisition, kept direct-CLI-only alongside `external.fetch`) are excluded from `disabled`, `read-only`, and `knowledge-editor` profiles. [Source adapters and ingestion](sources.md)
