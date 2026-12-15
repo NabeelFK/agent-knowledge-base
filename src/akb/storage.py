@@ -3,6 +3,7 @@ import os
 import sqlite3
 import stat
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -34,6 +35,102 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
+VERSION = 2
+# Version 2 only adds tables. Rows written by version 1 stay untouched.
+KNOWLEDGE_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('relevant', 'irrelevant', 'review', 'clear')),
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS decisions_source ON decisions(source_id, id);
+CREATE TABLE IF NOT EXISTS records (
+    source_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    tags TEXT NOT NULL,
+    status TEXT NOT NULL,
+    automated TEXT NOT NULL DEFAULT '',
+    review_status TEXT NOT NULL,
+    record TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    note TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS resources (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '',
+    availability TEXT NOT NULL,
+    acquisition TEXT NOT NULL DEFAULT 'not-acquired',
+    verification TEXT NOT NULL DEFAULT 'unverified',
+    user_fields TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS resource_references (
+    resource_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    access TEXT NOT NULL,
+    keyword TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL,
+    current INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (resource_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS references_source ON resource_references(source_id);
+CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY,
+    resource_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('file', 'url')),
+    value TEXT NOT NULL,
+    filename TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL DEFAULT '',
+    method TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    added_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attachments_resource ON attachments(resource_id);
+CREATE TABLE IF NOT EXISTS visuals (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    file TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    selected INTEGER NOT NULL DEFAULT 1,
+    review TEXT NOT NULL DEFAULT 'automatic'
+        CHECK (review IN ('automatic', 'verified', 'rejected')),
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS visuals_source ON visuals(source_id);
+PRAGMA user_version = 2;
+COMMIT;
+"""
+KNOWLEDGE_TABLES = {
+    "decisions",
+    "records",
+    "resources",
+    "resource_references",
+    "attachments",
+    "visuals",
+}
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def upgraded(connection: sqlite3.Connection) -> bool:
+    """Report whether the knowledge tables exist. Read-only previews can open older files."""
+    return connection.execute("PRAGMA user_version").fetchone()[0] >= VERSION
 
 
 def json_text(value: object) -> str:
@@ -77,8 +174,12 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
         version = schema[0]["user_version"]
         tables = {row["name"] for row in schema if row["type"] == "table"}
         if version == 0 and schema[0]["name"] is None and not readonly:
-            connection.executescript(SCHEMA)
-        elif version != 1 or not AKB_TABLES.issubset(tables):
+            connection.executescript(SCHEMA + KNOWLEDGE_SCHEMA)
+        elif version not in (1, VERSION) or not AKB_TABLES.issubset(tables):
+            raise AKBError("File is not a supported AKB database.")
+        elif version == 1 and not readonly:
+            connection.executescript(KNOWLEDGE_SCHEMA)
+        elif version == VERSION and not KNOWLEDGE_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
         yield connection
     finally:

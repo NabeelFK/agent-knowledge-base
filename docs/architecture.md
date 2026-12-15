@@ -16,9 +16,32 @@ Source records are snapshots of the extraction inputs. A later import can update
 
 Full-resolution FFmpeg frames remain on disk. Exact PNG duplicates share a representative while retaining each timestamp. OCR reuses one PaddleOCR engine for a frame batch. Vision sees a bounded sample if the caption indicates that visual context is needed or no OCR text was recovered. OCR and Ollama requests run sequentially.
 
-Each `extractions/<source-id>/` directory has atomic checkpoints for routing, OCR, individual vision responses, and bounded synthesis chunks. AKB saves raw evidence before synthesis. `knowledge.json` marks a completed or irrelevant source. `review.json` holds uncertain and incomplete records. A targeted retry or `--retry-errors` can resume a matching checkpoint. A complete source reuses its snapshot and can publish a missing note.
+Each `extractions/<source-id>/` directory has atomic checkpoints for routing, OCR, individual vision responses, and bounded synthesis chunks. AKB saves raw evidence before synthesis. `knowledge.json` marks a completed or irrelevant source. `review.json` holds uncertain and incomplete records. A targeted retry or `--retry-errors` can resume a matching checkpoint. A complete source reuses its snapshot unless you request `--reprocess`, which archives a differing earlier record under `history/`.
 
 The version 2 raw evidence preserves original captions, transcript text, OCR confidences and polygons, and frame timestamps. Derived line groups retain links to their parent evidence. The transcript has no segment timestamps. `candidates.json` preserves potentially valuable excerpts outside the model's evidence budget. `knowledge.json` stores validated source-scoped statements, resource availability, and review flags. Offsets map normalized display text to its original source span. Direct visual observations retain frame IDs and review status. Long excerpts are split at list items and blank lines. A sentence that depends on the previous one carries that sentence as context. Restatements across the caption and speech are merged unless a number or negation differs. OCR text never supports a claim or recommendation directly and appears as on-screen text to verify. Titles must use terms found in the source. Grounding checks the source wording. Assessing the creator's claims and the visual interpretation still requires review.
+
+## Knowledge management
+
+JSON records under `extractions/` remain the source of truth for derived knowledge. SQLite adds the state that spans sources or comes from the user, and an index for lookups. `akb sync` rebuilds the derived part.
+
+| Table | Content |
+| --- | --- |
+| `sources`, `collections`, `processor` | Imports, media queue and request pacing |
+| `decisions` | Append-only relevance decisions. The newest one applies |
+| `records` | Title, category, topic, tags, status, evidence path and note path per source |
+| `resources`, `resource_references` | One row per resource, and one per source that mentions it, with evidence |
+| `attachments` | Material the user obtained for a resource |
+| `visuals` | Retained frames with timestamp, hash, selection and review state |
+
+Version 2 of the schema only adds tables. The first command that writes upgrades the file in one transaction, and read-only commands still open version 1. Earlier AKB versions refuse a version 2 file.
+
+IDs are derived from stable input. A manual source uses a hash of its bytes or URL, a resource uses its canonical URL, tool name, prompt text or gated offer, and a frame uses its source and image hash. Repeating an operation therefore finds the existing row. User corrections, reviews and attachments are stored separately from detected values, so a new extraction cannot overwrite them.
+
+Retained frames share disk space with the sampled frames and the vault through hard links where the volume allows it, and are copied otherwise. Images you import are copied into the vault, so an editor cannot alter the stored original.
+
+Generated note content carries a hash. AKB replaces it only if the hash still matches, and leaves everything outside its markers alone.
+
+Cleanup builds a list of files that match AKB's own names, then deletes exactly that list. It first writes `retention.json` beside the media, so missing files read as removed on purpose. Later runs then use the preserved evidence. [User guide](knowledge.md)
 
 Obsidian renders the structured record as a categorized note with readable excerpts, dedicated literal blocks, and local evidence links. Source isolation checks can use `scripts/isolation_audit.py` to compare vault content hashes and explicitly named database files. The inventory skips symlinks, junctions and known volatile Obsidian workspace/cache paths, and reports added, removed, and modified paths.
 
@@ -28,18 +51,23 @@ Obsidian renders the structured record as a categorized note with readable excer
 | --- | --- |
 | `cli.py`, `config.py` | Commands and validated TOML or environment settings |
 | `importers/instagram.py`, `storage.py` | Export parsing, SQLite state, workspace lock |
+| `commands.py`, `library.py` | Knowledge commands and validated manual imports |
+| `records.py`, `resources.py` | Record index, relevance decisions, resource registry |
+| `notes.py`, `retention.py` | Vault updates that respect edits, and bounded cleanup |
 | `processing.py`, `media.py`, `models.py` | Bounded media work, subprocess safety, Whisper model verification |
 | `intelligence/pipeline.py` | Routing, checkpoints, synthesis, final status |
 | `intelligence/ollama.py`, `ocr.py`, `ocr_worker.py` | Loopback model client and isolated OCR process |
 | `intelligence/preparation.py`, `spans.py` | Frame selection, evidence grouping, text and offset handling |
 | `intelligence/candidates.py` | Literal URLs, code, commands, prompts and gates found without a model |
 | `intelligence/evidence.py` | Schemas, prompts, grounding and deduplication |
-| `intelligence/presentation.py` | Titles and Obsidian rendering |
+| `intelligence/visuals.py` | Selection and retention of source frames |
+| `intelligence/presentation.py` | Titles and Markdown rendering |
 
 ## Design rules
 
 - Every published excerpt is an exact span of the stored evidence. Prompts, code and URLs are never generated.
 - Relevance is decided before any media retrieval. Uncertain sources never trigger a download.
 - On-screen text and visual observations stay separate and marked for review.
-- Originals, existing notes and completed records are not overwritten.
+- Originals, user-written text and user decisions are never overwritten or deleted. Replaced records are archived.
+- Availability, acquisition and verification are separate. Only the user can mark a resource as verified.
 - The base package has no runtime dependencies. OCR runs in a separately configured interpreter.

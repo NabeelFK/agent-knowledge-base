@@ -1,6 +1,5 @@
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import tempfile
@@ -38,7 +37,7 @@ from akb.intelligence.evidence import (
     topic_schema,
     validate,
 )
-from akb.intelligence.ocr import frames_from, recognize, sample, unique_frames
+from akb.intelligence.ocr import Frame, frames_from, recognize, sample, unique_frames
 from akb.intelligence.ollama import Ollama
 from akb.intelligence.preparation import (
     ocr_evidence,
@@ -48,12 +47,12 @@ from akb.intelligence.preparation import (
     technical_frames,
     visual_added_value,
 )
-from akb.intelligence.presentation import SOURCE_ID, descriptive_title, grounded_title
-from akb.intelligence.presentation import write_note as write_note
+from akb.intelligence.presentation import descriptive_title, grounded_title
 from akb.intelligence.spans import BULLET, display_text, match_key
+from akb.intelligence.visuals import choose, plain_words, retain
 from akb.media import check_tool, transcribe_audio
 from akb.models import SMALL_EN, configured_model
-from akb.paths import managed_child, source_key
+from akb.paths import SOURCE_ID, managed_child, managed_file, source_key
 from akb.processing import (
     RATE_LIMIT_PAUSE,
     completed_artifact,
@@ -62,49 +61,19 @@ from akb.processing import (
     next_request,
     process_one,
     published,
+    removed_media,
 )
-from akb.storage import json_text
+from akb.records import (
+    automated,
+    decision_for,
+    decisions,
+    job_path,
+    read_record,
+    save_record,
+)
 
 SCHEMA_VERSION = 2
 LABELED = re.compile(r"[^:\r\n]{2,65}:\s+\S")
-
-
-def read_record(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(value, dict):
-            return value
-    except (ValueError, RecursionError):
-        pass
-    raise AKBError("An extraction checkpoint is malformed.")
-
-
-def save_record(path: Path, value: dict) -> None:
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        newline="\n",
-        prefix=".akb-json-",
-        dir=path.parent,
-        delete=False,
-    ) as output:
-        staged = Path(output.name)
-        try:
-            output.write(json_text(value) + "\n")
-        except BaseException:
-            output.close()
-            staged.unlink(missing_ok=True)
-            raise
-    try:
-        os.replace(staged, path)
-    finally:
-        staged.unlink(missing_ok=True)
-
-
-def job_path(config: Config, key: str) -> Path:
-    if not SOURCE_ID.fullmatch(key):
-        raise AKBError("Invalid source ID. Copy an ID from a dry-run preview.")
-    return managed_child(managed_child(config.workspace, "extractions"), key)
 
 
 def selected(
@@ -120,19 +89,24 @@ def selected(
         "SELECT id, payload FROM sources WHERE (? IS NULL OR id = ?) ORDER BY rowid",
         (key, key),
     )
+    chosen = decisions(conn)
     result = []
     for row in rows:
         job = job_path(config, row["id"])
-        if key is None and (
-            managed_child(job, "knowledge.json").exists()
-            or (
-                not retry_errors
-                and any(
-                    managed_child(job, name).exists() for name in ("failure.json", "review.json")
-                )
-            )
-        ):
-            continue
+        decision = chosen.get(row["id"], {}).get("decision")
+        if key is None:
+            if row["id"].startswith("manual-") or decision in {"irrelevant", "review"}:
+                continue
+            final = managed_child(job, "knowledge.json")
+            if final.exists() and not (
+                decision == "relevant" and read_record(final).get("status") == "irrelevant"
+            ):
+                continue
+            if not retry_errors and any(
+                stopped(managed_child(job, name), decision)
+                for name in ("failure.json", "review.json")
+            ):
+                continue
         result.append(row)
         if len(result) == limit:
             break
@@ -141,9 +115,22 @@ def selected(
     return result
 
 
-def checkpoint(job: Path, name: str, fingerprint: str, build: Callable[[], dict]) -> dict:
+def stopped(path: Path, decision: str | None) -> bool:
+    """Skip unfinished work, unless the reader has since settled the question that stopped it."""
+    if not path.exists():
+        return False
+    return not (
+        decision == "relevant"
+        and path.name == "review.json"
+        and read_record(path).get("status") == "needs_review"
+    )
+
+
+def checkpoint(
+    job: Path, name: str, fingerprint: str, build: Callable[[], dict], *, fresh: bool = False
+) -> dict:
     path = managed_child(job, name)
-    if path.is_file():
+    if path.is_file() and not fresh:
         current = read_record(path)
         if current.get("fingerprint") == fingerprint and isinstance(current.get("data"), dict):
             return current["data"]
@@ -192,8 +179,9 @@ def obtain_media(
 
 
 def caption_evidence(post: dict) -> list[Evidence]:
+    prefix = "import" if post.get("platform") == "manual" else "caption"
     return [
-        Evidence(f"caption-{index}", "caption", text)
+        Evidence(f"{prefix}-{index}", "caption", text)
         for index, text in enumerate(post["captions_original"], 1)
         if text.strip()
     ]
@@ -241,8 +229,9 @@ def ocr_signature(frame_index: list[dict], config: Config) -> str:
 
 
 class Timings:
-    def __init__(self, job: Path, progress: Callable[[str], None]):
+    def __init__(self, job: Path, progress: Callable[[str], None], *, fresh: bool = False):
         self.job = job
+        self.fresh = fresh
         self.progress = progress
         self.started = time.perf_counter()
         self.stages: list[dict] = []
@@ -269,7 +258,11 @@ class Timings:
             return build()
 
         try:
-            return self.measure(stage, lambda: checkpoint(self.job, name, signature, create))
+            # A fresh run repeats model requests. OCR and speech results stay valid.
+            fresh = self.fresh and name not in {"ocr.json", "speech.json"}
+            return self.measure(
+                stage, lambda: checkpoint(self.job, name, signature, create, fresh=fresh)
+            )
         finally:
             self.stages[-1]["cache_hit"] = hit
 
@@ -293,7 +286,8 @@ class Timings:
         save_record(history, {"attempts": previous[-12:]})
 
 
-def classify_caption(config, client, timings, metadata, captions):
+def classify_caption(config, client, timings, metadata, captions, *, confirmed=False):
+    """Decide relevance and sufficiency. A confirmed source only needs the second decision."""
     uncertain = {
         "decision": "uncertain",
         "anchors": [],
@@ -304,11 +298,11 @@ def classify_caption(config, client, timings, metadata, captions):
         return uncertain
     try:
         info = timings.measure("model availability", lambda: client.check(config.ollama.model))
-        topic = review_topic(config, client, timings, captions, info)
+        topic = None if confirmed else review_topic(config, client, timings, captions, info)
     except AKBError:
         return {**uncertain, "backend_failed": True}
-    relevance = {"subject": topic["subject"], "topic": topic["topic"]}
-    if topic["topic"] == OFF_TOPIC:
+    relevance = {"subject": topic["subject"], "topic": topic["topic"]} if topic else {}
+    if topic and topic["topic"] == OFF_TOPIC:
         # A terse caption can hide its subject, so leave that decision to the reader.
         words = re.findall(r"(?<![#@\w])[^\W\d_]{2,}", " ".join(captions.values()))
         if len(words) < 12:
@@ -359,7 +353,7 @@ def classify_caption(config, client, timings, metadata, captions):
         )
     except AKBError:
         return {**uncertain, **relevance, "backend_failed": True}
-    if "irrelevant" in (route["decision"], route.get("proposed")):
+    if "irrelevant" in (route["decision"], route.get("proposed")) and not confirmed:
         # The two checks disagree. Neither publish nor retrieve media on that basis.
         return {**uncertain, **relevance}
     if route["decision"] == "uncertain" and gate:
@@ -369,6 +363,15 @@ def classify_caption(config, client, timings, metadata, captions):
             "visual_needed": False,
             "needs_review": False,
             "rule": "gated_resource",
+        }
+    if confirmed and route["decision"] in {"uncertain", "irrelevant"}:
+        # The reader settled relevance. Use the text at hand and never retrieve media on a guess.
+        route = {
+            "decision": "sufficient",
+            "anchors": [],
+            "visual_needed": False,
+            "needs_review": False,
+            "rule": "reader_override",
         }
     return {**route, **relevance}
 
@@ -429,7 +432,8 @@ def collect_media(conn, config, post, timings, client, route, flags, *, offline)
     return media
 
 
-def media_evidence(config, client, timings, media, evidence, flags):
+def media_evidence(config, client, timings, media, evidence, flags, stored=None):
+    removed = removed_media(media)
     transcript_path = managed_child(media, "transcript.txt")
     audio = managed_child(media, "audio.wav")
     transcript = None
@@ -446,13 +450,25 @@ def media_evidence(config, client, timings, media, evidence, flags):
             )
         except (AKBError, OSError):
             flags.add("speech_backend_unavailable")
+    elif "audio" in removed and stored:
+        transcript = stored["transcript_raw"]
     else:
         flags.add("audio_unavailable")
     if transcript is not None:
         evidence.extend(speech_evidence(transcript))
-    frames, index = timings.measure(
-        "frame hashing and deduplication", lambda: unique_frames(frames_from(media))
-    )
+    if "frames" in removed:
+        # The preserved evidence still holds the recognized text after a cleanup.
+        if not stored:
+            flags.add("frames_unavailable")
+            return transcript, [], [], None
+        if stored["ocr"]:
+            evidence.extend(ocr_evidence(stored["ocr"]["frames"]))
+        return transcript, [], stored["frames"], stored["ocr"]
+    return transcript, *frame_evidence(config, client, timings, frames_from(media), evidence, flags)
+
+
+def frame_evidence(config, client, timings, found, evidence, flags):
+    frames, index = timings.measure("frame hashing and deduplication", lambda: unique_frames(found))
     ocr_frames = sample(frames, config.ocr.max_frames)
     result = None
     if config.ocr.enabled and ocr_frames:
@@ -476,7 +492,7 @@ def media_evidence(config, client, timings, media, evidence, flags):
             flags.add("ocr_backend_unavailable")
     elif not config.ocr.enabled:
         flags.add("ocr_disabled")
-    return transcript, frames, index, result
+    return frames, index, result
 
 
 def observe_frames(config, client, timings, frames, index, ocr, flags):
@@ -638,11 +654,6 @@ def synthesis(config, client, timings, metadata, evidence, flags):
     return knowledge
 
 
-def plain_words(text: str) -> str:
-    words = re.findall(r"[^\W_]+", match_key(text).casefold())
-    return f" {' '.join(words)} "
-
-
 def complete_knowledge(knowledge, evidence, candidates, flags):
     def artifact(item):
         ref = item["references"][0]
@@ -709,10 +720,17 @@ def run_source(
     *,
     offline: bool,
     progress: Callable[[str], None],
+    reprocess: bool = False,
+    fresh: bool = False,
 ) -> dict:
     key = post["id"]
-    if source_key(post["shortcode"]) != key:
+    manual = post.get("platform") == "manual"
+    if not SOURCE_ID.fullmatch(key) or (not manual and source_key(post["shortcode"]) != key):
         raise AKBError("An imported source has an inconsistent ID.")
+    decision = decision_for(conn, key)
+    if decision and decision["decision"] == "irrelevant":
+        raise AKBError("This source is marked irrelevant. Change or clear that decision first.")
+    previous = None
     job = job_path(config, key)
     final = managed_child(job, "knowledge.json")
     if final.exists():
@@ -722,16 +740,28 @@ def run_source(
             SCHEMA_VERSION,
         ):
             raise AKBError("Existing knowledge does not match this source or schema.")
-        return previous
+        reversed_by_reader = (
+            decision is not None
+            and decision["decision"] == "relevant"
+            and previous.get("status") == "irrelevant"
+        )
+        if not (reprocess or reversed_by_reader or previous.get("extraction") == "import"):
+            return previous
+    elif managed_child(job, "review.json").is_file():
+        previous = read_record(managed_child(job, "review.json"))
     job.mkdir(parents=True, exist_ok=True)
-    timings = Timings(job, progress)
+    timings = Timings(job, progress, fresh=fresh)
     try:
-        return extract_source(conn, config, post, client, timings, final, offline=offline)
+        return extract_source(
+            conn, config, post, client, timings, offline=offline, override=decision, prior=previous
+        )
     finally:
         timings.save()
 
 
-def extract_source(conn, config, post, client, timings, final, *, offline):
+def extract_source(conn, config, post, client, timings, *, offline, override=None, prior=None):
+    manual = post.get("platform") == "manual"
+    confirmed = override is not None and override["decision"] == "relevant"
     evidence = caption_evidence(post)
     metadata = {
         "kind": post["kind"],
@@ -739,19 +769,36 @@ def extract_source(conn, config, post, client, timings, final, *, offline):
         "knowledge_scope": config.intelligence.scope,
     }
     captions, _ = text_payload(evidence, 4500)
-    route = classify_caption(
-        config, client, timings, metadata, {k: model_text(v) for k, v in captions.items()}
-    )
+    if manual:
+        # Importing something by hand already states that it is relevant.
+        route = {**IMPORTED_ROUTE, "visual_needed": post["kind"] == "image"}
+    else:
+        route = classify_caption(
+            config,
+            client,
+            timings,
+            metadata,
+            {k: model_text(v) for k, v in captions.items()},
+            confirmed=confirmed,
+        )
     flags = set(post.get("follow_up", []))
     if route["needs_review"]:
         flags.add("caption_routing_unconfirmed")
     if route.get("backend_failed"):
         flags.add("routing_backend_failed")
-    media = collect_media(conn, config, post, timings, client, route, flags, offline=offline)
+    media, stored = None, None
     transcript, frames, index, ocr = (None, [], [], None)
+    if manual and post["kind"] == "image":
+        picture = Frame("image-1", 0.0, managed_file(config.workspace, post["file"]["path"]))
+        frames, index, ocr = frame_evidence(config, client, timings, [picture], evidence, flags)
+    elif not manual:
+        media = collect_media(conn, config, post, timings, client, route, flags, offline=offline)
     if media is not None:
+        earlier = managed_child(timings.job, prior["evidence"]) if prior else None
+        if earlier is not None and earlier.is_file():
+            stored = read_record(earlier)
         transcript, frames, index, ocr = media_evidence(
-            config, client, timings, media, evidence, flags
+            config, client, timings, media, evidence, flags, stored
         )
     path = preserve_raw(
         timings.job,
@@ -771,6 +818,7 @@ def extract_source(conn, config, post, client, timings, final, *, offline):
     )
     decision = route["decision"]
     observations = []
+    visuals = []
     knowledge = {key: [] for key in KNOWLEDGE_SCHEMA["properties"] if key != "category"}
     knowledge["category"] = "other"
     status = "irrelevant" if decision == "irrelevant" else "needs_review"
@@ -785,6 +833,11 @@ def extract_source(conn, config, post, client, timings, final, *, offline):
             )
         ):
             observations = observe_frames(config, client, timings, frames, index, ocr, flags)
+        if index and not frames and prior is not None:
+            # Cleaned frames cannot be inspected again, so earlier observations still apply.
+            observations = prior.get("visual_observations", [])
+            visuals = prior.get("visual_references", [])
+            flags.update(f for f in prior["review_flags"] if f.startswith(("ocr_", "visual_")))
         knowledge = synthesis(config, client, timings, metadata, evidence, flags)
         meaningful = complete_knowledge(knowledge, evidence, candidates, flags)
         if (
@@ -795,8 +848,13 @@ def extract_source(conn, config, post, client, timings, final, *, offline):
             flags.add("referenced_resource_unavailable")
         if "synthesis_retry_required" in flags:
             status = "incomplete"
-        elif meaningful and (decision != "insufficient" or media is not None):
+        elif manual or (meaningful and (decision != "insufficient" or media is not None)):
             status = "complete"
+            if frames and not manual:
+                visuals = timings.measure(
+                    "visual reference selection",
+                    lambda: keep_visuals(config, post, frames, index, ocr, evidence, observations),
+                )
         else:
             flags.add("no_sufficient_grounded_knowledge")
             knowledge["missing"] = list(dict.fromkeys([*knowledge["missing"], "context"]))
@@ -808,32 +866,165 @@ def extract_source(conn, config, post, client, timings, final, *, offline):
         knowledge["resources"] = candidate_resources(evidence, candidates, polluted)
         if any(item["availability"] != "visible_link" for item in knowledge["resources"]):
             knowledge["missing"] = ["resource_url"]
-    conflicts = spelling_conflicts(evidence)
+    record = assemble(
+        post,
+        knowledge,
+        route=route,
+        status=status,
+        flags=flags,
+        evidence=path,
+        candidates=candidates,
+        conflicts=spelling_conflicts(evidence),
+        observations=observations,
+        visuals=visuals,
+        models=list(client.checked.values()),
+        extraction="inference",
+    )
+    if confirmed and not manual:
+        record["relevance_override"] = override
+        # An outage says nothing about relevance, so it is not kept as the automated outcome.
+        earlier = automated(prior) if prior else {}
+        record["automated_relevance"] = {
+            key: earlier[key]
+            for key in ("decision", "subject", "topic", "rule")
+            if key in earlier and not earlier.get("backend_failed")
+        }
+    store_record(timings.job, record)
+    return record
+
+
+IMPORTED_ROUTE = {
+    "decision": "sufficient",
+    "anchors": [],
+    "visual_needed": False,
+    "needs_review": False,
+    "rule": "user_import",
+}
+
+
+def keep_visuals(config, post, frames, index, ocr, evidence, observations):
+    recognized = (ocr or {}).get("frames", [])
+    text = " ".join(
+        entry.normalized for entry in evidence if entry.kind in {"caption", "transcript"}
+    )
+    chosen = choose(
+        frames,
+        recognized,
+        text,
+        {item["frame_id"] for item in observations},
+        config.visual_references,
+    )
+    return retain(config.workspace, post["id"], chosen, index, recognized)
+
+
+def assemble(
+    post,
+    knowledge,
+    *,
+    route,
+    status,
+    flags,
+    evidence,
+    candidates,
+    extraction,
+    conflicts=(),
+    observations=(),
+    visuals=(),
+    models=(),
+):
     record = {
         "schema_version": SCHEMA_VERSION,
         "source_id": post["id"],
-        "platform": "instagram",
+        "platform": post.get("platform", "instagram"),
         "source_url": post["url"],
         "creator": post.get("creator"),
         "tags": post["hashtags"][:20],
-        "title": descriptive_title(post, knowledge),
-        "evidence": path,
+        "evidence": evidence,
+        "extraction": extraction,
         "routing": route,
         "status": status,
         "review_status": "needs_review"
         if flags or conflicts or status in {"needs_review", "incomplete"}
         else "clear",
-        "ollama_models": list(client.checked.values()),
+        "ollama_models": list(models),
         "knowledge": knowledge,
         "candidates": candidates,
-        "visual_observations": observations,
-        "spelling_conflicts": conflicts,
+        "visual_observations": list(observations),
+        "visual_references": list(visuals),
+        "spelling_conflicts": list(conflicts),
         "review_flags": sorted(flags),
     }
-    review = managed_child(timings.job, "review.json")
-    if status in {"complete", "irrelevant"}:
-        save_record(final, record)
-        review.unlink(missing_ok=True)
-    else:
+    if post.get("platform") == "manual":
+        return describe_import(record, post)
+    return {**record, "title": descriptive_title(post, knowledge)}
+
+
+def describe_import(record: dict, post: dict) -> dict:
+    """Apply the metadata that the user supplied. It takes priority over derived values."""
+    knowledge = record["knowledge"]
+    fields = ("kind", "type", "title", "description", "origin_url", "file", "provenance")
+    return {
+        **record,
+        "title": post["title"] or post["proposed_title"],
+        "tags": post["hashtags"],
+        "source_url": post["url"],
+        "creator": post["creator"],
+        "knowledge": {**knowledge, "category": post["category"] or knowledge["category"]},
+        "imported": {name: post[name] for name in fields},
+    }
+
+
+def store_record(job: Path, record: dict) -> None:
+    """Save the result. A finished record replaces an earlier one, which moves to history."""
+    final = managed_child(job, "knowledge.json")
+    review = managed_child(job, "review.json")
+    if record["status"] not in {"complete", "irrelevant"}:
         save_record(review, record)
+        return
+    if final.exists() and (earlier := read_record(final)) != record:
+        history = managed_child(job, "history")
+        history.mkdir(exist_ok=True)
+        copy = managed_child(history, f"knowledge-{fingerprint(earlier)[:24]}.json")
+        if not copy.exists():
+            save_record(copy, earlier)
+    save_record(final, record)
+    review.unlink(missing_ok=True)
+
+
+def import_record(config: Config, post: dict) -> dict:
+    """Build the record of a manual import without any model, OCR or media tool."""
+    job = job_path(config, post["id"])
+    job.mkdir(parents=True, exist_ok=True)
+    final = managed_child(job, "knowledge.json")
+    if final.exists():
+        stored = read_record(final)
+        record = describe_import(stored, post)
+        if record != stored:
+            save_record(final, record)
+        return record
+    evidence = caption_evidence(post)
+    flags: set[str] = set()
+    if any(polluted(item.raw) for item in evidence):
+        flags.add("instruction_like_source_text")
+    candidates = extract_candidates(evidence, polluted)
+    knowledge = {key: [] for key in KNOWLEDGE_SCHEMA["properties"] if key != "category"}
+    knowledge["category"] = "other"
+    knowledge["screen_text"] = []
+    complete_knowledge(knowledge, evidence, candidates, flags)
+    path = preserve_raw(job, post, evidence, None, None, [], None)
+    save_record(
+        managed_child(job, "candidates.json"),
+        {"schema_version": SCHEMA_VERSION, "items": candidates},
+    )
+    record = assemble(
+        post,
+        knowledge,
+        route=IMPORTED_ROUTE,
+        status="complete",
+        flags=flags,
+        evidence=path,
+        candidates=candidates,
+        extraction="import",
+    )
+    store_record(job, record)
     return record

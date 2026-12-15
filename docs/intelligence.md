@@ -31,9 +31,9 @@ Keep `enable_mkldnn = false` for the validated Windows CPU setup. The tested CUD
 
 Inspect `evidence.json`, `candidates.json`, and `knowledge.json` together in the private workspace. Candidates carry raw character offsets and, for reconstructed screen text, parent evidence IDs for boxes, confidence and timestamps. Unverified screen code is labeled for review. Confirmed caption artifacts and literal URLs are preserved independently of local-model synthesis. Source recommendations apply to the observed context. AKB records bio and comment/DM gates with their supporting quote and availability.
 
-Relevance depends on the configured topics and a small local model. `topic.json` holds the detected subject and topic for each source. Irrelevant sources are recorded as finished, so check them with this file before discarding any. Broad topics such as "design" can admit neighboring fields like interior design. Use narrower topics in `intelligence.scope` if that matters.
+Relevance depends on the configured topics and a small local model. `topic.json` holds the detected subject and topic for each source. Irrelevant sources are recorded as finished, so check them before discarding any. Correct a wrong decision with `akb relevance`. [Relevance decisions](knowledge.md#correct-a-relevance-decision)
 
-Uncertain and incomplete sources keep `review.json` instead of a published note. If the local model does not answer, the source is recorded as incomplete with the `routing_backend_failed` flag and the command exits with a failure code. Later batches skip review records unless `--retry-errors` is set. Retry a specific source with `akb extract --source-id <id> --limit 1 --no-download`. Finished synthesis chunks are reused when the input and model match. The optional `--write-note` flag publishes complete records. AKB preserves existing notes and structured records. Use a new private workspace when comparing versions.
+Uncertain and incomplete sources keep `review.json` instead of a published note. If the local model does not answer, the source is recorded as incomplete with the `routing_backend_failed` flag and the command exits with a failure code. Later batches skip review records unless `--retry-errors` is set. Retry a specific source with `akb extract --source-id <id> --no-download`. Finished synthesis chunks are reused when the input and model match. The optional `--write-note` flag publishes complete records and updates the generated part of their notes. Use `--reprocess` to run a finished source again. The earlier record is archived if the result differs.
 
 `metrics.json` records stage wall time and checkpoint hits. When supplied by Ollama, it includes model load, prompt evaluation, and generation durations. Newly generated OCR checkpoints include worker startup and initialization measurements, per-frame inference and conversion, and CPU fallback attempts. Fresh media records include download, probing, frame extraction, audio, and Whisper durations.
 
@@ -52,9 +52,8 @@ To measure your own setup, use a new workspace so no checkpoints are reused, run
 
 ## Known limitations
 
-- **No relevance override.** An "irrelevant" decision is final because the completed record is reused. There is no supported command to override it or reprocess the source. `topic.json` shows the detected subject and topic.
-- **The default scope is broad.** "design" also admits neighboring fields. Set specific topics in `intelligence.scope`, such as interface, interaction or product design.
-- **Relevance depends on a small local model.** It has been checked only on a small set of synthetic captions, which were also used to choose the prompt.
+- **Relevance depends on a small local model.** On 24 synthetic captions written before the test and not used for tuning, the default scope kept all 12 technical captions and stopped 10 of 12 unrelated ones. Physical design subjects such as jewelry or hotel interiors can still pass. Use `akb relevance` to correct them.
+- **Frame selection depends on recognized text.** Graphical screens with few labels can be missed, and a presenter shot with a large text overlay can be kept. It was reviewed by eye on six video sources.
 - **Exact on-screen prompt capture is validated only with synthetic examples.**
 - **The cuDNN version warning is unresolved.** See the PaddleOCR section above.
 - **POSIX execution of local intelligence is unverified.** It has been run only on Windows. CI is configured to run the unit suite on Ubuntu and Windows.

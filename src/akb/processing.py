@@ -63,6 +63,18 @@ def published(workspace: Path, key: str) -> Path:
     return managed_child(managed_child(workspace, "artifacts"), key)
 
 
+def removed_media(directory: Path) -> set[str]:
+    """Return the media categories that a retention cleanup removed on purpose."""
+    path = managed_child(directory, "retention.json")
+    if not path.is_file():
+        return set()
+    try:
+        removed = json.loads(path.read_text(encoding="utf-8"))["removed"]
+        return set(removed) & {"frames", "audio", "video"}
+    except (ValueError, KeyError, TypeError):
+        return set()
+
+
 def completed_artifact(path: Path, key: str) -> bool:
     try:
         record = json.loads(managed_child(path, "source.json").read_text(encoding="utf-8"))
@@ -73,6 +85,7 @@ def completed_artifact(path: Path, key: str) -> bool:
             return True
         if extraction["mode"] not in {"media", "media-and-transcript"}:
             return False
+        removed = removed_media(path)
         index = json.loads(managed_child(path, "frames.json").read_text(encoding="utf-8"))
         frames = managed_child(path, "frames")
         count = extraction["frames"]
@@ -80,11 +93,15 @@ def completed_artifact(path: Path, key: str) -> bool:
             return False
         for number, entry in enumerate(index["frames"]):
             name = f"frame_{number:06d}.png"
-            if entry["file"] != f"frames/{name}" or not managed_child(frames, name).is_file():
+            if entry["file"] != f"frames/{name}" or not (
+                "frames" in removed or managed_child(frames, name).is_file()
+            ):
                 return False
         if extraction["audio"] == "missing":
             return extraction["transcription"] == "no_audio"
-        if extraction["audio"] != "extracted" or not managed_child(path, "audio.wav").is_file():
+        if extraction["audio"] != "extracted" or not (
+            "audio" in removed or managed_child(path, "audio.wav").is_file()
+        ):
             return False
         if extraction["mode"] == "media":
             return extraction["transcription"] == "disabled"
@@ -139,6 +156,8 @@ def process_one(
                 extract_path(tools.ffmpeg, tools.ffprobe, video, assets, config, tools.model)
             )
             extraction.setdefault("stage_seconds", {})["download"] = download_seconds
+            if config.retention.keep_video:
+                video.replace(assets / f"video{video.suffix}")
             if tools.model is not None:
                 extraction.update(
                     {
@@ -231,7 +250,7 @@ def run_batch(
     return outcomes
 
 
-def cleanup(workspace: Path) -> int:
+def cleanup(workspace: Path, *, dry_run: bool = False) -> int:
     removed = 0
     with processor_lock(workspace):
         stage = managed_child(workspace, "staging")
@@ -249,6 +268,7 @@ def cleanup(workspace: Path) -> int:
                 if not marker.is_file() or marker.stat().st_size != len(child.name):
                     continue
                 if marker.read_bytes() == child.name.encode("ascii"):
-                    shutil.rmtree(safe)
+                    if not dry_run:
+                        shutil.rmtree(safe)
                     removed += 1
     return removed

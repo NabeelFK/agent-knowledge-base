@@ -10,13 +10,20 @@ from akb.errors import AKBError
 DEFAULT_CONFIG = Path("config.toml")
 SHA256 = re.compile(r"[a-fA-F0-9]{64}")
 DEFAULT_SCOPE = (
-    "AI",
+    "AI engineering",
     "software development",
-    "UI/UX",
-    "design",
-    "technical tools",
-    "related knowledge",
+    "developer tools",
+    "UI/UX design",
+    "digital product design",
+    "web design",
+    "mobile app design",
+    "interaction design",
+    "digital graphic design",
+    "game development",
+    "technical 3D and Blender workflows",
+    "related technical knowledge",
 )
+RETENTION = ("video", "audio", "frames", "checkpoints", "visuals", "evidence", "knowledge")
 
 
 @dataclass(frozen=True)
@@ -60,6 +67,20 @@ class IntelligenceConfig:
 
 
 @dataclass(frozen=True)
+class RetentionConfig:
+    """Days to keep finished material. None keeps it until a cleanup names the category."""
+
+    video: int | None = None
+    audio: int | None = None
+    frames: int | None = None
+    checkpoints: int | None = None
+    visuals: int | None = None
+    evidence: int | None = None
+    knowledge: int | None = None
+    keep_video: bool = False
+
+
+@dataclass(frozen=True)
 class Config:
     workspace: Path
     vault: Path | None = None
@@ -76,6 +97,8 @@ class Config:
     ollama: OllamaConfig = OllamaConfig()
     ocr: OCRConfig = OCRConfig()
     intelligence: IntelligenceConfig = IntelligenceConfig()
+    visual_references: int = 6
+    retention: RetentionConfig = RetentionConfig()
 
     @property
     def database(self) -> Path:
@@ -178,6 +201,23 @@ def load_config(path: Path | None = None) -> Config:
         scope=tuple(topic.strip() for topic in scope),
     )
 
+    def retained(name: str, default: str = "keep") -> int | None:
+        value = setting("retention", name, default, str)
+        if value in {"keep", default}:
+            return None
+        if not re.fullmatch(r"[0-9]{1,4}d", value):
+            raise AKBError(
+                f'Set retention.{name} to "{default}" or a number of days such as "30d".'
+            )
+        return int(value[:-1])
+
+    periods = {name: retained(name) for name in RETENTION if name != "video"}
+    retention = RetentionConfig(
+        video=retained("video", "discard"),
+        keep_video=setting("retention", "video", "discard", str) != "discard",
+        **periods,
+    )
+
     workspace_env = os.environ.get("AKB_WORKSPACE")
     vault_env = os.environ.get("AKB_VAULT")
     model_env = os.environ.get("AKB_MODEL")
@@ -223,4 +263,6 @@ def load_config(path: Path | None = None) -> Config:
         ollama=ollama,
         ocr=ocr,
         intelligence=intelligence,
+        visual_references=bounded("visuals", "max_per_source", 6, 0, 24, int),
+        retention=retention,
     )

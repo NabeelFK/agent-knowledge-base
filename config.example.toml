@@ -23,7 +23,34 @@ vision = true
 vision_frames = 2
 evidence_chars = 12000
 chunk_chars = 5200
-scope = ["AI", "software development", "UI/UX", "design", "technical tools", "related knowledge"]
+scope = [
+    "AI engineering",
+    "software development",
+    "developer tools",
+    "UI/UX design",
+    "digital product design",
+    "web design",
+    "mobile app design",
+    "interaction design",
+    "digital graphic design",
+    "game development",
+    "technical 3D and Blender workflows",
+    "related technical knowledge",
+]
+
+[visuals]
+max_per_source = 6  # 0 turns retained frames off
+
+# Nothing is removed automatically. "akb clean --policy" applies these periods.
+# Use "keep" or a number of days such as "30d".
+[retention]
+video = "discard"  # "discard" drops the download after extraction
+audio = "keep"
+frames = "keep"
+checkpoints = "keep"
+visuals = "keep"
+evidence = "keep"
+knowledge = "keep"
 
 [ollama]
 endpoint = "http://localhost:11434"

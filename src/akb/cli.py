@@ -8,16 +8,19 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
+from akb.commands import HANDLERS, OUTCOMES, add_parsers, run_command
 from akb.config import Config, load_config
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import parse_export
 from akb.intelligence.ocr import invoke
 from akb.intelligence.ollama import Ollama
-from akb.intelligence.pipeline import job_path, run_source, save_record, selected, write_note
+from akb.intelligence.pipeline import run_source, selected
 from akb.media import check_tool
 from akb.models import SMALL_EN, configured_model, download_model
+from akb.notes import note_paths, refresh, refresh_indexes
 from akb.paths import managed_child
-from akb.processing import cleanup, extraction_mode, next_request, run_batch
+from akb.processing import extraction_mode, next_request, run_batch
+from akb.records import job_path, save_record
 from akb.storage import candidates, database, processor_lock, save_import
 from akb.vault import initialize
 
@@ -88,7 +91,6 @@ def parser() -> argparse.ArgumentParser:
     )
     retry = commands.add_parser("retry", help="Requeue one terminal failure after manual review")
     retry.add_argument("id", help="Source ID from akb status")
-    commands.add_parser("clean", help="Remove staging directories left by interrupted processing")
 
     extract = commands.add_parser("extract", help="Extract grounded knowledge with local models")
     extract.add_argument(
@@ -99,6 +101,16 @@ def parser() -> argparse.ArgumentParser:
     )
     extract.add_argument("--source-id", help="Select a specific imported source")
     extract.add_argument(
+        "--reprocess",
+        action="store_true",
+        help="Run a finished source again. Requires --source-id and reuses valid checkpoints",
+    )
+    extract.add_argument(
+        "--fresh",
+        action="store_true",
+        help="With --reprocess, repeat model requests instead of reusing their checkpoints",
+    )
+    extract.add_argument(
         "--retry-errors", action="store_true", help="Include sources with recorded failures"
     )
     extract.add_argument(
@@ -106,8 +118,10 @@ def parser() -> argparse.ArgumentParser:
     )
     extract.add_argument("--ocr-device", help="Override ocr.device with cpu or gpu:<index>")
     extract.add_argument(
-        "--write-note", action="store_true", help="Create missing notes in the configured vault"
+        "--write-note", action="store_true", help="Create or update notes in the configured vault"
     )
+
+    add_parsers(commands)
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
     model_commands = model.add_subparsers(dest="model_command", required=True)
@@ -181,6 +195,12 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
         config = replace(config, ocr=replace(config.ocr, device=args.ocr_device))
     if args.write_note and config.vault is None:
         raise AKBError("Configure paths.vault or AKB_VAULT before requesting notes.")
+    if args.reprocess and args.source_id is None:
+        raise AKBError("Name one source with --source-id to reprocess it.")
+    if args.fresh and not args.reprocess:
+        raise AKBError("Use --fresh together with --reprocess.")
+    if args.source_id is not None and args.limit is None:
+        args.limit = 1
     if args.dry_run:
         with database(config.database, readonly=True) as connection:
             rows = (
@@ -208,6 +228,7 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
             print("0 source(s) attempted.")
             return 0
         client = Ollama(config.ollama)
+        paths = note_paths(config.vault) if args.write_note and config.vault else None
         for row in rows:
             key = row["id"]
             count += 1
@@ -222,10 +243,12 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
                     client,
                     offline=args.no_download,
                     progress=lambda stage: print(f"{key} {stage}", flush=True),
+                    reprocess=args.reprocess,
+                    fresh=args.fresh,
                 )
-                if args.write_note and config.vault is not None:
-                    if write_note(config.vault, record, evidence_root=job_path(config, key)):
-                        print(f"{key} note created")
+                outcome = refresh(connection, config, key, vault=args.write_note, paths=paths)
+                if outcome:
+                    print(f"{key} {OUTCOMES[outcome]}")
                 managed_child(job_path(config, key), "failure.json").unlink(missing_ok=True)
                 print(f"{key} {record.get('status', 'legacy_complete')}")
                 failed |= record.get("status") == "incomplete"
@@ -244,6 +267,8 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
                     "request_cooldown",
                 }:
                     break
+        if args.write_note:
+            refresh_indexes(connection, config)
     print(f"{count} source(s) attempted.")
     return int(failed)
 
@@ -357,8 +382,8 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
             if cursor.rowcount != 1:
                 raise AKBError("No terminal failure matched that source ID.")
         print("Source requeued. Start a bounded process run when ready.")
-    elif args.command == "clean":
-        print(f"Interrupted staging directories removed: {cleanup(config.workspace)}")
+    elif args.command in HANDLERS:
+        return run_command(config, args)
     elif args.command == "model":
         if args.model_command == "verify":
             _, digest = configured_model(config)
@@ -371,6 +396,10 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        # Redirected Windows output can use a code page that lacks characters found in sources.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     args = parser().parse_args(argv)
     try:
         config = load_config(args.config)

@@ -43,8 +43,25 @@ Start a trusted local Ollama daemon and explicitly pull a compatible model. Ther
 ollama pull qwen3.5:4b
 akb doctor --require-intelligence
 akb extract --dry-run --limit 5
-akb extract --limit 1 --source-id <id-from-preview> --no-download --write-note
+akb extract --source-id <id-from-preview> --no-download --write-note
 ```
+
+## Manage your knowledge
+
+```text
+akb add --file review-prompt.md --type prompt
+akb add --url https://github.com/owner/project --type repository
+akb resources list --missing
+akb resources attach <resource-id> --file received-prompt.md
+akb relevance relevant <source-id>
+akb extract --source-id <source-id> --reprocess --no-download
+akb clean --remove frames --dry-run
+akb sync --write-note
+```
+
+Import your own text, images and links, track resources that creators offer or withhold, correct relevance decisions, and free disk space after a preview. Imports, the registry and cleanup work without a model. Your own text in notes is never overwritten. [Managing knowledge](docs/knowledge.md)
+
+## Extraction behavior
 
 Configure `paths.vault` or `AKB_VAULT` before requesting notes. With `--no-download`, extraction uses captions and cached evidence. Live downloads require confirmed in-scope relevance and a need for media. AKB keeps uncertain or incomplete sources in the private review queue. For complete extractions, `--write-note` publishes a descriptive, categorized note with links to its structured record and raw evidence.
 
@@ -68,10 +85,11 @@ Artifacts live under `<workspace>/artifacts/<source-id>/`. Use `akb status` for 
 
 Import, dry run, vault setup, and status work offline. Media mode retrieves public URLs through yt-dlp without browser cookies or site credentials. Source content stays data throughout the pipeline. AKB does not send source records to external AI services. Access failures and possible caption markers for DM-gated resources are recorded for manual review. Original exports remain read-only and the vault initializer creates missing folders and templates without overwriting existing notes or settings.
 
-The intelligence engine extracts quotes, resource references, and separately flagged visual observations. Semantic retrieval and agent integrations remain future work. The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
+The intelligence engine extracts quotes, resource references, and separately flagged visual observations. Search and agent integrations are planned. [Roadmap](ROADMAP.md) The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
 
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Instagram export and import](docs/instagram.md)
+- [Managing knowledge, resources and storage](docs/knowledge.md)
 - [Architecture and artifact layout](docs/architecture.md)
 - [Local intelligence setup, performance and known limitations](docs/intelligence.md)
 - [Backup and migration](docs/migration.md)

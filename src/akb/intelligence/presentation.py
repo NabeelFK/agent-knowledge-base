@@ -3,16 +3,12 @@
 import html
 import json
 import re
-import tempfile
-import unicodedata
 from pathlib import Path
 
-from akb.errors import AKBError
 from akb.intelligence.candidates import CODE, gated
 from akb.intelligence.spans import BULLET, display_text, match_key, needs_context
 from akb.paths import managed_child
 
-SOURCE_ID = re.compile(r"instagram-(?:[a-f0-9]{2}){1,64}")
 CATEGORY_FOLDERS = {
     "design": ("01 - Knowledge", "UI and UX"),
     "ai": ("01 - Knowledge", "AI Engineering"),
@@ -27,6 +23,7 @@ HEADERS = {
     "recommendations": "Source-provided recommendations",
 }
 
+NOTE_TEXT_LIMIT = 40000
 
 TITLE_WORDS = set(
     "about and approach are basics best building concept concepts design effect effects example "
@@ -117,7 +114,8 @@ def markdown(text: str) -> str:
     # Prevent wiki links, embeds, HTML, and list/heading injection from source text.
     text = " ".join(text.split())
     plain = html.escape(text, quote=False)
-    return re.sub(r"([\\\x60*_\[\]#|{}$~])", r"\\\1", plain)
+    # Two percent signs open an Obsidian comment that would hide the rest of the note.
+    return re.sub(r"([\\\x60*_\[\]#|{}$~]|%(?=%)|(?<=%)%)", r"\\\1", plain)
 
 
 def creator_name(creator: dict) -> str | None:
@@ -129,49 +127,195 @@ def creator_name(creator: dict) -> str | None:
     return None
 
 
-def write_note(vault: Path, record: dict, *, evidence_root: Path | None = None) -> bool:
-    key = record["source_id"]
-    if not SOURCE_ID.fullmatch(key):
-        raise AKBError("Cannot write a note for an invalid source ID.")
-    if record.get("status") != "complete":
-        return False
-    category = record["knowledge"]["category"]
-    legacy = managed_child(managed_child(vault, "01 - Knowledge"), f"AKB-{key}.md")
-    if legacy.exists():
-        return False
-    folder = vault
-    for component in CATEGORY_FOLDERS.get(category, CATEGORY_FOLDERS["other"]):
-        folder = managed_child(folder, component)
-    folder.mkdir(parents=True, exist_ok=True)
-    title = record["title"]
-    slug = re.sub(
-        r"[^a-z0-9]+",
-        "-",
-        unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower(),
-    ).strip("-")
-    note = managed_child(
-        folder, f"{slug[:68] or 'technical-reference'}--{key.removeprefix('instagram-')}.md"
+def properties(meta: dict) -> str:
+    lines = [f"{field}: {json.dumps(value, ensure_ascii=False)}" for field, value in meta.items()]
+    return "\n".join(["---", *lines, "---", ""])
+
+
+def literal(text: str, uri: str) -> list[str]:
+    if len(text) <= NOTE_TEXT_LIMIT:
+        return [fence(text)]
+    return [
+        fence(text[:NOTE_TEXT_LIMIT]),
+        f"Shortened for display. [Open the complete file]({uri})",
+    ]
+
+
+def original_content(record: dict, original: dict | None) -> list[str]:
+    """Show what the user imported, separately from anything derived from it."""
+    imported = record["imported"]
+    parts = ["", "## Imported content", ""]
+    if imported["description"]:
+        parts.extend([markdown(imported["description"]), ""])
+    if imported["kind"] == "url":
+        parts.extend([f"\x60{record['source_url']}\x60", "", "AKB has not opened this link."])
+    elif original and original["embed"]:
+        parts.append(original["embed"])
+    elif original and original["text"] is not None:
+        parts.extend(literal(original["text"], original["uri"]))
+    else:
+        parts.append("The stored original file is missing.")
+    return parts
+
+
+def registry_sections(registry: list[dict]) -> list[str]:
+    """List the resources of one source with their state in the registry."""
+    parts = []
+    groups = (
+        ("Tools and repositories", {"visible-link", "included", "local"}),
+        ("Missing resources", {"gated", "missing"}),
     )
-    creator = record.get("creator") or {}
+    for heading, states in groups:
+        rows = []
+        for item in registry:
+            if item["availability"] not in states:
+                continue
+            details = [markdown(item["name"])]
+            if item["type"] != item["name"]:
+                details.append(item["type"].replace("-", " "))
+            if item["url"]:
+                details.append(f"\x60{item['url']}\x60")
+            if "gated" in states:
+                access = item["references"][0]["access"] if item["references"] else "missing"
+                details.append(access.replace("-", " "))
+                if keyword := next((r["keyword"] for r in item["references"] if r["keyword"]), ""):
+                    details.append(f"keyword {markdown(keyword)}")
+            details.append(item["acquisition"].replace("-", " "))
+            details.append(
+                "verified by you" if item["verification"] == "verified" else "not verified"
+            )
+            rows.append(f"- {' · '.join(details)} · \x60{item['id']}\x60")
+        if rows:
+            parts.extend(["", f"## {heading}", "", *rows])
+    acquired = [(item, found) for item in registry for found in item["attachments"]]
+    if acquired:
+        parts.extend(
+            [
+                "",
+                "## Acquired resources",
+                "",
+                "You supplied these. The source did not show them, and AKB has not verified them.",
+            ]
+        )
+        for item, found in acquired:
+            title = found["filename"] or item["name"]
+            parts.extend(["", f"### {markdown(title)}", ""])
+            parts.append(
+                f"For {markdown(item['name'])} \x60{item['id']}\x60 · {markdown(found['method'])}"
+                f" · added {found['added_at'][:10]}"
+            )
+            if found["description"]:
+                parts.extend(["", markdown(found["description"])])
+            content = found.get("content")
+            parts.append("")
+            if found["kind"] == "url":
+                parts.append(f"\x60{found['value']}\x60")
+            elif content and content["embed"]:
+                parts.append(content["embed"])
+            elif content and content["text"] is not None:
+                parts.extend(literal(content["text"], content["uri"]))
+            else:
+                parts.append("The stored file is missing.")
+    return parts
+
+
+def visual_sections(visuals: list[dict]) -> list[str]:
+    if not visuals:
+        return []
+    parts = [
+        "",
+        "## Visual references",
+        "",
+        "Still frames from the source. Each one shows a single moment, not timing or motion.",
+    ]
+    ordered = [item for item in visuals if item["sequence"] is None]
+    sequence = sorted(
+        (item for item in visuals if item["sequence"] is not None),
+        key=lambda item: item["seconds"],
+    )
+    for heading, items in ((None, ordered), ("### Interaction sequence", sequence)):
+        if items and heading:
+            parts.extend(["", heading, "", "These frames are in chronological order."])
+        for item in items:
+            state = "verified by you" if item["review"] == "verified" else "selected automatically"
+            parts.extend(
+                [
+                    "",
+                    item["embed"],
+                    "",
+                    f"{item['seconds']:g}s · {', '.join(item['reasons'])} · {state} · "
+                    f"{item['frame_id']} · \x60{item['id']}\x60",
+                ]
+            )
+    return parts
+
+
+def render(
+    record: dict,
+    *,
+    evidence_root: Path | None = None,
+    status: str | None = None,
+    decision: dict | None = None,
+    visuals: list[dict] | None = None,
+    registry: list[dict] | None = None,
+    original: dict | None = None,
+) -> tuple[dict, str]:
+    """Return the note properties and the generated body for one record."""
+    key = record["source_id"]
+    title = record["title"]
+    imported = record.get("imported")
     meta = {
         "title": title,
         "platform": record.get("platform", "instagram"),
         "source_url": record["source_url"],
-        "creator": creator_name(creator),
-        "category": category,
+        "creator": creator_name(record.get("creator") or {}),
+        "category": record["knowledge"]["category"],
         "tags": record.get("tags", []),
-        "extraction_status": record["status"],
+        "extraction_status": status or record["status"],
         "review_status": record["review_status"],
+        "relevance": f"marked {decision['decision']} by you"
+        if decision
+        else ("imported by you" if record.get("imported") else "automatic"),
         "source_id": key,
         "evidence": record["evidence"],
     }
-    parts = [
-        "---",
-        *(f"{field}: {json.dumps(value, ensure_ascii=False)}" for field, value in meta.items()),
-        "---",
-        "",
-        f"# {markdown(title)}",
-    ]
+    parts = [f"# {markdown(title)}"]
+    if status in {"irrelevant", "needs_review"} and decision:
+        wording = "irrelevant" if status == "irrelevant" else "for review"
+        parts.extend(
+            [
+                "",
+                f"> [!warning] You marked this source {wording} on {decision['created_at'][:10]}.",
+                "> AKB keeps the note and its evidence. Delete the note yourself if you do not "
+                "want it.",
+            ]
+        )
+    if imported:
+        parts.extend(original_content(record, original))
+    if not imported or record.get("extraction") == "inference":
+        parts.extend(knowledge_sections(record))
+    parts.extend(visual_sections(visuals or []))
+    parts.extend(
+        registry_sections(registry)
+        if registry is not None
+        else resource_sections(record["knowledge"])
+    )
+    parts.extend(review_sections(record))
+    parts.extend(["", "## Source evidence", ""])
+    if evidence_root is not None:
+        for name, label in (
+            (record["evidence"], "Raw source evidence"),
+            ("knowledge.json", "Structured knowledge"),
+        ):
+            target = managed_child(evidence_root, name)
+            parts.append(f"- [{label}]({target.resolve().as_uri()})")
+    else:
+        parts.append(f"- Evidence file: {markdown(record['evidence'])}")
+    return meta, "\n".join(parts)
+
+
+def knowledge_sections(record: dict) -> list[str]:
+    parts: list[str] = []
     knowledge = record["knowledge"]
     displayed: set[str] = set()
     for field in ("summary", "recommendations", "concepts", "technical_list", "claims"):
@@ -222,6 +366,11 @@ def write_note(vault: Path, record: dict, *, evidence_root: Path | None = None) 
             )
         if len(reviewable_code) > 4:
             parts.append(f"{len(reviewable_code) - 4} more excerpts are in candidates.json.")
+    return parts
+
+
+def resource_sections(knowledge: dict) -> list[str]:
+    parts: list[str] = []
     for visible, heading in ((True, "Tools and repositories"), (False, "Missing resources")):
         items = [
             item
@@ -240,6 +389,12 @@ def write_note(vault: Path, record: dict, *, evidence_root: Path | None = None) 
                 + f" · {markdown(item['evidence_id'])}"
                 for item in items
             )
+    return parts
+
+
+def review_sections(record: dict) -> list[str]:
+    parts: list[str] = []
+    knowledge = record["knowledge"]
     labels = knowledge.get("screen_text", [])
     if labels:
         parts.extend(["", "## On-screen text to verify", ""])
@@ -260,23 +415,4 @@ def write_note(vault: Path, record: dict, *, evidence_root: Path | None = None) 
             parts.append(
                 f"- Caption or screen: {markdown(item['written'])} · transcript: {markdown(item['transcript'])}"
             )
-    parts.extend(["", "## Source evidence", ""])
-    if evidence_root is not None:
-        for name, label in (
-            (record["evidence"], "Raw source evidence"),
-            ("knowledge.json", "Structured knowledge"),
-        ):
-            target = managed_child(evidence_root, name)
-            parts.append(f"- [{label}]({target.resolve().as_uri()})")
-    else:
-        parts.append(f"- Evidence file: {markdown(record['evidence'])}")
-    with tempfile.TemporaryDirectory(prefix=".akb-note-", dir=folder) as directory:
-        staged = Path(directory) / "note.md"
-        staged.write_text(
-            "\n".join(parts) + "\n", encoding="utf-8", errors="backslashreplace", newline="\n"
-        )
-        try:
-            note.hardlink_to(staged)
-        except FileExistsError:
-            return False
-    return True
+    return parts

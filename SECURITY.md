@@ -12,4 +12,8 @@ Review captions, metadata, raw transcripts, and generated frames as evidence. A 
 
 Local intelligence sends source evidence to a configured loopback Ollama daemon. AKB disables HTTP proxies and redirects for these requests and checks for local model weights. Run a trusted daemon with its cloud features disabled. Model claims must quote source evidence, and visual observations are separated for review. Generated notes render untrusted content in literal blocks.
 
+Manual imports accept a small set of file types, check that image content matches its extension, refuse links, and enforce size limits. AKB stores imported prompts, skills and URLs as data and never opens, installs or runs them. A registered or attached resource is not checked for safety. `verified` records only your own judgment.
+
+Cleanup requires `--yes`, stays inside the workspace, refuses links and removes only files with AKB's own names. It never removes vault content, manual imports or attached resources.
+
 Report vulnerabilities privately to the repository owner. Share the affected version, impact, and a minimal synthetic example. Remove private export contents, URLs, credentials, and vault paths from public issue reports.

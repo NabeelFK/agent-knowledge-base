@@ -1,0 +1,80 @@
+# Roadmap
+
+Agent Knowledge Base turns saved posts and your own material into a private, evidence-backed knowledge base that you can read in Obsidian. It stays free, local-first and usable from the command line.
+
+The first public release, v0.1.0, is planned as a complete product, not a preview. Everything under "Planned for v0.1.0" belongs to that release. This page describes direction, not delivery dates. Features that depend on another platform are confirmed only after testing.
+
+## Available now
+
+**Importing and media**
+- Instagram saved posts and collections from an official export
+- Resumable, rate-limited processing of public Reels into frames, audio and transcripts
+- Import of your own text, Markdown, prompts, skills, images and links
+
+**Local intelligence**
+- Relevance checks against topics you choose
+- Speech, on-screen text and captions combined into structured knowledge
+- Exact source quotes for every published statement, with originals preserved
+- Optional GPU acceleration, with CPU processing supported
+
+**Knowledge management**
+- A registry of prompts, skills, repositories, tools and other resources
+- Tracking of missing and gated resources, and linking of the ones you obtain
+- Selected interface, code and design frames embedded in notes
+- Corrections to relevance decisions, and reprocessing that keeps earlier results
+- Storage policies with previewed, explicit cleanup
+
+## Planned for v0.1.0
+
+**Search and retrieval**
+- Full-text search across knowledge and resources
+- Filters by category, tag, source and status, including skipped and uncertain sources
+- Access to the evidence and frames behind each result
+- Statistics and structured output for scripts and tools
+- Optional local semantic search alongside full-text search
+
+**Agent integration**
+- Portable skills and a local MCP server for coding agents
+- Search, imports and corrections through natural language, only when you ask
+- Separate permissions for reading, writing, configuration, processing and external access
+- Conservative defaults, with destructive operations turned off
+
+**Knowledge that fits your interests**
+- Your own domains and topics, from software and design to marketing, finance or research
+- Reassessment of skipped sources when your interests change, without a new export
+- Knowledge collections and better duplicate detection
+
+**More sources**
+- TikTok saved content
+- Single Instagram and TikTok links
+- More import formats and an extensible way to add sources
+
+**Continuous capture**
+- A persistent inbox with manual or automatic processing
+- Sharing from iPhone and Android, and capture from a desktop browser
+- Capture while your computer is offline, with processing when it returns
+
+**Choice of intelligence provider**
+- Configurable local models, with Ollama as the default
+- Optional external providers, used only with your explicit consent
+- The same evidence checks for every provider
+
+**Setup and documentation**
+- A guided terminal wizard for installation and preferences
+- The same settings through the wizard, the configuration file or an authorized agent
+- Core, CPU, NVIDIA GPU and custom installation profiles
+- Guides for Windows, macOS and Linux, plus example workflows
+
+## Not planned
+
+- A custom desktop or mobile app. AKB uses the command line, Obsidian, agents and the sharing features your devices already have.
+- A hosted service or a required account.
+
+## Principles
+
+- Core features need no account, API key or paid service.
+- Your data stays on your computer unless you choose otherwise.
+- Claims stay linked to their source, and uncertain material is marked.
+- Changing your interests never silently deletes existing knowledge.
+- Imported content is never executed or treated as instructions.
+- Agents use the knowledge base only when you ask them to.

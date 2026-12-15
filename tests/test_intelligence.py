@@ -25,7 +25,8 @@ from akb.intelligence.evidence import (
 )
 from akb.intelligence.ocr import Frame, parse_lines, recognize, sample, unique_frames
 from akb.intelligence.ollama import Ollama, loopback_endpoint, strict_json
-from akb.intelligence.pipeline import cached_speech, obtain_media, run_source, write_note
+from akb.intelligence.pipeline import cached_speech, obtain_media, run_source
+from akb.notes import write_note
 from akb.storage import database, save_import
 
 FIXTURES = Path(__file__).parent / "fixtures"
