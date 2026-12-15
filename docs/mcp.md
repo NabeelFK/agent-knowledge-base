@@ -137,7 +137,7 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 
 - **Not an OS sandbox**: AKB's MCP server enforces application-level authorization on MCP requests. A coding agent with independent shell or filesystem access can run the direct `akb` CLI or edit policy files under your operating-system account.
 - **Client-side data transmission**: Running AKB locally over stdio does **not** guarantee that private knowledge stays on your computer. Any consuming AI agent or MCP client may transmit retrieved tool results to its own external model provider. AKB's external-access permissions govern AKB's own network operations only.
-- **Explicit invocation**: AKB's server instructions direct clients to consult AKB only when explicitly asked, and the server performs no automatic retrieval on connect. However, an MCP server cannot independently verify that every model-generated tool call corresponds to a human request.
+- **Explicit invocation**: AKB's server instructions and portable agent skill ([Portable agent skills](agent-skills.md)) direct clients to consult AKB only when explicitly asked, and the server performs no automatic retrieval on connect. However, an MCP server or skill file cannot independently verify that every model-generated tool call corresponds to a human request.
 - **Concurrency and cancellation**: Gateway calls are serialized per session and coordinated with `akb permissions` via `.akb-policy.lock`. Long-running local reassessment calls hold the session/workspace lock and have no hard wall-clock cancellation beyond the configured Ollama timeout; interrupted runs can be resumed with `akb_resume_reassessment` or `akb reassess resume`.
 
 ## Troubleshooting

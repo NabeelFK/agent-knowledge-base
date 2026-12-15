@@ -42,6 +42,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Optional local stdio MCP server backed by the permission-checked authorization gateway
 - Permission-filtered tool discovery, bounded structured results, and visual retrieval
 - Default-deny policy with sensitive configuration, external access, and destructive operations withheld
+- Portable, provider-neutral agent skill (`SKILL.md` with progressive reference guides) for explicit invocation and permission-aware MCP workflows
 
 ## Planned for v0.1.0
 
@@ -50,7 +51,6 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - A persistent search preference for current effective relevance or all completed knowledge, with a per-search override and compatible collection and explicit relevance filters across CLI, local MCP and semantic retrieval. Keep the current default until the user opts in, retain existing decisions, and keep incomplete records out of completed results.
 
 **Agent integration**
-- Portable agent skills and explicit-invocation guidance for coding agents
 - Verified client integration and end-to-end testing across supported coding agents
 - Trusted user approval workflows for destructive and high-impact operations, distinguishing verified human authorization from model-generated confirmation and keeping approval-dependent tools unavailable until verified per client
 - Expanded authorized agent management (bounded URL and export ingestion, resource attachment and verification, visual review, queue inspection and bounded processing/reprocessing, retention planning, and index maintenance) with full permission, boundary, and approval controls

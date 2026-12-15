@@ -22,7 +22,12 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-akb = ["scaffold/*.txt", "scaffold/*.md"]
+akb = [
+  "scaffold/*.txt",
+  "scaffold/*.md",
+  "skills/akb/SKILL.md",
+  "skills/akb/references/*.md",
+]
 
 [tool.ruff]
 target-version = "py311"
