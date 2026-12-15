@@ -4,6 +4,45 @@ This guide covers everything after a source is stored: importing your own materi
 
 Changes to the vault are opt-in. Add `--write-note` to update the affected notes and the two resource pages, or run `akb sync --write-note` once at the end.
 
+## Collections
+
+Collections group existing knowledge sources and registered resources for projects or subjects such as Mobile App Development, Marketing, or Photography. Categories and tags describe individual entries. Knowledge interests guide relevance decisions. Instagram's saved folders remain part of the imported source metadata and do not create AKB collections.
+
+```text
+akb collections create "Photography" --description "Lighting and portrait references"
+akb collections add "Photography" --source <source-id> --resource <resource-id>
+akb collections show "Photography" --limit 20 --json
+akb collections item --source <source-id>
+akb collections rename "Photography" "Portrait practice"
+akb collections describe "Portrait practice" --description "Studio exercises"
+akb collections remove "Portrait practice" --resource <resource-id>
+akb collections delete "Portrait practice" --dry-run
+akb collections delete "Portrait practice" --yes
+```
+
+Use the stable collection ID or its current name. Names are unique after trimming, Unicode normalization and case folding. A source or resource can appear in several collections, and repeated adds and removes leave one association or none. Repeat `--source` or `--resource` to edit up to 200 memberships together. Use `collections list`, `show` and `item` with `--limit`, `--offset` and `--json` as needed. Use `--description=` to clear a description.
+
+Source members include pending and incomplete imports. Lists show their stored status separately from the completed-knowledge count. After authorized cleanup, a membership can still point to an original source with a removed record. A registry entry that temporarily disappears can likewise remain linked by ID. Deleting a collection removes its metadata and links. Collections work without Obsidian. A generated Obsidian collection view is planned separately, while collection changes leave note paths and contents in place.
+
+## Reassess imported sources
+
+```text
+akb config topics add "Photography" "Education"
+akb reassess plan --stale-scope --platform instagram --limit 25 --json
+akb reassess run --relevance irrelevant --limit 25
+akb reassess history
+akb reassess status <run-id> --json
+akb reassess resume <run-id>
+akb sources list --eligible
+akb extract --source-id <source-id> --no-download
+```
+
+Use `--source-id`, `--status review`, `--relevance irrelevant`, `--platform`, or `--collection` to narrow the worklist. Collection selection uses its direct source memberships. Plans count matching, eligible, overridden, already current and unknown-scope sources and check text availability for the bounded selection. They run offline and leave the database untouched. Runs require an explicit limit of 1 to 100 sources. By default they skip current-scope decisions and active manual overrides. `--include-current` allows repeats. `--include-overridden` saves a new automated decision while the manual decision, reason and date remain effective.
+
+Reassessment uses the same topic classifier as extraction. It checks captions first and can use bounded transcript or OCR text from the existing evidence file when captions are absent or inconclusive. It does not open attached files, download media, run OCR or transcription, or extract knowledge. Missing text and model failures are reported separately and preserve the prior decision. A newly relevant unfinished source is available through `sources list --eligible` and the existing extraction workflow. Completed knowledge remains available directly through `akb get`. Default search follows effective relevance, and `akb search --relevance irrelevant <words>` includes excluded records.
+
+The history records the scope, model, evidence references, previous and new decisions and worklist outcomes. Earlier decisions without a recorded fingerprint show an unknown scope. A committed outcome is kept if you interrupt a run. Resume processes pending items and reports sources changed since selection. Resume requires the same scope and classifier settings. After a failure, resume any pending items and start a new targeted run for sources whose classification already failed. Inspect `status` or its JSON totals for partial failures and pending sources.
+
 ## Import your own material
 
 ```text

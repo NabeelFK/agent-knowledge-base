@@ -15,15 +15,17 @@ from pathlib import Path
 
 from akb import search as index
 from akb.config import Config
+from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, RequestError
 from akb.intelligence.presentation import creator_name
 from akb.paths import SOURCE_ID, managed_child, managed_file
 from akb.processing import removed_media
 from akb.records import (
+    assessment_sql,
     automated,
     current_record,
     decisions,
-    effective_status,
+    eligible_reassessment,
     file_digest,
     indexed_status,
     job_path,
@@ -93,10 +95,11 @@ def source_row(conn: sqlite3.Connection, key: str) -> sqlite3.Row:
     """Load one source with its index row, if it has one."""
     row = None
     if SOURCE_ID.fullmatch(key):
+        fields, joins = assessment_sql(conn)
         row = conn.execute(
             "SELECT s.id, s.payload, s.state, s.attempts, s.eligible_at, s.error, r.title, "
-            "r.category, r.topic, r.tags, r.status, r.automated, r.review_status, r.updated_at "
-            "FROM sources s LEFT JOIN records r ON r.source_id = s.id WHERE s.id = ?",
+            f"r.category, r.topic, r.tags, r.status, r.automated, r.review_status, r.updated_at, {fields} "
+            f"FROM sources s LEFT JOIN records r ON r.source_id = s.id {joins} WHERE s.id = ?",
             (key,),
         ).fetchone()
     if row is None:
@@ -139,10 +142,7 @@ def failed_keys(config: Config) -> set[str]:
 
 def source_status(row: sqlite3.Row, decision: dict | None, failed: bool) -> str:
     """Return the status in force. A failed attempt never hides an earlier result."""
-    if row["status"] is None:
-        status = public_status(effective_status(None, decision))
-    else:
-        status = public_status(indexed_status(row, decision))
+    status = public_status(indexed_status(row, decision))
     return "failed" if status == "pending" and (failed or row["state"] == "failed") else status
 
 
@@ -161,8 +161,10 @@ def brief(conn: sqlite3.Connection, config: Config, row: sqlite3.Row, decision: 
         "url": post["url"] or None,
         "saved_on": index.saved_on(post),
         "status": source_status(row, decision, failure(config, row["id"]) is not None),
-        "relevance": relevance(row["id"], row if known else None, decision)["effective"],
+        "relevance": relevance(row["id"], row, decision)["effective"],
         "review_status": row["review_status"],
+        "stored_status": public_status(row["status"]) if known else None,
+        "processing_eligible": eligible_reassessment(row, decision),
     }
 
 
@@ -449,15 +451,28 @@ def result(conn: sqlite3.Connection, config: Config, hit: index.Hit, chosen: dic
 # One source
 
 
-def relevance_details(record: dict | None, row: sqlite3.Row, decision: dict | None) -> dict:
+def relevance_details(conn, config, record, row, decision) -> dict:
     outcome = automated(record) if record else {}
+    scope = row["assessment_scope"]
+    run = row["assessment_run"]
+    if run:
+        found = conn.execute(
+            "SELECT result FROM reassessment_items WHERE run_id = ? AND source_id = ?",
+            (run, row["id"]),
+        ).fetchone()
+        outcome = json.loads(found["result"]) if found else {}
     return {
-        **relevance(row["id"], row if row["status"] is not None else None, decision),
+        **relevance(row["id"], row, decision),
         "reason": decision["reason"] or None if decision else None,
         "decided_at": decision["created_at"] if decision else None,
         "subject": outcome.get("subject") or None,
         "topic": outcome.get("topic") or None,
         "rule": outcome.get("rule") or None,
+        "scope_fingerprint": scope,
+        "scope_state": ("current" if scope == relevance_scope_fingerprint(config) else "earlier")
+        if scope
+        else "unknown",
+        "reassessment_run": run,
         "quotes": [
             {"evidence_id": item["evidence_id"], "quote": item["quote"]}
             for item in outcome.get("anchors", [])
@@ -519,7 +534,7 @@ def knowledge(
         }
     return {
         **brief(conn, config, row, decision),
-        "relevance_details": relevance_details(record, row, decision),
+        "relevance_details": relevance_details(conn, config, record, row, decision),
         "review_flags": (record or {}).get("review_flags", []),
         "extraction": (record or {}).get("extraction"),
         "updated_at": row["updated_at"],
@@ -795,9 +810,10 @@ def overview(conn: sqlite3.Connection, config: Config) -> list[dict]:
     chosen = decisions(conn)
     failed = failed_keys(config)
     result = []
+    fields, joins = assessment_sql(conn)
     for row in conn.execute(
-        "SELECT s.id, s.state, r.status, r.automated, r.category FROM sources s "
-        "LEFT JOIN records r ON r.source_id = s.id ORDER BY s.rowid"
+        f"SELECT s.id, s.state, r.status, r.automated, r.category, {fields} FROM sources s "
+        f"LEFT JOIN records r ON r.source_id = s.id {joins} ORDER BY s.rowid"
     ):
         decision = chosen.get(row["id"])
         result.append(
@@ -807,9 +823,8 @@ def overview(conn: sqlite3.Connection, config: Config) -> list[dict]:
                 "queue": row["state"],
                 "category": row["category"],
                 "status": source_status(row, decision, row["id"] in failed),
-                "relevance": relevance(
-                    row["id"], row if row["status"] is not None else None, decision
-                ),
+                "relevance": relevance(row["id"], row, decision),
+                "processing_eligible": eligible_reassessment(row, decision),
                 "attention": row["id"] in failed or row["state"] in {"failed", "retry"},
             }
         )
@@ -825,6 +840,7 @@ def sources(
     platform: tuple[str, ...] = (),
     overridden: bool = False,
     errors: bool = False,
+    eligible: bool = False,
     limit: int = 20,
     offset: int = 0,
 ) -> dict:
@@ -843,6 +859,7 @@ def sources(
         and (not platforms or item["platform"] in platforms)
         and (not overridden or item["relevance"]["yours"])
         and (not errors or item["attention"])
+        and (not eligible or item["processing_eligible"])
     ]
     selected = [
         source(conn, config, item["id"], details=False) for item in found[offset : offset + limit]
@@ -866,7 +883,7 @@ def source(
     captions = [text for text in post["captions"] if text.strip()]
     result = {
         **brief(conn, config, row, decision),
-        "relevance_details": relevance_details(record, row, decision),
+        "relevance_details": relevance_details(conn, config, record, row, decision),
         "caption": captions[0] if captions else None,
         "extraction": (record or {}).get("extraction"),
         "record_state": "damaged" if damaged else "available" if record else "none",

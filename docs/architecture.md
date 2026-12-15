@@ -34,8 +34,11 @@ JSON records under `extractions/` remain the source of truth for derived knowled
 | `visuals` | Retained frames with timestamp, hash, selection and review state |
 | `search_text`, `documents`, `document_facets` | Derived search index: text, entry IDs and filter values |
 | `search_pending`, `record_files` | Entries waiting to be indexed, and the hash of each indexed record file |
+| `knowledge_collections`, `collection_members` | User collection metadata and stable source or resource links |
+| `extraction_assessments` | Scope and timestamp of an automated decision made during extraction |
+| `reassessment_runs`, `reassessment_items` | Scope and classifier snapshot, durable worklists and per-source outcomes |
 
-Schema versions 2 and 3 only add tables, and version 3 also adds triggers. The first command that writes upgrades the file, one transaction per version, and read-only commands still open earlier versions. Earlier AKB versions refuse a newer file.
+Schema upgrades add tables, indexes and triggers. The first command that writes upgrades the file, one transaction per version, and read-only commands still open earlier versions. Earlier AKB versions refuse a newer file.
 
 IDs are derived from stable input. A manual source uses a hash of its bytes or URL, a resource uses its canonical URL, tool name, prompt text or gated offer, and a frame uses its source and image hash. Repeating an operation therefore finds the existing row. User corrections, reviews and attachments are stored separately from detected values, so a new extraction cannot overwrite them.
 
@@ -48,6 +51,8 @@ Generated note content carries a hash. AKB replaces it only if the hash still ma
 `retrieval.py` is the one place that answers questions about stored knowledge. Its functions take a read-only connection and return plain dictionaries with stable IDs. They do not print, write, open links or run models. The commands only parse arguments and format the result, so another interface can use the same functions.
 
 `search.py` keeps an FTS5 index with one entry per knowledge record or resource. An import that is itself a registered resource shares one entry. The index holds selected text only. Transcripts and recognized text lines stay in the evidence files. Entry IDs are source and resource IDs, so another kind of index can refer to the same entries.
+
+Collection filtering joins live, indexed membership associations during search. Collection edits need no FTS rebuild. An automated reassessment decision updates the affected source and resource facets through the existing pending-index triggers. A later successful extraction decision can supersede it. The latest manual decision always wins, and the reassessment worklist retains the earlier outcome.
 
 Triggers add an entry to `search_pending` in the same transaction as any change to a record, decision, resource, reference or attachment. The next update writes pending entries in batches, each in one transaction. Search skips pending entries, so it never presents outdated text as current. The hash in `record_files` reveals a record file that changed without the database. `akb sync` registers it.
 
@@ -77,6 +82,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `importers/instagram.py`, `storage.py` | Export parsing, SQLite state, workspace lock |
 | `commands.py`, `library.py` | Knowledge commands and validated manual imports |
 | `queries.py` | Reading commands, text and JSON output |
+| `collections.py`, `reassessment.py`, `organization_cli.py` | Collection and reassessment services with a separate CLI adapter |
 | `retrieval.py`, `search.py` | Shared retrieval functions and the full-text index |
 | `records.py`, `resources.py` | Record index, relevance decisions, resource registry |
 | `notes.py`, `retention.py` | Vault updates that respect edits, and bounded cleanup |
@@ -88,6 +94,8 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `intelligence/evidence.py` | Schemas, prompts, grounding and deduplication |
 | `intelligence/visuals.py` | Selection and retention of source frames |
 | `intelligence/presentation.py` | Titles and Markdown rendering |
+
+Reassessment planning, collection inspection, collection edits, deletion, and reassessment execution are distinct service entry points. The execution service owns the existing workspace lock and commits each outcome with its checkpoint after validating the input revision. Resume compares the scope and classifier settings with the saved run. The service uses the local topic classifier and bounded stored text. Future interfaces can authorize execution and eligibility changes independently from offline planning and reads.
 
 ## Design rules
 

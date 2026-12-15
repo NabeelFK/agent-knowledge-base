@@ -7,10 +7,12 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from akb.collections import resolve
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.paths import managed_file
 from akb.records import (
+    assessment_sql,
     current_record,
     decisions,
     indexed_status,
@@ -225,16 +227,21 @@ def absorbed(item: dict) -> list[str]:
 
 def source_parts(conn: sqlite3.Connection, config: Config, key: str) -> tuple | None:
     """Load the stored payload, the index row and the record of one source."""
-    row = conn.execute(
-        "SELECT r.*, s.payload FROM records r JOIN sources s ON s.id = r.source_id "
-        "WHERE r.source_id = ?",
-        (key,),
-    ).fetchone()
+    row = indexed_source(conn, key)
     if row is None:
         return None
     job = job_path(config, key)
     record = current_record(job) if job.is_dir() else None
     return (json.loads(row["payload"]), row, record)
+
+
+def indexed_source(conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
+    fields, joins = assessment_sql(conn)
+    return conn.execute(
+        f"SELECT r.*, s.payload, {fields} FROM records r JOIN sources s ON s.id = r.source_id "
+        f"{joins} WHERE r.source_id = ?",
+        (key,),
+    ).fetchone()
 
 
 def knowledge_entry(
@@ -279,11 +286,7 @@ def resource_entry(
         source = ref["source_id"]
         parts = source_parts(conn, config, source) if source in own else None
         if parts is None:
-            row = conn.execute(
-                "SELECT r.*, s.payload FROM records r JOIN sources s ON s.id = r.source_id "
-                "WHERE r.source_id = ?",
-                (source,),
-            ).fetchone()
+            row = indexed_source(conn, source)
             parts = (json.loads(row["payload"]), row, None) if row is not None else None
         if parts is None:
             hidden.add(source)
@@ -537,11 +540,14 @@ class Filters:
     since: str | None = None
     until: str | None = None
     visuals: bool = False
+    collection: str | None = None
 
     def __bool__(self) -> bool:
-        return bool(any(self.facets.values()) or self.since or self.until or self.visuals)
+        return bool(
+            any(self.facets.values()) or self.since or self.until or self.visuals or self.collection
+        )
 
-    def conditions(self) -> tuple[list[str], list[object]]:
+    def conditions(self, collection_id: str | None = None) -> tuple[list[str], list[object]]:
         sql = ["d.entry_id NOT IN (SELECT entry_id FROM search_pending)"]
         values: list[object] = []
         if not {"status", "relevance"} & {name for name, found in self.facets.items() if found}:
@@ -559,6 +565,21 @@ class Filters:
                 "EXISTS (SELECT 1 FROM visuals v WHERE v.source_id = d.entry_id "
                 "AND v.selected = 1 AND v.review != 'rejected')"
             )
+        if collection_id is not None:
+            # A registered manual import shares one document with its resource.
+            # Its source membership can select that document without duplicating it.
+            sql.append(
+                """(
+                EXISTS (SELECT 1 FROM collection_members m WHERE m.collection_id = ?
+                    AND m.item_id = d.entry_id
+                    AND m.kind = CASE d.kind WHEN 'knowledge' THEN 'source' ELSE 'resource' END)
+                OR (d.kind = 'resource' AND EXISTS (
+                    SELECT 1 FROM resource_references r JOIN collection_members m
+                    ON m.kind = 'source' AND m.item_id = r.source_id AND m.collection_id = ?
+                    WHERE r.resource_id = d.entry_id AND r.current = 1 AND r.access = 'user-supplied'
+                )))"""
+            )
+            values.extend((collection_id, collection_id))
         return sql, values
 
 
@@ -581,7 +602,8 @@ def find(
     conn: sqlite3.Connection, query: Query | None, filters: Filters, limit: int, offset: int
 ) -> Matches:
     """Rank entries by weighted BM25. Equal scores are ordered by ID."""
-    conditions, values = filters.conditions()
+    collection_id = resolve(conn, filters.collection) if filters.collection is not None else None
+    conditions, values = filters.conditions(collection_id)
     where = " AND ".join(conditions)
     if query is None:
         total = conn.execute(f"SELECT count(*) FROM documents d WHERE {where}", values)

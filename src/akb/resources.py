@@ -7,7 +7,7 @@ import sqlite3
 from urllib.parse import urlsplit
 
 from akb.errors import AKBError
-from akb.records import decisions, indexed_status
+from akb.records import assessment_sql, decisions, indexed_status
 from akb.storage import json_text, now, storable, upgraded
 
 TYPES = (
@@ -365,10 +365,13 @@ def listing(
     if conn is None or not upgraded(conn):
         return []
     chosen = decisions(conn)
+    fields, joins = assessment_sql(conn, "r.source_id")
     # Sources judged irrelevant keep their registry rows but stop asking for attention.
     hidden = {
         row["source_id"]
-        for row in conn.execute("SELECT source_id, status, automated FROM records")
+        for row in conn.execute(
+            f"SELECT r.source_id, r.status, r.automated, {fields} FROM records r {joins}"
+        )
         if indexed_status(row, chosen.get(row["source_id"])) == "irrelevant"
     }
     result = []

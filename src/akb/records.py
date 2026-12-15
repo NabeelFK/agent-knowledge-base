@@ -10,7 +10,7 @@ from pathlib import Path
 from akb.config import Config
 from akb.errors import AKBError
 from akb.paths import SOURCE_ID, managed_child
-from akb.storage import json_text, now, storable, upgraded
+from akb.storage import json_text, now, organized, storable, upgraded
 
 DECISIONS = ("relevant", "irrelevant", "review", "clear")
 
@@ -83,7 +83,38 @@ def decisions(conn: sqlite3.Connection | None) -> dict[str, dict]:
 
 
 def decision_for(conn: sqlite3.Connection | None, key: str) -> dict | None:
-    return decisions(conn).get(key)
+    if conn is None or not upgraded(conn):
+        return None
+    row = conn.execute(
+        "SELECT decision, reason, created_at FROM decisions WHERE source_id = ? ORDER BY id DESC LIMIT 1",
+        (key,),
+    ).fetchone()
+    return dict(row) if row is not None and row["decision"] != "clear" else None
+
+
+def assessment_sql(conn: sqlite3.Connection, source: str = "s.id") -> tuple[str, str]:
+    """Columns and joins for relevance provenance. The source expression is internal SQL."""
+    if not organized(conn):
+        return (
+            "NULL AS reassessed, NULL AS assessment_scope, NULL AS assessment_run, NULL AS assessment_ns",
+            "",
+        )
+    return (
+        "ra.decision AS reassessed, coalesce(rr.scope_fingerprint, xa.scope) AS assessment_scope, "
+        "ra.run_id AS assessment_run, coalesce(ra.assessed_ns, xa.assessed_ns) AS assessment_ns",
+        f" LEFT JOIN extraction_assessments xa ON xa.source_id = {source}"
+        " LEFT JOIN reassessment_items ra ON ra.rowid = ("
+        "SELECT i.rowid FROM reassessment_items i "
+        f"WHERE i.source_id = {source} AND i.decision IS NOT NULL "
+        "AND i.assessed_ns > coalesce(xa.assessed_ns, 0) ORDER BY i.assessed_ns DESC LIMIT 1)"
+        " LEFT JOIN reassessment_runs rr ON rr.id = ra.run_id",
+    )
+
+
+def assessment(conn: sqlite3.Connection, key: str) -> dict:
+    fields, joins = assessment_sql(conn)
+    row = conn.execute(f"SELECT {fields} FROM sources s {joins} WHERE s.id = ?", (key,)).fetchone()
+    return dict(row) if row else {}
 
 
 def decide(conn: sqlite3.Connection, key: str, decision: str, reason: str = "") -> bool:
@@ -117,9 +148,11 @@ def automated(record: dict) -> dict:
     return record.get("automated_relevance") or record.get("routing") or {}
 
 
-def effective_status(record: dict | None, decision: dict | None) -> str:
+def effective_status(
+    record: dict | None, decision: dict | None, reassessed: str | None = None
+) -> str:
     """Combine the stored result with the reader's decision."""
-    choice = decision["decision"] if decision else None
+    choice = decision["decision"] if decision else reassessed
     if choice == "irrelevant":
         return "irrelevant"
     if choice == "review":
@@ -143,8 +176,11 @@ def indexed_status(row: sqlite3.Row, decision: dict | None) -> str:
             "status": row["status"],
             "relevance_override": bool(row["automated"]),
             "automated_relevance": {"decision": row["automated"]},
-        },
+        }
+        if row["status"] is not None
+        else None,
         decision,
+        row["reassessed"] if "reassessed" in row.keys() else None,
     )
 
 
@@ -156,16 +192,26 @@ def public_status(status: str) -> str:
 def relevance(key: str, row: sqlite3.Row | None, decision: dict | None) -> dict:
     """Keep the automated outcome, the reader's decision and the one in force apart."""
     outcome = None
-    if row is not None:
+    if row is not None and row["status"] is not None:
         stored = row["automated"] or row["status"]
         outcome = {"irrelevant": "irrelevant", "uncertain": "review", "needs_review": "review"}.get(
             stored, "relevant"
         )
+    if row is not None and "reassessed" in row.keys() and row["reassessed"]:
+        outcome = row["reassessed"]
     chosen = decision["decision"] if decision else None
     effective = chosen or outcome or "undecided"
     # Nobody assessed a manual import. The user chose to add it.
     imported = key.startswith("manual-")
     return {"automated": None if imported else outcome, "yours": chosen, "effective": effective}
+
+
+def eligible_reassessment(row: sqlite3.Row, decision: dict | None) -> bool:
+    return (
+        row["reassessed"] == "relevant"
+        and row["status"] != "complete"
+        and (decision is None or decision["decision"] == "relevant")
+    )
 
 
 def index_record(conn: sqlite3.Connection, config: Config, record: dict) -> None:
@@ -189,6 +235,13 @@ def index_record(conn: sqlite3.Connection, config: Config, record: dict) -> None
     }
     digest = file_digest(managed_child(job, name))
     with conn:
+        if (provenance := record.get("relevance_assessment")) and organized(conn):
+            conn.execute(
+                "INSERT INTO extraction_assessments VALUES (?, ?, ?) "
+                "ON CONFLICT(source_id) DO UPDATE SET scope = excluded.scope, "
+                "assessed_ns = excluded.assessed_ns WHERE excluded.assessed_ns > assessed_ns",
+                (key, provenance["scope_fingerprint"], provenance["assessed_ns"]),
+            )
         conn.execute(
             "INSERT INTO record_files(source_id, digest) VALUES (?, ?) "
             "ON CONFLICT(source_id) DO UPDATE SET digest = excluded.digest "

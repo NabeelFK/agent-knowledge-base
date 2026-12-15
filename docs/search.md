@@ -44,6 +44,8 @@ Chinese and Japanese text matches by consecutive characters. Word endings are re
 
 A match in a title or resource name counts most, followed by tags, category and type, and then by summaries, statements, prompts and code, imported text and quotations. Screen text and frame descriptions count least because nobody verified them. The method is BM25, where rare words count more than common ones. Repeating a word or adding length raises the score only up to a limit. Equal results are ordered by ID, so pages are stable.
 
+Use `--collection` with a collection ID or name, for example `akb search "portrait lighting" --collection "Photography" --tag portrait`. The collection filter combines with text, facets and pagination without changing ranking. A source membership can match the shared document for a registered manual import. Other associated resources appear inside the collection only if explicitly added. The usual relevance filters still apply, including `--relevance irrelevant` to discover completed knowledge excluded after reassessment. [Collection commands](knowledge.md#collections)
+
 AKB does not show the score, because it says nothing about whether a statement is true.
 
 ### What is searchable

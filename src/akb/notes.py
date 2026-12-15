@@ -22,6 +22,7 @@ from akb.intelligence.spans import display_text
 from akb.intelligence.visuals import save_visuals, share_file, visuals_for
 from akb.paths import SOURCE_ID, linked, managed_child, managed_file
 from akb.records import (
+    assessment,
     current_record,
     decision_for,
     effective_status,
@@ -210,7 +211,7 @@ def refresh_note(
         raise AKBError("Configure paths.vault or AKB_VAULT before requesting notes.")
     key = record["source_id"]
     decision = decision_for(conn, key)
-    status = effective_status(record, decision)
+    status = effective_status(record, decision, assessment(conn, key).get("reassessed"))
     existing = (paths if paths is not None else note_paths(vault)).get(key)
     if existing is None and (status != "complete" or record.get("status") != "complete"):
         return None
@@ -264,11 +265,11 @@ def refresh(
     record = current_record(job)
     if record is None:
         decision = decision_for(conn, key)
-        if decision is None or decision["decision"] != "irrelevant":
-            # A cleanup removed the record and its decision was cleared, so it is pending again.
-            with conn:
+        with conn:
+            if decision is None or decision["decision"] != "irrelevant":
+                # A cleanup removed the record and its decision was cleared, so it is pending again.
                 conn.execute("DELETE FROM records WHERE source_id = ?", (key,))
-                conn.execute("DELETE FROM record_files WHERE source_id = ?", (key,))
+            conn.execute("DELETE FROM record_files WHERE source_id = ?", (key,))
         return None
     if record.get("source_id") != key:
         return None

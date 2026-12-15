@@ -15,6 +15,7 @@ from akb.notes import note_paths, refresh, refresh_indexes
 from akb.processing import cleanup
 from akb.queries import resources_query, shown, update_index, visuals_query
 from akb.records import (
+    assessment,
     automated,
     current_record,
     decide,
@@ -231,6 +232,9 @@ def show_relevance(conn: sqlite3.Connection, config: Config, key: str) -> None:
     decision = decision_for(conn, key)
     record = current_record(job_path(config, key))
     outcome = automated(record) if record else {}
+    assessed = assessment(conn, key)
+    if assessed.get("reassessed"):
+        outcome = {"decision": assessed["reassessed"]}
     print(f"Automated: {outcome.get('decision', 'none')}")
     for name in ("subject", "topic"):
         if outcome.get(name):
@@ -242,7 +246,9 @@ def show_relevance(conn: sqlite3.Connection, config: Config, key: str) -> None:
     )
     if decision and decision["reason"]:
         print(f"  Reason: {shown(decision['reason'])}")
-    print(f"Status: {effective_status(record, decision)}")
+    if assessed.get("assessment_run"):
+        print(f"Reassessment run: {assessed['assessment_run']}")
+    print(f"Status: {effective_status(record, decision, assessed.get('reassessed'))}")
 
 
 def visuals_command(config: Config, args: argparse.Namespace) -> int:
@@ -339,6 +345,10 @@ def clean_command(config: Config, args: argparse.Namespace) -> int:
             }
             search.touch(conn, sorted(removed))
             count = apply(config, selected)
+            for key in sorted(
+                {item.source for item in selected.items if item.category == "knowledge"}
+            ):
+                refresh(conn, config, key)
             update_index(conn, config)
             print(f"{count} file(s) removed.")
     return 0

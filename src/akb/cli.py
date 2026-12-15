@@ -17,6 +17,7 @@ from akb.intelligence.pipeline import run_source, selected
 from akb.media import check_tool
 from akb.models import SMALL_EN, configured_model, download_model
 from akb.notes import note_paths, refresh, refresh_indexes
+from akb.organization_cli import add_organization_parsers, collection_command, reassessment_command
 from akb.paths import managed_child
 from akb.processing import extraction_mode, next_request, run_batch
 from akb.queries import report_error, update_index
@@ -123,6 +124,7 @@ def parser() -> argparse.ArgumentParser:
 
     add_parsers(commands)
     add_config_parser(commands)
+    add_organization_parsers(commands)
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
     model_commands = model.add_subparsers(dest="model_command", required=True)
@@ -372,6 +374,10 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
         return process(config, args)
     elif args.command == "extract":
         return extract_knowledge(config, args)
+    elif args.command == "collections":
+        return collection_command(config, args)
+    elif args.command == "reassess":
+        return reassessment_command(config, args)
     elif args.command == "retry":
         with processor_lock(config.workspace), database(config.database) as connection, connection:
             cursor = connection.execute(

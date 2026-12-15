@@ -78,6 +78,20 @@ Import your own text, images and links, track resources that creators offer or w
 
 Configure `paths.vault` or `AKB_VAULT` before requesting notes. With `--no-download`, extraction uses captions and cached evidence. Live downloads require confirmed in-scope relevance and a need for media. AKB keeps uncertain or incomplete sources in the private review queue. For complete extractions, `--write-note` publishes a descriptive, categorized note with links to its structured record and raw evidence.
 
+## Organize and reassess imports
+
+```text
+akb collections create "Mobile animation references"
+akb collections add "Mobile animation references" --source <source-id>
+akb search animation --collection "Mobile animation references" --tag mobile
+akb config topics add "Marketing"
+akb reassess plan --relevance irrelevant --limit 25
+akb reassess run --relevance irrelevant --limit 25
+akb sources list --eligible
+```
+
+Collections group existing sources and resources. Planning reassessment works offline. An explicit run uses the configured local Ollama model and stored text to review relevance. Media processing is a separate command. [Collections and reassessment](docs/knowledge.md#collections)
+
 The setup scripts create or reuse a project virtual environment. The package build may fetch its Python build backend. Use `-Dev` on PowerShell or `--dev` on POSIX to include Ruff. The vault-only wrappers are `scripts/setup-vault.ps1 -Vault <path>` and `sh scripts/setup-vault.sh <path>`.
 
 ## Configure AKB

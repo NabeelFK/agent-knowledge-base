@@ -98,6 +98,7 @@ def add_parsers(commands) -> None:
     # Windows PowerShell 5.1 drops double quotes inside arguments, so quoting is not enough.
     find.add_argument("--phrase", action="store_true", help="Match the words as one exact phrase")
     find.add_argument("--kind", choices=["knowledge", "resource"], help="Only this kind")
+    find.add_argument("--collection", help="Knowledge collection name or ID")
     for name, text in (
         ("--category", "Category"),
         ("--tag", "Tag"),
@@ -158,6 +159,9 @@ def add_parsers(commands) -> None:
     rows.add_argument("--relevance", action="append", default=[], choices=retrieval.RELEVANCE)
     rows.add_argument("--platform", action="append", default=[], help="Platform. Repeatable")
     rows.add_argument("--overridden", action="store_true", help="Only sources you decided on")
+    rows.add_argument(
+        "--eligible", action="store_true", help="Unfinished sources made relevant by reassessment"
+    )
     rows.add_argument(
         "--errors", action="store_true", help="Only sources whose last attempt failed"
     )
@@ -223,6 +227,7 @@ def search_command(config: Config, args: argparse.Namespace) -> int:
         since=args.since.isoformat() if args.since else None,
         until=args.until.isoformat() if args.until else None,
         visuals=args.visuals,
+        collection=args.collection,
     )
     with database(config.database, readonly=True) as conn:
         found = retrieval.search(conn, config, text, filters, limit=args.limit, offset=args.offset)
@@ -415,6 +420,7 @@ def sources_command(config: Config, args: argparse.Namespace) -> int:
                 platform=tuple(args.platform),
                 overridden=args.overridden,
                 errors=args.errors,
+                eligible=args.eligible,
                 limit=args.limit,
                 offset=args.offset,
             )

@@ -44,6 +44,8 @@ akb config topics reset
 
 The scope accepts 1 to 20 topics in the user's own words, with up to 100 characters each. AKB trims surrounding whitespace, matches duplicates and removals case-insensitively, and keeps the first spelling and original order. Removing the last topic is invalid. Reset restores the built-in topics. A scope change affects future classification and explicit reprocessing. It leaves existing knowledge, original sources, evidence, acquired resources and manual relevance decisions in place.
 
+Use `akb reassess plan --stale-scope` to review previously assessed imports whose automated decisions used an earlier or unknown scope. An explicit, bounded `akb reassess run` applies the current interests. A paused run requires the same ordered scope and classifier settings when resumed. [Reassess imported sources](knowledge.md#reassess-imported-sources)
+
 ### Validation and previews
 
 `config validate` checks known fields, ranges, paths, loopback HTTP endpoints, list items and related settings such as Ollama's output limit and context. Unknown fields produce a warning and are preserved. A valid configuration can also report unavailable optional executables, absent weights, additional setup or unusual settings. The command uses local filesystem checks. Use `akb doctor` for capability probes and `akb doctor --intelligence` for an explicit Ollama and OCR check. These probes are separate from configuration validation.

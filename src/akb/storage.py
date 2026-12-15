@@ -34,8 +34,9 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 3
+VERSION = 4
 KNOWLEDGE_VERSION = 2
+ORGANIZATION_VERSION = 4
 # Versions 2 and 3 only add tables and triggers. Existing rows stay untouched, and every statement
 # can be repeated, so two processes that upgrade at the same moment do not conflict.
 KNOWLEDGE_SCHEMA = """
@@ -200,6 +201,71 @@ KNOWLEDGE_TABLES = {
     "attachments",
     "visuals",
 }
+ORGANIZATION_TABLES = {
+    "knowledge_collections",
+    "collection_members",
+    "extraction_assessments",
+    "reassessment_runs",
+    "reassessment_items",
+}
+REASSESSMENT_TRIGGER = trigger(
+    "reassessment_items", "UPDATE OF decision", ["NEW"], OF_SOURCE, column="source_id"
+).replace("\nBEGIN", "\nWHEN NEW.decision IS NOT NULL\nBEGIN", 1)
+ORGANIZATION_SCHEMA = f"""
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS knowledge_collections (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS collection_members (
+    collection_id TEXT NOT NULL REFERENCES knowledge_collections(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('source', 'resource')),
+    item_id TEXT NOT NULL,
+    PRIMARY KEY (collection_id, kind, item_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS collection_member_item
+    ON collection_members(kind, item_id, collection_id);
+CREATE TABLE IF NOT EXISTS extraction_assessments (
+    source_id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    assessed_ns INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reassessment_runs (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    scope_fingerprint TEXT NOT NULL,
+    settings_fingerprint TEXT NOT NULL,
+    model TEXT NOT NULL,
+    plan TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reassessment_items (
+    run_id TEXT NOT NULL REFERENCES reassessment_runs(id),
+    source_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    source_digest TEXT NOT NULL,
+    baseline TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending'
+        CHECK (state IN ('pending', 'classified', 'insufficient', 'failed', 'skipped', 'changed')),
+    decision TEXT CHECK (decision IN ('relevant', 'irrelevant', 'review')),
+    assessed_ns INTEGER,
+    result TEXT,
+    PRIMARY KEY (run_id, source_id),
+    UNIQUE (run_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS reassessed_source
+    ON reassessment_items(source_id, assessed_ns DESC) WHERE decision IS NOT NULL;
+{REASSESSMENT_TRIGGER}
+{trigger("extraction_assessments", "INSERT", ["NEW"], OF_SOURCE, column="source_id")}
+{trigger("extraction_assessments", "UPDATE", ["NEW"], OF_SOURCE, column="source_id")}
+{trigger("record_files", "DELETE", ["OLD"], OF_SOURCE, column="source_id")}
+PRAGMA user_version = 4;
+COMMIT;
+"""
 
 
 def now() -> str:
@@ -209,6 +275,12 @@ def now() -> str:
 def upgraded(connection: sqlite3.Connection) -> bool:
     """Report whether the knowledge tables exist. Read-only previews can open older files."""
     return connection.execute("PRAGMA user_version").fetchone()[0] >= KNOWLEDGE_VERSION
+
+
+def organized(connection: sqlite3.Connection | None) -> bool:
+    return connection is not None and (
+        connection.execute("PRAGMA user_version").fetchone()[0] >= ORGANIZATION_VERSION
+    )
 
 
 def json_text(value: object) -> str:
@@ -252,6 +324,7 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
         connection.row_factory = sqlite3.Row
         # Short-lived scratch data needs no writable system folder.
         connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("PRAGMA foreign_keys = ON")
         schema = connection.execute(
             """SELECT user_version, type, name FROM pragma_user_version
             LEFT JOIN sqlite_schema ON name NOT LIKE 'sqlite_%'"""
@@ -259,15 +332,23 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
         version = schema[0]["user_version"]
         tables = {row["name"] for row in schema if row["type"] == "table"}
         if version == 0 and schema[0]["name"] is None and not readonly:
-            connection.executescript(SCHEMA + KNOWLEDGE_SCHEMA + SEARCH_SCHEMA)
+            connection.executescript(
+                SCHEMA + KNOWLEDGE_SCHEMA + SEARCH_SCHEMA + ORGANIZATION_SCHEMA
+            )
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
-        elif (version >= 2 and not KNOWLEDGE_TABLES.issubset(tables)) or (
-            version >= 3 and not SEARCH_TABLES.issubset(tables)
+        elif (
+            (version >= 2 and not KNOWLEDGE_TABLES.issubset(tables))
+            or (version >= 3 and not SEARCH_TABLES.issubset(tables))
+            or (version >= 4 and not ORGANIZATION_TABLES.issubset(tables))
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
-            connection.executescript((KNOWLEDGE_SCHEMA if version == 1 else "") + SEARCH_SCHEMA)
+            connection.executescript(
+                (KNOWLEDGE_SCHEMA if version == 1 else "")
+                + (SEARCH_SCHEMA if version < 3 else "")
+                + ORGANIZATION_SCHEMA
+            )
         yield connection
     finally:
         connection.close()

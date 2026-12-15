@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from akb.config import Config
+from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, ProcessingError
 from akb.intelligence.candidates import (
     candidate_resources,
@@ -64,6 +65,8 @@ from akb.processing import (
     removed_media,
 )
 from akb.records import (
+    assessment,
+    assessment_sql,
     automated,
     decision_for,
     decisions,
@@ -85,8 +88,10 @@ def selected(
 ) -> list[sqlite3.Row]:
     if key is not None:
         job_path(config, key)
+    fields, joins = assessment_sql(conn)
     rows = conn.execute(
-        "SELECT id, payload FROM sources WHERE (? IS NULL OR id = ?) ORDER BY rowid",
+        f"SELECT s.id, s.payload, {fields} FROM sources s {joins} "
+        "WHERE (? IS NULL OR s.id = ?) ORDER BY s.rowid",
         (key, key),
     )
     chosen = decisions(conn)
@@ -95,16 +100,21 @@ def selected(
         job = job_path(config, row["id"])
         decision = chosen.get(row["id"], {}).get("decision")
         if key is None:
-            if row["id"].startswith("manual-") or decision in {"irrelevant", "review"}:
+            choice = decision or row["reassessed"]
+            if row["id"].startswith("manual-") or choice in {"irrelevant", "review"}:
                 continue
             final = managed_child(job, "knowledge.json")
             if final.exists() and not (
-                decision == "relevant" and read_record(final).get("status") == "irrelevant"
+                choice == "relevant" and read_record(final).get("status") == "irrelevant"
             ):
                 continue
-            if not retry_errors and any(
-                stopped(managed_child(job, name), decision)
-                for name in ("failure.json", "review.json")
+            if (
+                not retry_errors
+                and row["reassessed"] != "relevant"
+                and any(
+                    stopped(managed_child(job, name), decision)
+                    for name in ("failure.json", "review.json")
+                )
             ):
                 continue
         result.append(row)
@@ -304,8 +314,7 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
     relevance = {"subject": topic["subject"], "topic": topic["topic"]} if topic else {}
     if topic and topic["topic"] == OFF_TOPIC:
         # A terse caption can hide its subject, so leave that decision to the reader.
-        words = re.findall(r"(?<![#@\w])[^\W\d_]{2,}", " ".join(captions.values()))
-        if len(words) < 12:
+        if topic_decision(topic, captions) == "review":
             return {**uncertain, **relevance}
         return {
             "decision": "irrelevant",
@@ -376,17 +385,30 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
     return {**route, **relevance}
 
 
+def topic_decision(topic: dict, captions: dict[str, str]) -> str:
+    if topic["topic"] != OFF_TOPIC:
+        return "relevant"
+    words = re.findall(r"(?<![#@\w])[^\W\d_]{2,}", " ".join(captions.values()))
+    return "irrelevant" if len(words) >= 12 else "review"
+
+
 def review_topic(config, client, timings, captions, info):
     schema = topic_schema(config.intelligence.scope)
     payload = {"knowledge_scope": list(config.intelligence.scope), "caption_evidence": captions}
 
     def build():
+        if timings is None:
+            response = client.chat(TOPIC_PROMPT, payload, schema, output_tokens=192)
+            validate(response, schema)
+            return response
         response = timings.request(
             "relevance inference", client, TOPIC_PROMPT, payload, schema, output_tokens=192
         )
         validate(response, schema)
         return response
 
+    if timings is None:
+        return build()
     return timings.cached(
         "relevance review",
         "topic.json",
@@ -731,6 +753,7 @@ def run_source(
     if decision and decision["decision"] == "irrelevant":
         raise AKBError("This source is marked irrelevant. Change or clear that decision first.")
     previous = None
+    reassessed = assessment(conn, key)
     job = job_path(config, key)
     final = managed_child(job, "knowledge.json")
     if final.exists():
@@ -740,12 +763,10 @@ def run_source(
             SCHEMA_VERSION,
         ):
             raise AKBError("Existing knowledge does not match this source or schema.")
-        reversed_by_reader = (
-            decision is not None
-            and decision["decision"] == "relevant"
-            and previous.get("status") == "irrelevant"
-        )
-        if not (reprocess or reversed_by_reader or previous.get("extraction") == "import"):
+        newly_relevant = (
+            decision["decision"] if decision else reassessed.get("reassessed")
+        ) == "relevant" and previous.get("status") == "irrelevant"
+        if not (reprocess or newly_relevant or previous.get("extraction") == "import"):
             return previous
     elif managed_child(job, "review.json").is_file():
         previous = read_record(managed_child(job, "review.json"))
@@ -753,15 +774,32 @@ def run_source(
     timings = Timings(job, progress, fresh=fresh)
     try:
         return extract_source(
-            conn, config, post, client, timings, offline=offline, override=decision, prior=previous
+            conn,
+            config,
+            post,
+            client,
+            timings,
+            offline=offline,
+            override=decision,
+            prior=previous,
+            reassessed=reassessed,
         )
     finally:
         timings.save()
 
 
-def extract_source(conn, config, post, client, timings, *, offline, override=None, prior=None):
+def extract_source(
+    conn, config, post, client, timings, *, offline, override=None, prior=None, reassessed=None
+):
     manual = post.get("platform") == "manual"
     confirmed = override is not None and override["decision"] == "relevant"
+    reassessed = reassessed or {}
+    scope = relevance_scope_fingerprint(config)
+    previously_classified = (
+        not override
+        and reassessed.get("reassessed") == "relevant"
+        and reassessed.get("assessment_scope") == scope
+    )
     evidence = caption_evidence(post)
     metadata = {
         "kind": post["kind"],
@@ -779,7 +817,7 @@ def extract_source(conn, config, post, client, timings, *, offline, override=Non
             timings,
             metadata,
             {k: model_text(v) for k, v in captions.items()},
-            confirmed=confirmed,
+            confirmed=confirmed or previously_classified,
         )
     flags = set(post.get("follow_up", []))
     if route["needs_review"]:
@@ -889,6 +927,25 @@ def extract_source(conn, config, post, client, timings, *, offline, override=Non
             for key in ("decision", "subject", "topic", "rule")
             if key in earlier and not earlier.get("backend_failed")
         }
+    elif (
+        not manual
+        and not previously_classified
+        and route.get("topic")
+        and not route.get("backend_failed")
+    ):
+        previous_scope = (prior or {}).get("relevance_assessment")
+        if (
+            previous_scope
+            and previous_scope["scope_fingerprint"] == scope
+            and route == automated(prior)
+            and not reassessed.get("reassessment_run")
+        ):
+            record["relevance_assessment"] = previous_scope
+        else:
+            record["relevance_assessment"] = {
+                "scope_fingerprint": scope,
+                "assessed_ns": time.time_ns(),
+            }
     store_record(timings.job, record)
     return record
 

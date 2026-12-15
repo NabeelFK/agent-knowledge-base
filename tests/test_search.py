@@ -986,7 +986,7 @@ class MigrationTests(SearchCase):
         conn.close()
         self.akb("sync")
         conn = sqlite3.connect(self.config.database)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
         self.assertEqual(
             {name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in tables}, before
         )

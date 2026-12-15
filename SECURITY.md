@@ -24,4 +24,6 @@ Treat workspace and vault paths, executable selections, the loopback provider en
 
 Keep the configuration file in a directory writable only by trusted users. AKB rejects links and uses a lock and revision checks to coordinate its writers and detect edits from other programs. An editor outside AKB can still race the final replacement, because it does not participate in the lock. Configuration commands do not accept credential settings. Use trusted local executables and keep arbitrary credentials out of TOML.
 
+Collection commands operate on local association rows. Deletion requires explicit confirmation and leaves the sources, resources and evidence in place. A reassessment plan reads local metadata and bounded evidence. An explicit run sends only bounded stored text to the configured loopback Ollama model. It performs no media retrieval, and model failures keep the prior decision. Treat labels, evidence and model reasoning in the output as data. Future authorization should distinguish collection deletion, membership edits, offline planning, local inference and eligibility changes.
+
 Report vulnerabilities privately to the repository owner. Share the affected version, impact, and a minimal synthetic example. Remove private export contents, URLs, credentials, and vault paths from public issue reports.

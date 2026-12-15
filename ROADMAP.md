@@ -23,6 +23,8 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Selected interface, code and design frames embedded in notes
 - Corrections to relevance decisions, and reprocessing that keeps earlier results
 - Storage policies with previewed, explicit cleanup
+- User-managed collections and collection-filtered search
+- Offline reassessment planning and resumable local relevance checks after interests change
 
 **Search and retrieval**
 - Full-text search across knowledge, prompts and resources
@@ -47,8 +49,8 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Conservative defaults, with destructive operations turned off
 
 **Knowledge that fits your interests**
-- Reassessment of skipped sources when your interests change, without a new export
-- Knowledge collections and better duplicate detection
+- Expanded collection views and organization in Obsidian
+- More evidence-aware relevance decisions and better duplicate detection
 
 **More sources**
 - TikTok saved content
