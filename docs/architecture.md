@@ -81,6 +81,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `config_edit.py`, `config_file.py` | Verified TOML edits and local file persistence |
 | `permissions.py`, `permissions_cli.py`, `operations.py` | Owner policy, profiles, resource limits and operation inventory |
 | `authorization.py`, `agent_operations.py`, `access_paths.py` | Trusted setup, centralized dispatch, approvals and filesystem boundaries |
+| `mcp_tools.py`, `mcp_server.py` | Optional local stdio MCP server, tool schemas, and gateway dispatch |
 | `importers/instagram.py`, `storage.py` | Export parsing, SQLite state, workspace lock |
 | `commands.py`, `library.py` | Knowledge commands and validated manual imports |
 | `queries.py` | Reading commands, text and JSON output |
@@ -110,4 +111,4 @@ Reassessment planning, collection inspection, collection edits, deletion, and re
 
 ## Agent authorization
 
-Trusted host setup holds a workspace-bound policy and gives an agent adapter only the gateway. Each call checks the operation inventory, policy, argument allowlist, resource limits and applicable approval before service dispatch. The separate in-process approval issuer is for trusted host code. A future transport must keep it and administrative commands outside ordinary tool dispatch. [Permissions and verification boundaries](permissions.md)
+Trusted host setup holds a workspace-bound policy and gives the optional local stdio MCP server (`akb mcp` / `akb-mcp`) only `AgentGateway`. Each call checks the operation inventory, policy, argument allowlist, resource limits and applicable approval before service dispatch. The separate in-process approval issuer and administrative commands stay outside MCP tool dispatch, and approval-dependent operations remain omitted until a trusted client approval workflow is verified. [Permissions and verification boundaries](permissions.md) | [Local MCP server](mcp.md)

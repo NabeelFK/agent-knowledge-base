@@ -124,13 +124,15 @@ Artifacts live under `<workspace>/artifacts/<source-id>/`. Use `akb status` for 
 
 ## Privacy and scope
 
-The local permissions CLI prepares an authorization policy for future agent integrations. It also supports isolated, in-process testing of authorized operations. Direct AKB commands remain under your operating-system account. [Agent authorization and policy administration](docs/permissions.md)
+The local permissions CLI prepares an authorization policy for agent integrations, and the optional `[mcp]` extra provides a local stdio MCP server (`akb mcp` or `akb-mcp`) backed by the same authorization gateway. Direct AKB commands remain under your operating-system account. Running the MCP server locally does not prevent a consuming AI client from sending retrieved knowledge to its own model provider. [Agent authorization and policy administration](docs/permissions.md) | [Local MCP server](docs/mcp.md)
 
 Import, dry run, vault setup, and status work offline. Media mode retrieves public URLs through yt-dlp without browser cookies or site credentials. Source content stays data throughout the pipeline. AKB does not send source records to external AI services. Access failures and possible caption markers for DM-gated resources are recorded for manual review. Original exports remain read-only and the vault initializer creates missing folders and templates without overwriting existing notes or settings.
 
 The intelligence engine extracts quotes, resource references, and separately flagged visual observations. Agent integrations are planned. [Roadmap](ROADMAP.md) The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
 
 - [Configuration and troubleshooting](docs/configuration.md)
+- [Local MCP server](docs/mcp.md)
+- [Agent permissions](docs/permissions.md)
 - [Instagram export and import](docs/instagram.md)
 - [Search and retrieval](docs/search.md)
 - [Managing knowledge, resources and storage](docs/knowledge.md)

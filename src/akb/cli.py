@@ -127,6 +127,7 @@ def parser() -> argparse.ArgumentParser:
     add_config_parser(commands)
     add_organization_parsers(commands)
     add_permissions_parser(commands)
+    commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
     model_commands = model.add_subparsers(dest="model_command", required=True)
@@ -406,11 +407,12 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    for stream in (sys.stdout, sys.stderr):
-        # Redirected Windows output can use a code page that lacks characters found in sources.
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="backslashreplace")
     args = parser().parse_args(argv)
+    if args.command != "mcp":
+        for stream in (sys.stdout, sys.stderr):
+            # Redirected Windows output can use a code page that lacks characters found in sources.
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="backslashreplace")
     try:
         overrides = {}
         for key, attribute in (
@@ -421,6 +423,10 @@ def main(argv: list[str] | None = None) -> int:
             value = getattr(args, attribute, None)
             if value is not None:
                 overrides[key] = value
+        if args.command == "mcp":
+            from akb.mcp_server import run_stdio
+
+            return run_stdio(args.config, overrides=overrides)
         if args.command == "config":
             return config_command(args, overrides)
         config = load_config(args.config, overrides=overrides)

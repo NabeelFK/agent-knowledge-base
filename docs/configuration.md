@@ -54,7 +54,7 @@ Use `--dry-run` with `set`, `reset` or a topic edit to review the old and new pe
 
 ### File compatibility and safety
 
-Local agent policy is administered separately with `akb permissions`. Agent configuration edits reuse the prepared-change service and check every change against setting metadata. Workspace and vault paths, executables, endpoints, integrity checks, and retention changes require the direct local configuration workflow. [Agent policy and configuration access](permissions.md#configuration-and-filesystem)
+Local agent policy is administered separately with `akb permissions`. Agent and MCP configuration edits reuse the prepared-change service and check every change against setting metadata. Workspace and vault paths, executables, endpoints, integrity checks, and retention changes require the direct local configuration workflow. [Agent policy and configuration access](permissions.md#configuration-and-filesystem) | [Local MCP server](mcp.md)
 
 Writes target a regular local file in an existing directory. AKB refuses links, junctions, read-only files and unsafe Windows device or share paths. The writer validates the proposed TOML and verifies that only the requested values changed. It preserves unrelated comments, formatting, sections and unknown values. For a complex layout such as an inline table, edit the file directly if AKB declines the targeted edit. Use direct editing to repair malformed TOML or invalid existing settings. Reads accept files up to 1 MiB and targeted edits accept files up to 256 KiB.
 
