@@ -1,0 +1,28 @@
+[
+  {
+    "timestamp": 1704067200,
+    "media": [],
+    "label_values": [
+      {"label": "URL", "href": "https://instagram.com/reels/Ab_SYN1/?tracking=fixture", "value": ""},
+      {"label": "Caption", "value": "Caf\u00c3\u00a9 demo #Example. Comment for a link."},
+      {"label": "Caption", "value": "Another caption 雪"},
+      {"label": "Title", "value": "Synthetic demo"},
+      {"title": "Owner", "dict": [{"title": "", "dict": [
+        {"label": "Name", "value": "Example Creator"},
+        {"label": "Username", "value": "synthetic_creator"},
+        {"label": "URL", "value": "https://www.instagram.com/synthetic_creator/"}
+      ]}]},
+      {"title": "Hashtags", "dict": [{"title": "", "dict": [{"label": "Name", "value": "OtherTag"}]}]}
+    ]
+  },
+  {"timestamp": 1704067201, "label_values": [
+    {"label": "URL", "href": "https://www.instagram.com/p/Ab_SYN1/"},
+    {"label": "Caption", "value": "Duplicate link"}
+  ]},
+  {"timestamp": 1704153600, "label_values": [
+    {"label": "URL", "href": "https://www.instagram.com/p/Aa_SYN2/"},
+    {"label": "Caption", "value": "Legitimate multilingual text café 雪"}
+  ]},
+  null,
+  {"label_values": [{"label": "URL", "href": "https://example.invalid/reel/bad/"}]}
+]

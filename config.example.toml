@@ -1,0 +1,19 @@
+[paths]
+workspace = ".akb"
+# vault = "/path/to/vault"
+
+[media]
+frame_rate = 1.0
+pace_seconds = 3.0
+
+[whisper]
+# model = ".akb/models/ggml-small.en.bin"
+# sha256 = "64 hexadecimal digits from a trusted source for a custom model"
+language = "en"
+multilingual = false
+gpu = false
+
+[tools]
+ffmpeg = "ffmpeg"
+ffprobe = "ffprobe"
+yt_dlp = "yt-dlp"

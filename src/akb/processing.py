@@ -1,0 +1,249 @@
+import json
+import re
+import shutil
+import sqlite3
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from akb.config import Config
+from akb.errors import AKBError, ProcessingError
+from akb.importers.instagram import normalize_url
+from akb.media import check_tool, download, extract_path
+from akb.models import configured_model
+from akb.paths import managed_child, source_key
+from akb.storage import candidates, processor_lock, write_json
+
+STAGING = re.compile(r"item-[a-z0-9_]{8}")
+STAGING_MARKER = ".akb-stage"
+MAX_ATTEMPTS = 3
+RATE_LIMIT_PAUSE = 15 * 60
+
+
+@dataclass(frozen=True)
+class MediaTools:
+    ffmpeg: str
+    ffprobe: str
+    yt_dlp: str
+    model: Path | None
+    model_sha256: str | None
+
+
+def media_tools(config: Config, no_transcript: bool) -> MediaTools:
+    model, digest = None, None
+    if not no_transcript:
+        check_tool(config.ffmpeg, ["-hide_banner", "-h", "filter=whisper"], "Filter whisper")
+        model, digest = configured_model(config)
+    return MediaTools(
+        check_tool(config.ffmpeg, ["-version"]),
+        check_tool(config.ffprobe, ["-version"]),
+        check_tool(config.yt_dlp, ["--ignore-config", "--no-plugin-dirs", "--version"]),
+        model,
+        digest,
+    )
+
+
+def extraction_mode(post: dict, captions_only: bool, no_transcript: bool) -> str:
+    if captions_only or post["kind"] != "reel":
+        return "captions-only"
+    return "media" if no_transcript else "media-and-transcript"
+
+
+def next_request(connection: sqlite3.Connection) -> float:
+    return connection.execute("SELECT next_request FROM processor").fetchone()[0]
+
+
+def defer_requests(connection: sqlite3.Connection, timestamp: float) -> None:
+    with connection:
+        connection.execute("UPDATE processor SET next_request = max(next_request, ?)", (timestamp,))
+
+
+def published(workspace: Path, key: str) -> Path:
+    return managed_child(managed_child(workspace, "artifacts"), key)
+
+
+def completed_artifact(path: Path, key: str) -> bool:
+    try:
+        record = json.loads(managed_child(path, "source.json").read_text(encoding="utf-8"))
+        if record["source"]["id"] != key or record["schema_version"] != 1:
+            return False
+        extraction = record["extraction"]
+        if extraction["mode"] == "captions-only":
+            return True
+        if extraction["mode"] not in {"media", "media-and-transcript"}:
+            return False
+        index = json.loads(managed_child(path, "frames.json").read_text(encoding="utf-8"))
+        frames = managed_child(path, "frames")
+        count = extraction["frames"]
+        if type(count) is not int or count < 1 or count != len(index["frames"]):
+            return False
+        for number, entry in enumerate(index["frames"]):
+            name = f"frame_{number:06d}.png"
+            if entry["file"] != f"frames/{name}" or not managed_child(frames, name).is_file():
+                return False
+        if extraction["audio"] == "missing":
+            return extraction["transcription"] == "no_audio"
+        if extraction["audio"] != "extracted" or not managed_child(path, "audio.wav").is_file():
+            return False
+        if extraction["mode"] == "media":
+            return extraction["transcription"] == "disabled"
+        return (
+            extraction["transcription"] == "complete"
+            and managed_child(path, "transcript.txt").is_file()
+        )
+    except (AKBError, OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def process_one(
+    config: Config,
+    post: dict,
+    mode: str,
+    tools: MediaTools | None,
+    conn: sqlite3.Connection,
+) -> Path:
+    key = source_key(post["shortcode"])
+    path = published(config.workspace, key)
+    if path.exists():
+        if completed_artifact(path, key):
+            return path
+        raise ProcessingError("artifact_conflict")
+    stage = managed_child(config.workspace, "staging")
+    stage.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="item-", dir=stage) as staging:
+        working = Path(staging)
+        (working / STAGING_MARKER).write_bytes(working.name.encode("ascii"))
+        assets = working / "output"
+        assets.mkdir()
+        extraction: dict = {"mode": mode}
+        if tools is not None and mode != "captions-only":
+            url = normalize_url(post["url"])
+            if url.shortcode != post["shortcode"] or url.kind != "reel":
+                raise ProcessingError("invalid_source_url")
+            delay = next_request(conn) - time.time()
+            if delay > config.pace_seconds + 1:
+                raise ProcessingError("request_cooldown", retryable=True)
+            if delay > 0:
+                time.sleep(delay)
+            defer_requests(conn, time.time() + config.pace_seconds)
+            try:
+                video = download(tools.yt_dlp, tools.ffmpeg, url.canonical, working)
+            finally:
+                defer_requests(conn, time.time() + config.pace_seconds)
+            extraction.update(
+                extract_path(tools.ffmpeg, tools.ffprobe, video, assets, config, tools.model)
+            )
+            if tools.model is not None:
+                extraction.update(
+                    {
+                        "model_sha256": tools.model_sha256,
+                        "language": config.language,
+                        "gpu": config.gpu,
+                    }
+                )
+        write_json(
+            assets / "source.json",
+            {
+                "schema_version": 1,
+                "source": post,
+                "extraction": extraction,
+            },
+        )
+        path.parent.mkdir(exist_ok=True)
+        assets.rename(path)
+    return path
+
+
+def run_batch(
+    connection: sqlite3.Connection,
+    config: Config,
+    limit: int,
+    *,
+    captions_only: bool = False,
+    no_transcript: bool = False,
+) -> list[tuple[str, str]]:
+    rows = candidates(connection, limit, time.time())
+    tools = None
+    outcomes = []
+    for row in rows:
+        post = json.loads(row["payload"])
+        key = source_key(post["shortcode"])
+        if key != row["id"]:
+            raise AKBError("Stored source identifier is invalid.")
+        mode = extraction_mode(post, captions_only, no_transcript)
+        if mode != "captions-only" and not published(config.workspace, key).exists():
+            if next_request(connection) - time.time() > config.pace_seconds + 1:
+                outcomes.append((key, "request_cooldown"))
+                break
+            if tools is None:
+                try:
+                    tools = media_tools(config, no_transcript)
+                except AKBError as error:
+                    raise AKBError(f"Media preflight failed. Run akb doctor. {error}") from None
+
+        # An interrupted claim resumes the same attempt.
+        attempt = row["attempts"] + (row["state"] != "running")
+        with connection:
+            connection.execute(
+                "UPDATE sources SET state = 'running', attempts = ?, error = NULL WHERE id = ?",
+                (attempt, key),
+            )
+        try:
+            path = process_one(config, post, mode, tools, connection)
+        except (OSError, ValueError, ProcessingError) as error:
+            code = error.code if isinstance(error, ProcessingError) else "local_artifact_failure"
+            retryable = isinstance(error, ProcessingError) and error.retryable
+            cooldown = (
+                RATE_LIMIT_PAUSE if code == "rate_limited" else min(300, 30 * 2 ** (attempt - 1))
+            )
+            retry = retryable and attempt < MAX_ATTEMPTS
+            with connection:
+                if code == "rate_limited":
+                    connection.execute(
+                        "UPDATE processor SET next_request = max(next_request, ?)",
+                        (time.time() + cooldown,),
+                    )
+                connection.execute(
+                    "UPDATE sources SET state = ?, eligible_at = ?, error = ? WHERE id = ?",
+                    (
+                        "retry" if retry else "failed",
+                        time.time() + cooldown if retry else 0,
+                        code,
+                        key,
+                    ),
+                )
+            outcomes.append((key, code))
+            if code in {"rate_limited", "request_cooldown"}:
+                break
+        else:
+            with connection:
+                connection.execute(
+                    "UPDATE sources SET state = 'done', eligible_at = 0, artifact = ? WHERE id = ?",
+                    (path.relative_to(config.workspace).as_posix(), key),
+                )
+            outcomes.append((key, "done"))
+    return outcomes
+
+
+def cleanup(workspace: Path) -> int:
+    removed = 0
+    with processor_lock(workspace):
+        stage = managed_child(workspace, "staging")
+        if stage.is_dir():
+            for child in stage.iterdir():
+                if not STAGING.fullmatch(child.name):
+                    continue
+                try:
+                    safe = managed_child(stage, child.name)
+                    if not safe.is_dir():
+                        continue
+                    marker = managed_child(safe, STAGING_MARKER)
+                except AKBError:
+                    continue
+                if not marker.is_file() or marker.stat().st_size != len(child.name):
+                    continue
+                if marker.read_bytes() == child.name.encode("ascii"):
+                    shutil.rmtree(safe)
+                    removed += 1
+    return removed

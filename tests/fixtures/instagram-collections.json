@@ -1,0 +1,15 @@
+[
+  {
+    "timestamp": 1704067000,
+    "media": [],
+    "label_values": [
+      {"label": "Name", "value": "Synthetic collection"},
+      {"label": "Privacy", "value": "Private"},
+      {"label": "Update time", "timestamp_value": 1704153600},
+      {"title": "Media", "dict": [
+        {"title": "", "dict": [{"label": "URL", "href": "https://www.instagram.com/reel/Ab_SYN1/"}]},
+        {"title": "", "dict": [{"label": "URL", "href": "https://www.instagram.com/p/New_SYN/"}]}
+      ]}
+    ]
+  }
+]

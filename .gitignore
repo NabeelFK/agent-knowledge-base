@@ -1,0 +1,119 @@
+# Private data, local paths, and credentials
+.akb/
+akb-data/
+vault/
+vaults/
+.obsidian/
+00 - Inbox/
+01 - Knowledge/
+02 - Prompts/
+03 - Agent Skills/
+04 - MCP Servers/
+05 - GitHub Repositories/
+06 - Tools and Resources/
+07 - Pending DM Requests/
+08 - Original Sources/
+99 - System/
+imports/
+Imports/
+exports/
+instagram-export*/
+tiktok-export*/
+instagram_*/
+instagram-*/
+tiktok_*/
+tiktok-*/
+[Ss]aved_[Pp]osts*.json
+[Ss]aved_[Cc]ollections*.json
+user_data*.json
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+.env
+.env.*
+!.env.example
+.netrc
+_netrc
+config.toml
+config.yaml
+config.yml
+config.local.*
+*.local.toml
+*.local.yaml
+*.local.yml
+*.pem
+*.key
+*.pfx
+*.p12
+credentials*.json
+cookies*.txt
+.aws/
+
+# Processing artifacts
+artifacts/
+staging/
+models/
+frames/
+media/
+audio/
+transcripts/
+transcript*.txt
+transcript*.srt
+transcript*.vtt
+transcript*.json
+source.json
+process.lock
+*.part
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+*.m4v
+*.mpeg
+*.mpg
+*.m2ts
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.gif
+*.avif
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.opus
+*.flac
+*.bin
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.onnx
+*.sqlite*
+*.db*
+*.log
+logs/
+
+# Python and editor state
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+.coverage*
+build/
+dist/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# The fixture directory contains synthetic data only.
+!tests/fixtures/instagram-posts.json
+!tests/fixtures/instagram-collections.json

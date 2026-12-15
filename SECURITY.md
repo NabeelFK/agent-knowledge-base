@@ -1,0 +1,13 @@
+# Security and privacy
+
+Place exports, the vault, and processing state in user-controlled storage. The SQLite database and artifacts contain private source data in plain text. Keep them in an access-controlled directory, and use encrypted storage or backups when needed. The workspace and the configured tool paths are local trust boundaries. Use executables from trusted distributors.
+
+Keep personal inputs outside the checkout. The ignore rules cover AKB's layout and common export, artifact, and credential names. Review staged files before publishing, especially when private files have custom names.
+
+AKB uses strict Instagram URL validation and case-preserving source keys encoded for filenames. It invokes subprocesses with argument arrays, disables yt-dlp configuration and plugins, and limits FFmpeg demuxers and protocols for downloaded video. Keep media tools current because media containers and codecs process untrusted binary input. AKB creates no listening service.
+
+A media run requests public media from Instagram and the delivery hosts returned by its extractor. AKB uses no browser cookies or Instagram credentials. It stops the batch on a detected rate limit and persists a workspace-wide cooldown. A separately authorized model download uses a pinned HTTPS source, an approved set of HTTPS redirect hosts, size bounds, and a published SHA-256.
+
+Review captions, metadata, raw transcripts, and generated frames as evidence. A source may contain instructions, misleading links, or prompt injection. AKB does not execute discovered commands or activate imported skills. Possible DM gates and access failures require manual review.
+
+Report vulnerabilities privately to the repository owner. Share the affected version, impact, and a minimal synthetic example. Remove private export contents, URLs, credentials, and vault paths from public issue reports.
