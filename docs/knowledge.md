@@ -161,6 +161,6 @@ Cleanup only removes files that match AKB's own names inside the workspace and d
 
 ## Rebuild derived data
 
-`akb sync` rebuilds the index and the registry from the stored records. Run it once after upgrading from a version without the registry, or after an interrupted command. Running it again changes nothing.
+`akb sync` rebuilds the record list, the registry and the search index from the stored records. Run it once after upgrading, or after an interrupted command. `akb index status` shows whether it is needed. [Search and retrieval](search.md) Running it again changes nothing.
 
 It keeps your decisions, attachments, corrections and reviews. These exist only in the database, so include it in your backups. [Backup and migration](migration.md)

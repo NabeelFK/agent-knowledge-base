@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from akb.errors import AKBError
 from akb.records import decisions, indexed_status
-from akb.storage import json_text, now, upgraded
+from akb.storage import json_text, now, storable, upgraded
 
 TYPES = (
     "prompt",
@@ -85,7 +85,7 @@ def entity(identity: tuple[str, ...], kind: str, name: str, availability: str, *
     return {
         "id": resource_id(*identity),
         "type": kind,
-        "name": name,
+        "name": storable(name),
         "availability": availability,
         "url": "",
         "access": "",
@@ -349,6 +349,12 @@ def unresolved(item: dict) -> bool:
     return item["availability"] in {"gated", "missing"} and item["acquisition"] != "acquired"
 
 
+def irrelevant(item: dict, hidden: set[str]) -> bool:
+    """Report whether only irrelevant sources mention a resource that the user never completed."""
+    sources = {ref["source_id"] for ref in item["references"]}
+    return bool(sources) and sources <= hidden and not item["attachments"]
+
+
 def listing(
     conn: sqlite3.Connection | None,
     *,
@@ -366,14 +372,18 @@ def listing(
         if indexed_status(row, chosen.get(row["source_id"])) == "irrelevant"
     }
     result = []
-    for row in conn.execute("SELECT * FROM resources ORDER BY type, name COLLATE NOCASE, id"):
+    rows = conn.execute(
+        "SELECT * FROM resources WHERE ? IS NULL OR id IN "
+        "(SELECT resource_id FROM resource_references WHERE source_id = ?) "
+        "ORDER BY type, name COLLATE NOCASE, id",
+        (source, source),
+    )
+    for row in rows:
         item = view(conn, row)
-        sources = {ref["source_id"] for ref in item["references"]}
         if (
             (missing and not unresolved(item))
             or (kind and item["type"] != kind)
-            or (source and source not in sources)
-            or (not source and sources and sources <= hidden and not item["attachments"])
+            or (not source and irrelevant(item, hidden))
         ):
             continue
         result.append(item)

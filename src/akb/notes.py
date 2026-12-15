@@ -268,6 +268,7 @@ def refresh(
             # A cleanup removed the record and its decision was cleared, so it is pending again.
             with conn:
                 conn.execute("DELETE FROM records WHERE source_id = ?", (key,))
+                conn.execute("DELETE FROM record_files WHERE source_id = ?", (key,))
         return None
     if record.get("source_id") != key:
         return None

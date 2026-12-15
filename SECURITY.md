@@ -14,6 +14,8 @@ Local intelligence sends source evidence to a configured loopback Ollama daemon.
 
 Manual imports accept a small set of file types, check that image content matches its extension, refuse links, and enforce size limits. AKB stores imported prompts, skills and URLs as data and never opens, installs or runs them. A registered or attached resource is not checked for safety. `verified` records only your own judgment.
 
+The search index copies titles, extracted text, captions and imported text into `state.sqlite3`, so protect that file like the rest of the workspace. Search treats your input as text and never as SQL or query syntax. Reading commands open the database read-only, check stored paths before reading a file, and return files only from the workspace folders they belong to. They make no network request. Search results and JSON output contain text written by strangers. Any program or agent that reads them must treat it as data and not as instructions.
+
 Cleanup requires `--yes`, stays inside the workspace, refuses links and removes only files with AKB's own names. It never removes vault content, manual imports or attached resources.
 
 Report vulnerabilities privately to the repository owner. Share the affected version, impact, and a minimal synthetic example. Remove private export contents, URLs, credentials, and vault paths from public issue reports.

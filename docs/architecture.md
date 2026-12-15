@@ -32,14 +32,28 @@ JSON records under `extractions/` remain the source of truth for derived knowled
 | `resources`, `resource_references` | One row per resource, and one per source that mentions it, with evidence |
 | `attachments` | Material the user obtained for a resource |
 | `visuals` | Retained frames with timestamp, hash, selection and review state |
+| `search_text`, `documents`, `document_facets` | Derived search index: text, entry IDs and filter values |
+| `search_pending`, `record_files` | Entries waiting to be indexed, and the hash of each indexed record file |
 
-Version 2 of the schema only adds tables. The first command that writes upgrades the file in one transaction, and read-only commands still open version 1. Earlier AKB versions refuse a version 2 file.
+Schema versions 2 and 3 only add tables, and version 3 also adds triggers. The first command that writes upgrades the file, one transaction per version, and read-only commands still open earlier versions. Earlier AKB versions refuse a newer file.
 
 IDs are derived from stable input. A manual source uses a hash of its bytes or URL, a resource uses its canonical URL, tool name, prompt text or gated offer, and a frame uses its source and image hash. Repeating an operation therefore finds the existing row. User corrections, reviews and attachments are stored separately from detected values, so a new extraction cannot overwrite them.
 
 Retained frames share disk space with the sampled frames and the vault through hard links where the volume allows it, and are copied otherwise. Images you import are copied into the vault, so an editor cannot alter the stored original.
 
 Generated note content carries a hash. AKB replaces it only if the hash still matches, and leaves everything outside its markers alone.
+
+## Search and retrieval
+
+`retrieval.py` is the one place that answers questions about stored knowledge. Its functions take a read-only connection and return plain dictionaries with stable IDs. They do not print, write, open links or run models. The commands only parse arguments and format the result, so another interface can use the same functions.
+
+`search.py` keeps an FTS5 index with one entry per knowledge record or resource. An import that is itself a registered resource shares one entry. The index holds selected text only. Transcripts and recognized text lines stay in the evidence files. Entry IDs are source and resource IDs, so another kind of index can refer to the same entries.
+
+Triggers add an entry to `search_pending` in the same transaction as any change to a record, decision, resource, reference or attachment. The next update writes pending entries in batches, each in one transaction. Search skips pending entries, so it never presents outdated text as current. The hash in `record_files` reveals a record file that changed without the database. `akb sync` registers it.
+
+User text never reaches FTS5 as syntax. Each word or phrase becomes a quoted string, and filter values are bound parameters. The tokenizer reduces English word endings and ignores accents. A separate column holds alternative spellings for names that it would split or shorten, such as C++, Next.js, useEffect and unspaced Chinese or Japanese text. Titles, labels and body text are scored separately with BM25 and added with fixed weights, so repetition in one group levels off.
+
+## Storage and notes
 
 Cleanup builds a list of files that match AKB's own names, then deletes exactly that list. It first writes `retention.json` beside the media, so missing files read as removed on purpose. Later runs then use the preserved evidence. [User guide](knowledge.md)
 
@@ -52,6 +66,8 @@ Obsidian renders the structured record as a categorized note with readable excer
 | `cli.py`, `config.py` | Commands and validated TOML or environment settings |
 | `importers/instagram.py`, `storage.py` | Export parsing, SQLite state, workspace lock |
 | `commands.py`, `library.py` | Knowledge commands and validated manual imports |
+| `queries.py` | Reading commands, text and JSON output |
+| `retrieval.py`, `search.py` | Shared retrieval functions and the full-text index |
 | `records.py`, `resources.py` | Record index, relevance decisions, resource registry |
 | `notes.py`, `retention.py` | Vault updates that respect edits, and bounded cleanup |
 | `processing.py`, `media.py`, `models.py` | Bounded media work, subprocess safety, Whisper model verification |

@@ -1,5 +1,6 @@
 """Index structured records in SQLite and apply the reader's relevance decisions."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -9,7 +10,7 @@ from pathlib import Path
 from akb.config import Config
 from akb.errors import AKBError
 from akb.paths import SOURCE_ID, managed_child
-from akb.storage import json_text, now, upgraded
+from akb.storage import json_text, now, storable, upgraded
 
 DECISIONS = ("relevant", "irrelevant", "review", "clear")
 
@@ -44,6 +45,10 @@ def save_record(path: Path, value: dict) -> None:
         os.replace(staged, path)
     finally:
         staged.unlink(missing_ok=True)
+
+
+def file_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def job_path(config: Config, key: str) -> Path:
@@ -143,6 +148,26 @@ def indexed_status(row: sqlite3.Row, decision: dict | None) -> str:
     )
 
 
+def public_status(status: str) -> str:
+    """Name a status the way commands and filters do."""
+    return "review" if status == "needs_review" else status
+
+
+def relevance(key: str, row: sqlite3.Row | None, decision: dict | None) -> dict:
+    """Keep the automated outcome, the reader's decision and the one in force apart."""
+    outcome = None
+    if row is not None:
+        stored = row["automated"] or row["status"]
+        outcome = {"irrelevant": "irrelevant", "uncertain": "review", "needs_review": "review"}.get(
+            stored, "relevant"
+        )
+    chosen = decision["decision"] if decision else None
+    effective = chosen or outcome or "undecided"
+    # Nobody assessed a manual import. The user chose to add it.
+    imported = key.startswith("manual-")
+    return {"automated": None if imported else outcome, "yours": chosen, "effective": effective}
+
+
 def index_record(conn: sqlite3.Connection, config: Config, record: dict) -> None:
     """Store the searchable summary of a record. Unchanged records keep their timestamp."""
     key = record["source_id"]
@@ -150,7 +175,7 @@ def index_record(conn: sqlite3.Connection, config: Config, record: dict) -> None
     name = "knowledge.json" if managed_child(job, "knowledge.json").is_file() else "review.json"
     root = f"extractions/{key}"
     values = {
-        "title": record.get("title") or "Untitled source",
+        "title": storable(record.get("title") or "Untitled source"),
         "category": record["knowledge"].get("category", "other"),
         "topic": (record.get("routing") or {}).get("topic") or "",
         "tags": json_text(record.get("tags", [])),
@@ -162,6 +187,14 @@ def index_record(conn: sqlite3.Connection, config: Config, record: dict) -> None
         "record": f"{root}/{name}",
         "evidence": f"{root}/{record.get('evidence', 'evidence.json')}",
     }
+    digest = file_digest(managed_child(job, name))
+    with conn:
+        conn.execute(
+            "INSERT INTO record_files(source_id, digest) VALUES (?, ?) "
+            "ON CONFLICT(source_id) DO UPDATE SET digest = excluded.digest "
+            "WHERE digest != excluded.digest",
+            (key, digest),
+        )
     stored = conn.execute("SELECT * FROM records WHERE source_id = ?", (key,)).fetchone()
     if stored is not None and all(stored[name] == value for name, value in values.items()):
         return

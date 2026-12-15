@@ -35,4 +35,8 @@ The optional download uses `ggml-small.en.bin` at revision `c521a4b02f422512d734
 - `[visuals].max_per_source` limits the frames kept for notes. It accepts 0 to 24 and defaults to 6.
 - `[retention]` sets a period for `video`, `audio`, `frames`, `checkpoints`, `visuals`, `evidence` and `knowledge`. Use `"keep"` or a number of days such as `"30d"`. `video` also accepts `"discard"`, which is its default. The periods apply only when you run `akb clean --policy`. [What each category affects](knowledge.md#free-disk-space)
 
+## Search
+
+Search has no settings. Results per page are chosen with `--limit`. The index is part of the workspace database. [Search and retrieval](search.md)
+
 See the local installation and compatibility guide for setup and licensing references. [Local intelligence setup](intelligence.md)

@@ -1,0 +1,1031 @@
+"""Answer questions about stored knowledge. Every interface uses these functions.
+
+Results are plain dictionaries that can be serialized as they are. Nothing here writes, prints,
+opens a link or runs a model. Text that came from a source is untrusted data, so results name the
+origin of such text and never mix it with AKB's own wording.
+"""
+
+import hashlib
+import json
+import os
+import sqlite3
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+from akb import search as index
+from akb.config import Config
+from akb.errors import AKBError, RequestError
+from akb.intelligence.presentation import creator_name
+from akb.paths import SOURCE_ID, managed_child, managed_file
+from akb.processing import removed_media
+from akb.records import (
+    automated,
+    current_record,
+    decisions,
+    effective_status,
+    file_digest,
+    indexed_status,
+    job_path,
+    public_status,
+    read_record,
+    relevance,
+)
+from akb.resources import irrelevant, listing, unresolved, view
+from akb.storage import VERSION, upgraded
+
+STATUSES = ("complete", "irrelevant", "review", "incomplete", "pending", "failed")
+RELEVANCE = ("relevant", "irrelevant", "review", "undecided")
+EVIDENCE_KINDS = {
+    "caption": "caption",
+    "speech": "speech_group",
+    "transcript": "transcript",
+    "ocr": "ocr",
+    "ocr-block": "ocr_block",
+}
+# One search result describes this many sources. Their IDs are always complete.
+MAX_SOURCES = 10
+# Transcript lines repeat inside speech groups, and one Reel can have hundreds of OCR lines.
+READABLE = ("caption", "speech", "ocr-block")
+# Where the text of a matching excerpt came from.
+ORIGINS = {
+    "title": "metadata",
+    "labels": "metadata",
+    "metadata": "metadata",
+    "summary": "extracted",
+    "statements": "extracted",
+    "technical": "source_quote",
+    "quotation": "source_quote",
+    "content": "user_supplied",
+    "unverified": "unverified_observation",
+}
+STATEMENTS = ("summary", "recommendations", "concepts", "claims", "technical_list")
+QUOTED = (*STATEMENTS, "prompts", "code", "screen_text")
+
+
+def ready(conn: sqlite3.Connection | None) -> sqlite3.Connection:
+    if conn is None:
+        raise AKBError("There is no AKB database in this workspace yet. Import something first.")
+    if not upgraded(conn):
+        raise AKBError("This database comes from an earlier version. Run akb sync once.")
+    return conn
+
+
+def page(total: int, limit: int, offset: int, returned: int) -> dict:
+    following = offset + returned
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "returned": returned,
+        "next_offset": following if returned and following < total else None,
+    }
+
+
+def bounds(limit: int, offset: int) -> None:
+    if not 1 <= limit <= index.MAX_LIMIT:
+        raise RequestError(f"Use a limit between 1 and {index.MAX_LIMIT}.")
+    if not 0 <= offset <= index.MAX_OFFSET:
+        raise RequestError(f"Use an offset between 0 and {index.MAX_OFFSET}.")
+
+
+def source_row(conn: sqlite3.Connection, key: str) -> sqlite3.Row:
+    """Load one source with its index row, if it has one."""
+    row = None
+    if SOURCE_ID.fullmatch(key):
+        row = conn.execute(
+            "SELECT s.id, s.payload, s.state, s.attempts, s.eligible_at, s.error, r.title, "
+            "r.category, r.topic, r.tags, r.status, r.automated, r.review_status, r.updated_at "
+            "FROM sources s LEFT JOIN records r ON r.source_id = s.id WHERE s.id = ?",
+            (key,),
+        ).fetchone()
+    if row is None:
+        hint = {
+            "res": " This is a resource ID. Use akb resources show.",
+            "visual": " This is a visual reference ID. Use akb visuals get.",
+        }.get(key.split("-", 1)[0], "")
+        raise RequestError(f"No imported source matches that ID.{hint}", "not_found")
+    return row
+
+
+def failure(config: Config, key: str) -> dict | None:
+    """Return the last extraction failure. A later success removes it."""
+    path = managed_child(job_path(config, key), "failure.json")
+    if not path.is_file():
+        return None
+    try:
+        message = read_record(path).get("message")
+    except AKBError:
+        message = None
+    stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    return {
+        "message": message or "The failure report is not readable.",
+        "at": stamp.isoformat(timespec="seconds"),
+    }
+
+
+def failed_keys(config: Config) -> set[str]:
+    try:
+        with os.scandir(managed_child(config.workspace, "extractions")) as entries:
+            return {
+                entry.name
+                for entry in entries
+                if SOURCE_ID.fullmatch(entry.name)
+                and os.path.isfile(os.path.join(entry.path, "failure.json"))
+            }
+    except FileNotFoundError:
+        return set()
+
+
+def source_status(row: sqlite3.Row, decision: dict | None, failed: bool) -> str:
+    """Return the status in force. A failed attempt never hides an earlier result."""
+    if row["status"] is None:
+        status = public_status(effective_status(None, decision))
+    else:
+        status = public_status(indexed_status(row, decision))
+    return "failed" if status == "pending" and (failed or row["state"] == "failed") else status
+
+
+def brief(conn: sqlite3.Connection, config: Config, row: sqlite3.Row, decision: dict | None):
+    """Describe a source the same way in every result."""
+    post = json.loads(row["payload"])
+    known = row["status"] is not None
+    return {
+        "source_id": row["id"],
+        "title": row["title"],
+        "category": row["category"],
+        "tags": json.loads(row["tags"]) if known else post.get("hashtags", []),
+        "platform": post.get("platform", "instagram"),
+        "source_type": post["kind"],
+        "creator": creator_name(post.get("creator") or {}) or next(iter(names(post)), None),
+        "url": post["url"] or None,
+        "saved_on": index.saved_on(post),
+        "status": source_status(row, decision, failure(config, row["id"]) is not None),
+        "relevance": relevance(row["id"], row if known else None, decision)["effective"],
+        "review_status": row["review_status"],
+    }
+
+
+def names(post: dict) -> list[str]:
+    return index.creator_names(post)
+
+
+def stored_file(config: Config, relative: str, folder: str, sha256: str = "") -> dict:
+    """Check a stored file without following links or leaving its managed folder."""
+    result = {"path": None, "state": "missing", "bytes": None}
+    try:
+        if not relative.startswith(f"{folder}/"):
+            raise AKBError("The stored path is outside its managed folder.")
+        path = managed_file(config.workspace, relative)
+        if not path.is_file():
+            return result
+        data = path.read_bytes()
+    except (AKBError, OSError):
+        return {**result, "state": "unavailable"}
+    damaged = bool(sha256) and hashlib.sha256(data).hexdigest() != sha256
+    return {
+        "path": str(path),
+        "state": "damaged" if damaged else "available",
+        "bytes": len(data),
+    }
+
+
+def stored_content(config: Config, relative: str, sha256: str) -> str | None:
+    """Return stored text only when it is still the text that was recorded."""
+    if stored_file(config, relative, "library", sha256)["state"] != "available":
+        return None
+    return index.stored_text(config, relative)
+
+
+def record_file(config: Config, key: str) -> Path | None:
+    job = job_path(config, key)
+    for name in ("knowledge.json", "review.json"):
+        path = managed_child(job, name)
+        if path.is_file():
+            return path
+    return None
+
+
+def is_current(conn: sqlite3.Connection, config: Config, key: str, decision: dict | None) -> bool:
+    """Report whether the stored record is still the one that was indexed."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] < VERSION:
+        return True
+    row = conn.execute("SELECT digest FROM record_files WHERE source_id = ?", (key,)).fetchone()
+    path = record_file(config, key)
+    if path is None:
+        # A cleanup removes records only from sources that the user marked irrelevant.
+        return row is None or (decision is not None and decision["decision"] == "irrelevant")
+    return row is not None and file_digest(path) == row["digest"]
+
+
+def load_record(config: Config, key: str) -> dict | None:
+    try:
+        return current_record(job_path(config, key))
+    except AKBError:
+        raise AKBError(
+            f"The stored record of {key} is damaged. Process the source again to replace it."
+        ) from None
+
+
+# Resources
+
+
+def content_state(conn: sqlite3.Connection, config: Config, item: dict) -> str:
+    """Say whether AKB holds the resource itself, as opposed to a mention of it."""
+    files = [found for found in item["attachments"] if found["kind"] == "file"]
+    if any(
+        stored_file(config, found["value"], "library", found["sha256"])["state"] == "available"
+        for found in files
+    ):
+        return "acquired"
+    own = [json.loads(source_row(conn, key)["payload"]).get("file") for key in index.absorbed(item)]
+    if originals := [found for found in own if found]:
+        if any(
+            stored_file(config, found["path"], "library", found["sha256"])["state"] == "available"
+            for found in originals
+        ):
+            return "acquired"
+    if files or originals:
+        return "file_missing"
+    # A correction by the user cannot add text that the source never showed.
+    if item["detected"].get("availability", item["availability"]) == "included":
+        return "in_source"
+    linked = item["url"] or any(found["kind"] == "url" for found in item["attachments"])
+    return "link_only" if linked else "not_available"
+
+
+def resource_brief(conn: sqlite3.Connection, config: Config, item: dict) -> dict:
+    return {
+        "resource_id": item["id"],
+        "type": item["type"],
+        "name": item["name"],
+        "url": item["url"] or None,
+        "availability": item["availability"],
+        "acquisition": item["acquisition"],
+        "verification": item["verification"],
+        "content": content_state(conn, config, item),
+        "unresolved": unresolved(item),
+        "keywords": sorted({ref["keyword"] for ref in item["references"] if ref["keyword"]}),
+        "source_ids": [ref["source_id"] for ref in item["references"]],
+    }
+
+
+def resource_item(conn: sqlite3.Connection, key: str) -> dict:
+    row = conn.execute("SELECT * FROM resources WHERE id = ?", (key,)).fetchone()
+    if row is None:
+        raise RequestError("No registered resource matches that ID.", "not_found")
+    return view(conn, row)
+
+
+def resource(
+    conn: sqlite3.Connection | None, config: Config, key: str, *, content: bool = False
+) -> dict:
+    """Describe one resource, every source that mentions it and everything attached to it."""
+    conn = ready(conn)
+    item = resource_item(conn, key)
+    chosen = decisions(conn)
+    references = []
+    for ref in item["references"]:
+        found = {
+            "access": ref["access"],
+            "keyword": ref["keyword"] or None,
+            "current": bool(ref["current"]),
+            "evidence": ref["evidence"],
+        }
+        row = source_row(conn, ref["source_id"])
+        references.append({**brief(conn, config, row, chosen.get(row["id"])), **found})
+    attachments = []
+    for found in item["attachments"]:
+        is_file = found["kind"] == "file"
+        attachments.append(
+            {
+                "attachment_id": found["id"],
+                "kind": found["kind"],
+                "url": None if is_file else found["value"],
+                "filename": found["filename"] or None,
+                "file": stored_file(config, found["value"], "library", found["sha256"])
+                if is_file
+                else None,
+                "method": found["method"],
+                "description": found["description"] or None,
+                "added_at": found["added_at"],
+                "text": stored_content(config, found["value"], found["sha256"])
+                if content and is_file
+                else None,
+            }
+        )
+    return {
+        **resource_brief(conn, config, item),
+        "detected": item["detected"],
+        "created_at": item["created_at"],
+        "updated_at": item["updated_at"],
+        "sources": references,
+        "attachments": attachments,
+    }
+
+
+def resources(
+    conn: sqlite3.Connection | None,
+    config: Config,
+    *,
+    missing: bool = False,
+    kind: str | None = None,
+    source: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict:
+    """List registered resources. Each one appears once, whatever the number of its sources."""
+    bounds(limit, offset)
+    found = listing(conn, missing=missing, kind=kind, source=source)
+    selected = [resource_brief(conn, config, item) for item in found[offset : offset + limit]]
+    return {"page": page(len(found), limit, offset, len(selected)), "resources": selected}
+
+
+def linked_resources(conn: sqlite3.Connection, config: Config, key: str) -> list[dict]:
+    return [resource_brief(conn, config, item) for item in listing(conn, source=key)]
+
+
+# Search
+
+
+def search(
+    conn: sqlite3.Connection | None,
+    config: Config,
+    text: str | None,
+    filters: index.Filters | None = None,
+    *,
+    limit: int = 10,
+    offset: int = 0,
+) -> dict:
+    """Search knowledge and resources. Without text, list what the filters select."""
+    filters = filters or index.Filters()
+    bounds(limit, offset)
+    if text is None and not filters:
+        raise RequestError("Supply words to search for, or at least one filter.", "invalid_query")
+    query = index.parse(text) if text is not None else None
+    conn = index.require(conn)
+    matches = index.find(conn, query, filters, limit, offset)
+    chosen = decisions(conn)
+    results = [result(conn, config, hit, chosen) for hit in matches.hits]
+    waiting = index.pending(conn)
+    notes = []
+    if waiting:
+        notes.append(f"{waiting} changed entries are left out until you run akb sync.")
+    if not matches.total:
+        notes.extend(unused_values(conn, filters))
+    return {
+        "query": text,
+        "words": list(query.words) if query else [],
+        "match": matches.mode,
+        "page": page(matches.total, limit, offset, len(results)),
+        "notes": notes,
+        "results": results,
+    }
+
+
+def unused_values(conn: sqlite3.Connection, filters: index.Filters) -> list[str]:
+    """Explain an empty result that comes from a value nothing uses."""
+    notes = []
+    for name in ("category", "platform", "source_type", "tag", "creator"):
+        for value in filters.facets.get(name, ()):
+            if not conn.execute(
+                "SELECT 1 FROM document_facets WHERE name = ? AND value = ? LIMIT 1",
+                (name, index.facet(value)),
+            ).fetchone():
+                known = ", ".join(index.known_values(conn, name, 10)) or "none"
+                label = name.replace("_", " ")
+                notes.append(f"No entry has this {label}: {value}. In use: {known}.")
+    return notes
+
+
+def result(conn: sqlite3.Connection, config: Config, hit: index.Hit, chosen: dict) -> dict:
+    item, own = None, hit.entry_id
+    sources = []
+    if hit.kind == "resource":
+        item = resource_item(conn, hit.entry_id)
+        own = next(iter(index.absorbed(item)), None)
+        sources = [ref["source_id"] for ref in item["references"]]
+    empty = dict.fromkeys(
+        ("category", "platform", "source_type", "creator", "url", "saved_on", "status")
+        + ("relevance", "review_status")
+    )
+    common = {**empty, "tags": []}
+    if own is not None:
+        common = brief(conn, config, source_row(conn, own), chosen.get(own))
+        visuals = conn.execute(
+            "SELECT count(*) FROM visuals WHERE source_id = ? AND selected = 1 "
+            "AND review != 'rejected'",
+            (own,),
+        ).fetchone()[0]
+    else:
+        visuals = 0
+    return {
+        **common,
+        "id": hit.entry_id,
+        "kind": hit.kind,
+        "title": item["name"] if item else common["title"],
+        "source_id": own,
+        "match": {
+            "field": hit.field,
+            "origin": ORIGINS.get(hit.field or ""),
+            "excerpt": hit.excerpt,
+        },
+        "visuals": visuals,
+        "resource": resource_brief(conn, config, item) if item else None,
+        "sources": [
+            {key: value for key, value in found.items() if key not in {"tags", "review_status"}}
+            for found in (
+                brief(conn, config, source_row(conn, key), chosen.get(key))
+                for key in sources[:MAX_SOURCES]
+            )
+        ],
+        "current": all(
+            is_current(conn, config, key, chosen.get(key))
+            for key in dict.fromkeys([*([own] if own else []), *sources[:MAX_SOURCES]])
+        ),
+    }
+
+
+# One source
+
+
+def relevance_details(record: dict | None, row: sqlite3.Row, decision: dict | None) -> dict:
+    outcome = automated(record) if record else {}
+    return {
+        **relevance(row["id"], row if row["status"] is not None else None, decision),
+        "reason": decision["reason"] or None if decision else None,
+        "decided_at": decision["created_at"] if decision else None,
+        "subject": outcome.get("subject") or None,
+        "topic": outcome.get("topic") or None,
+        "rule": outcome.get("rule") or None,
+        "quotes": [
+            {"evidence_id": item["evidence_id"], "quote": item["quote"]}
+            for item in outcome.get("anchors", [])
+        ],
+    }
+
+
+def statement(item: dict) -> dict:
+    """Return AKB's wording beside the exact source text that supports it."""
+    return {
+        "text": item.get("display", item["quote"]),
+        "context": (item.get("context") or {}).get("display"),
+        "quote": item["quote"],
+        "evidence_id": item["evidence_id"],
+        "offset": item.get("offset"),
+        "length": item.get("length"),
+    }
+
+
+def observations(record: dict) -> list[dict]:
+    return [
+        {
+            "frame_id": item["frame_id"],
+            "seconds": item.get("seconds"),
+            "text": item["text"],
+            "model": item.get("model"),
+            "origin": "unverified_observation",
+        }
+        for item in record.get("visual_observations", [])
+    ]
+
+
+def knowledge(
+    conn: sqlite3.Connection | None, config: Config, key: str, *, content: bool = False
+) -> dict:
+    """Return the stored knowledge of one source. Missing parts are named, never filled in."""
+    conn = ready(conn)
+    row = source_row(conn, key)
+    decision = decisions(conn).get(key)
+    record = load_record(config, key)
+    found = (record or {}).get("knowledge") or {}
+    evidence = evidence_file(config, key, record, decision)
+    frames = visuals(conn, config, key)
+    linked = linked_resources(conn, config, key)
+    notes = limitations(conn, config, row, record, decision, evidence, frames)
+    imported = None
+    if record and (details := record.get("imported")):
+        original = details["file"]
+        imported = {
+            "kind": details["kind"],
+            "description": details["description"] or None,
+            "filename": original["name"] or None if original else None,
+            "file": stored_file(config, original["path"], "library", original["sha256"])
+            if original
+            else None,
+            "text": stored_content(config, original["path"], original["sha256"])
+            if original and content
+            else None,
+        }
+    return {
+        **brief(conn, config, row, decision),
+        "relevance_details": relevance_details(record, row, decision),
+        "review_flags": (record or {}).get("review_flags", []),
+        "extraction": (record or {}).get("extraction"),
+        "updated_at": row["updated_at"],
+        "current": is_current(conn, config, key, decision),
+        "knowledge": {
+            **{name: [statement(item) for item in found.get(name, [])] for name in QUOTED},
+            "missing": found.get("missing", []),
+        }
+        if record
+        else None,
+        "observations": observations(record) if record else [],
+        "imported": imported,
+        "resources": linked,
+        "visuals": frames,
+        "evidence": evidence,
+        "limitations": notes,
+    }
+
+
+def limitations(conn, config, row, record, decision, evidence, frames) -> list[dict]:
+    """Name what a reader should know before relying on this source."""
+    found = []
+
+    def add(code: str, message: str) -> None:
+        found.append({"code": code, "message": message})
+
+    status = source_status(row, decision, failure(config, row["id"]) is not None)
+    if record is None:
+        add("no_record", "This source has no stored knowledge.")
+    if status == "irrelevant":
+        add("irrelevant", "This source is marked irrelevant and is left out of normal search.")
+    elif status in {"review", "incomplete", "pending", "failed"} and record is not None:
+        add("not_finished", f"This source has the status {status}. Its content is provisional.")
+    if not is_current(conn, config, row["id"], decision):
+        add("not_indexed", "The record changed after it was indexed. Run akb sync.")
+    if record is None:
+        return found
+    if record["knowledge"].get("screen_text") or record.get("visual_observations"):
+        add("unverified_text", "Screen text and frame descriptions were not verified.")
+    if record.get("spelling_conflicts"):
+        add("spelling_conflicts", "The caption and the recognized text spell some names apart.")
+    if evidence["state"] != "available":
+        add("evidence", f"The original evidence is {evidence['state']}.")
+    if any(item["file"]["state"] != "available" for item in frames if item["selected"]):
+        add("visuals", "At least one retained frame is missing or damaged.")
+    if record["review_flags"]:
+        add("review_flags", "The extraction raised flags: " + ", ".join(record["review_flags"]))
+    return found
+
+
+# Evidence
+
+
+def evidence_file(config: Config, key: str, record: dict | None, decision: dict | None) -> dict:
+    """Locate the evidence. A cleanup only removes it for sources the user marked irrelevant."""
+    path = None
+    if record is not None:
+        path = managed_child(job_path(config, key), record.get("evidence", "evidence.json"))
+    if path is not None and path.is_file():
+        return {"state": "available", "path": str(path)}
+    discarded = decision is not None and decision["decision"] == "irrelevant"
+    state = "removed" if discarded else "missing"
+    return {"state": "none" if record is None and not discarded else state, "path": None}
+
+
+def media_state(config: Config, key: str) -> dict:
+    """Tell deliberate removal apart from media that AKB never had or lost."""
+    result = dict.fromkeys(("video", "audio", "frames"), "none")
+    for folder in (
+        managed_child(job_path(config, key), "media"),
+        managed_child(managed_child(config.workspace, "artifacts"), key),
+    ):
+        if not folder.is_dir():
+            continue
+        present = {path.name.split(".")[0] for path in folder.iterdir() if path.is_file()}
+        stills = folder / "frames"
+        if stills.is_dir() and any(stills.iterdir()):
+            present.add("frames")
+        for name in result:
+            if name in present:
+                result[name] = "available"
+        for name in removed_media(folder):
+            if result[name] != "available":
+                result[name] = "removed"
+    return result
+
+
+def evidence_item(item: dict, platform: str) -> dict:
+    origin = {
+        "caption": "user_supplied" if platform == "manual" else "source_text",
+        "ocr": "automated_recognition",
+        "ocr_block": "automated_recognition",
+    }.get(item["kind"], "automated_transcription")
+    kind = next((name for name, stored in EVIDENCE_KINDS.items() if stored == item["kind"]), None)
+    return {
+        "evidence_id": item["id"],
+        "kind": kind or item["kind"],
+        "origin": origin,
+        "raw": item["raw"],
+        "normalized": item["normalized"],
+        "seconds": item["seconds"],
+        "frame_id": item["frame_id"],
+        "parents": item["parents"],
+    }
+
+
+def quotations(record: dict, texts: dict[str, dict]) -> list[dict]:
+    """List the quotes that support the knowledge and check each one against the evidence."""
+    result = []
+    for name in QUOTED:
+        for item in record["knowledge"].get(name, []):
+            source = texts.get(item["evidence_id"])
+            start = item.get("offset", 0)
+            raw = (
+                source["raw"][start : start + item.get("length", len(item["quote"]))]
+                if source
+                else None
+            )
+            result.append(
+                {
+                    "field": name,
+                    "quote": item["quote"],
+                    "evidence_id": item["evidence_id"],
+                    "offset": item.get("offset"),
+                    "length": item.get("length"),
+                    "seconds": source["seconds"] if source else None,
+                    "matches_evidence": raw == item["quote"] if source else None,
+                }
+            )
+    return result
+
+
+def evidence(
+    conn: sqlite3.Connection | None,
+    config: Config,
+    key: str,
+    *,
+    reference: str | None = None,
+    kinds: tuple[str, ...] = (),
+    limit: int = 20,
+    offset: int = 0,
+) -> dict:
+    """Return original material. A reference selects one evidence item or one frame."""
+    bounds(limit, offset)
+    if unknown := set(kinds) - set(EVIDENCE_KINDS):
+        raise RequestError(f"Unknown evidence kind: {sorted(unknown)[0]}.")
+    conn = ready(conn)
+    row = source_row(conn, key)
+    decision = decisions(conn).get(key)
+    record = load_record(config, key)
+    located = evidence_file(config, key, record, decision)
+    items: list[dict] = []
+    if located["path"]:
+        try:
+            stored = read_record(Path(located["path"]))
+            items = [evidence_item(item, record["platform"]) for item in stored["text"]]
+        except (AKBError, KeyError, TypeError):
+            raise AKBError(f"The evidence file of {key} is damaged.") from None
+    described = observations(record) if record else []
+    quotes = quotations(record, {item["evidence_id"]: item for item in items}) if record else []
+    counts = Counter(item["kind"] for item in items)
+    if reference is not None:
+        items = [item for item in items if reference in (item["evidence_id"], item["frame_id"])]
+        described = [item for item in described if item["frame_id"] == reference]
+        shown = {item["evidence_id"] for item in items}
+        quotes = [item for item in quotes if item["evidence_id"] in shown]
+        if not items and not described:
+            state = (
+                "" if located["path"] else f" The evidence of this source is {located['state']}."
+            )
+            raise RequestError(f"This source has no evidence with that ID.{state}", "not_found")
+    else:
+        wanted = kinds or READABLE
+        items = [item for item in items if item["kind"] in wanted]
+    selected = items[offset : offset + limit]
+    original = (record or {}).get("imported") or {}
+    return {
+        **brief(conn, config, row, decision),
+        "evidence": located,
+        "media": media_state(config, key),
+        "imported_file": stored_file(
+            config, original["file"]["path"], "library", original["file"]["sha256"]
+        )
+        if original.get("file")
+        else None,
+        "counts": {name: counts.get(name, 0) for name in EVIDENCE_KINDS},
+        "items": selected,
+        "page": page(len(items), limit, offset, len(selected)),
+        "quotes": quotes,
+        "observations": described,
+        "resources": [] if reference else linked_resources(conn, config, key),
+        "visuals": [
+            item
+            for item in visuals(conn, config, key)
+            if reference is None or item["frame_id"] == reference
+        ],
+    }
+
+
+# Visual references
+
+
+def visual_brief(config: Config, row: sqlite3.Row) -> dict:
+    details = json.loads(row["payload"])
+    return {
+        "visual_id": row["id"],
+        "source_id": row["source_id"],
+        "seconds": row["seconds"],
+        "also_at": details.get("also_at", []),
+        "frame_id": details.get("frame_id"),
+        "reasons": details.get("reasons", []),
+        "sequence": details.get("sequence"),
+        "selected": bool(row["selected"]),
+        "review": row["review"],
+        "sha256": row["sha256"],
+        "file": stored_file(config, row["file"], "visuals", row["sha256"]),
+    }
+
+
+def visuals(conn: sqlite3.Connection | None, config: Config, key: str) -> list[dict]:
+    conn = ready(conn)
+    source_row(conn, key)
+    return [
+        visual_brief(config, row)
+        for row in conn.execute(
+            "SELECT * FROM visuals WHERE source_id = ? ORDER BY seconds, id", (key,)
+        )
+    ]
+
+
+def visual(conn: sqlite3.Connection | None, config: Config, key: str) -> dict:
+    """Describe one retained frame, its source and the text recognized in it."""
+    conn = ready(conn)
+    row = conn.execute("SELECT * FROM visuals WHERE id = ?", (key,)).fetchone()
+    if row is None:
+        raise RequestError("No visual reference matches that ID.", "not_found")
+    source = row["source_id"]
+    found = visual_brief(config, row)
+    decision = decisions(conn).get(source)
+    record = load_record(config, source)
+    located = evidence_file(config, source, record, decision)
+    texts = []
+    if located["path"]:
+        wanted = set(json.loads(row["payload"]).get("evidence_ids", []))
+        try:
+            texts = [
+                evidence_item(item, record["platform"])
+                for item in read_record(Path(located["path"]))["text"]
+                if item["id"] in wanted
+            ]
+        except (AKBError, KeyError, TypeError):
+            raise AKBError(f"The evidence file of {source} is damaged.") from None
+    suffix = Path(row["file"]).suffix.lower()
+    return {
+        **found,
+        "media_type": {".png": "image/png", ".webp": "image/webp"}.get(suffix, "image/jpeg"),
+        "source": brief(conn, config, source_row(conn, source), decision),
+        "evidence": located,
+        "items": texts,
+        "observations": [
+            item
+            for item in (observations(record) if record else [])
+            if item["frame_id"] == found["frame_id"]
+        ],
+    }
+
+
+# Source discovery
+
+
+def overview(conn: sqlite3.Connection, config: Config) -> list[dict]:
+    """Classify every source without opening its record or payload."""
+    chosen = decisions(conn)
+    failed = failed_keys(config)
+    result = []
+    for row in conn.execute(
+        "SELECT s.id, s.state, r.status, r.automated, r.category FROM sources s "
+        "LEFT JOIN records r ON r.source_id = s.id ORDER BY s.rowid"
+    ):
+        decision = chosen.get(row["id"])
+        result.append(
+            {
+                "id": row["id"],
+                "platform": row["id"].split("-", 1)[0],
+                "queue": row["state"],
+                "category": row["category"],
+                "status": source_status(row, decision, row["id"] in failed),
+                "relevance": relevance(
+                    row["id"], row if row["status"] is not None else None, decision
+                ),
+                "attention": row["id"] in failed or row["state"] in {"failed", "retry"},
+            }
+        )
+    return result
+
+
+def sources(
+    conn: sqlite3.Connection | None,
+    config: Config,
+    *,
+    status: tuple[str, ...] = (),
+    relevant: tuple[str, ...] = (),
+    platform: tuple[str, ...] = (),
+    overridden: bool = False,
+    errors: bool = False,
+    limit: int = 20,
+    offset: int = 0,
+) -> dict:
+    """List sources in import order, including those that normal search leaves out."""
+    bounds(limit, offset)
+    for wanted, known in ((status, STATUSES), (relevant, RELEVANCE)):
+        if unknown := set(wanted) - set(known):
+            raise RequestError(f"Unknown value: {sorted(unknown)[0]}. Use {', '.join(known)}.")
+    conn = ready(conn)
+    platforms = {value.casefold() for value in platform}
+    found = [
+        item
+        for item in overview(conn, config)
+        if (not status or item["status"] in status)
+        and (not relevant or item["relevance"]["effective"] in relevant)
+        and (not platforms or item["platform"] in platforms)
+        and (not overridden or item["relevance"]["yours"])
+        and (not errors or item["attention"])
+    ]
+    selected = [
+        source(conn, config, item["id"], details=False) for item in found[offset : offset + limit]
+    ]
+    return {"page": page(len(found), limit, offset, len(selected)), "sources": selected}
+
+
+def source(
+    conn: sqlite3.Connection | None, config: Config, key: str, *, details: bool = True
+) -> dict:
+    """Describe how AKB handled one source, whatever the outcome was."""
+    conn = ready(conn)
+    row = source_row(conn, key)
+    decision = decisions(conn).get(key)
+    damaged = False
+    try:
+        record = load_record(config, key)
+    except AKBError:
+        record, damaged = None, True
+    post = json.loads(row["payload"])
+    captions = [text for text in post["captions"] if text.strip()]
+    result = {
+        **brief(conn, config, row, decision),
+        "relevance_details": relevance_details(record, row, decision),
+        "caption": captions[0] if captions else None,
+        "extraction": (record or {}).get("extraction"),
+        "record_state": "damaged" if damaged else "available" if record else "none",
+        "evidence_state": evidence_file(config, key, record, decision)["state"],
+        "failure": failure(config, key),
+        "queue": {
+            "state": row["state"],
+            "attempts": row["attempts"],
+            "error": row["error"],
+            "retry_at": datetime.fromtimestamp(row["eligible_at"], timezone.utc).isoformat(
+                timespec="seconds"
+            )
+            if row["state"] == "retry"
+            else None,
+        },
+        "updated_at": row["updated_at"],
+    }
+    if not details:
+        if result["caption"] and len(result["caption"]) > 280:
+            result["caption"] = result["caption"][:280].rstrip() + "…"
+        return result
+    return {
+        **result,
+        "captions": post["captions_original"],
+        "follow_up": post.get("follow_up", []),
+        "review_flags": (record or {}).get("review_flags", []),
+        "media": media_state(config, key),
+        "decisions": [
+            dict(found)
+            for found in conn.execute(
+                "SELECT decision, reason, created_at FROM decisions WHERE source_id = ? "
+                "ORDER BY id",
+                (key,),
+            )
+        ],
+    }
+
+
+# Totals and index state
+
+
+def counted(values) -> dict[str, int]:
+    return dict(sorted(Counter(values).items()))
+
+
+def statistics(conn: sqlite3.Connection | None, config: Config) -> dict:
+    """Count the current state. One source, resource or frame is never counted twice."""
+    conn = ready(conn)
+    found = overview(conn, config)
+    complete = [item for item in found if item["status"] == "complete"]
+    hidden = {item["id"] for item in found if item["status"] == "irrelevant"}
+    attached = {row[0] for row in conn.execute("SELECT DISTINCT resource_id FROM attachments")}
+    mentions: dict[str, list[dict]] = {}
+    for row in conn.execute("SELECT resource_id, source_id FROM resource_references"):
+        mentions.setdefault(row["resource_id"], []).append({"source_id": row["source_id"]})
+    registered = []
+    for row in conn.execute("SELECT * FROM resources"):
+        item = {**dict(row), **json.loads(row["user_fields"])}
+        item["references"] = mentions.get(row["id"], [])
+        item["attachments"] = row["id"] in attached
+        if not irrelevant(item, hidden):
+            registered.append(item)
+    frames = conn.execute(
+        "SELECT count(*) AS total, coalesce(sum(review = 'verified'), 0) AS verified, "
+        "count(DISTINCT source_id) AS sources FROM visuals "
+        "WHERE selected = 1 AND review != 'rejected'"
+    ).fetchone()
+    statuses = Counter(item["status"] for item in found)
+    return {
+        "sources": {
+            "total": len(found),
+            "by_status": {name: statuses.get(name, 0) for name in STATUSES},
+            "by_platform": counted(item["platform"] for item in found),
+            "imported_by_user": sum(item["platform"] == "manual" for item in found),
+            "overridden": sum(bool(item["relevance"]["yours"]) for item in found),
+            "with_errors": sum(item["attention"] for item in found),
+        },
+        "knowledge": {
+            "total": len(complete),
+            "by_category": counted(item["category"] for item in complete),
+        },
+        "resources": {
+            "total": len(registered),
+            "by_type": counted(item["type"] for item in registered),
+            "by_availability": counted(item["availability"] for item in registered),
+            "unresolved": sum(unresolved(item) for item in registered),
+            "acquired": sum(item["acquisition"] == "acquired" for item in registered),
+            "link_supplied": sum(item["acquisition"] == "link-supplied" for item in registered),
+            "verified": sum(item["verification"] == "verified" for item in registered),
+        },
+        "visuals": dict(frames),
+        "index": index_state(conn),
+    }
+
+
+def index_state(conn: sqlite3.Connection) -> dict:
+    """Summarize the search index from the database alone."""
+    empty = {"entries": 0, "searchable": 0, "expected": 0, "waiting": 0}
+    if not index.available(conn):
+        return {"state": "unavailable", **empty}
+    if conn.execute("PRAGMA user_version").fetchone()[0] < VERSION or not index.created(conn):
+        return {"state": "not_created", **empty}
+    entries, searchable = conn.execute(
+        "SELECT count(*), coalesce(sum(active), 0) FROM documents"
+    ).fetchone()
+    waiting = index.pending(conn)
+    try:
+        rows = conn.execute(f"SELECT count(*) FROM {index.TABLE}_docsize").fetchone()[0]
+    except sqlite3.DatabaseError:
+        rows = -1
+    state = "damaged" if rows != entries else "waiting" if waiting else "ready"
+    return {
+        "state": state,
+        "entries": entries,
+        "searchable": searchable,
+        "expected": entries + new_entries(conn),
+        "waiting": waiting,
+    }
+
+
+def new_entries(conn: sqlite3.Connection) -> int:
+    return conn.execute(
+        "SELECT count(*) FROM search_pending WHERE entry_id NOT IN (SELECT entry_id FROM documents) "
+        "AND (entry_id IN (SELECT source_id FROM records) OR entry_id IN (SELECT id FROM resources))"
+    ).fetchone()[0]
+
+
+def index_status(conn: sqlite3.Connection | None, config: Config) -> dict:
+    """Compare the index with the stored records. This opens every record file once."""
+    conn = ready(conn)
+    result = index_state(conn)
+    problems: dict[str, list[str]] = {
+        "changed": [],
+        "missing": [],
+        "damaged": [],
+        "unregistered": [],
+    }
+    tracked = {}
+    if result["state"] not in {"unavailable", "not_created"}:
+        tracked = dict(conn.execute("SELECT source_id, digest FROM record_files").fetchall())
+    chosen = decisions(conn)
+    for row in conn.execute("SELECT source_id FROM records ORDER BY source_id"):
+        key = row["source_id"]
+        try:
+            path = record_file(config, key)
+            if path is None:
+                if chosen.get(key, {}).get("decision") != "irrelevant":
+                    problems["missing"].append(key)
+                continue
+            read_record(path)
+            if tracked and file_digest(path) != tracked.get(key):
+                problems["changed"].append(key)
+        except (AKBError, OSError):
+            problems["damaged"].append(key)
+    # An interrupted command can leave a finished record that the database does not know yet.
+    registered = {row["source_id"] for row in conn.execute("SELECT source_id FROM records")}
+    for row in conn.execute("SELECT id FROM sources ORDER BY id"):
+        if row["id"] not in registered and record_file(config, row["id"]) is not None:
+            problems["unregistered"].append(row["id"])
+    if result["state"] == "ready" and any(problems.values()):
+        result["state"] = "stale"
+    return {**result, **problems}

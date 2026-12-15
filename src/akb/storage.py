@@ -35,8 +35,10 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 2
-# Version 2 only adds tables. Rows written by version 1 stay untouched.
+VERSION = 3
+KNOWLEDGE_VERSION = 2
+# Versions 2 and 3 only add tables and triggers. Existing rows stay untouched, and every statement
+# can be repeated, so two processes that upgrade at the same moment do not conflict.
 KNOWLEDGE_SCHEMA = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS decisions (
@@ -114,6 +116,83 @@ CREATE INDEX IF NOT EXISTS visuals_source ON visuals(source_id);
 PRAGMA user_version = 2;
 COMMIT;
 """
+PENDING = """    INSERT INTO search_pending
+        SELECT DISTINCT entry_id FROM ({entries})
+        WHERE entry_id IS NOT NULL AND entry_id NOT IN (SELECT entry_id FROM search_pending);
+"""
+OF_SOURCE = (
+    "SELECT {row}.{column} AS entry_id UNION ALL "
+    "SELECT resource_id FROM resource_references WHERE source_id = {row}.{column}"
+)
+OF_REFERENCE = "SELECT {row}.resource_id AS entry_id UNION ALL SELECT {row}.source_id"
+
+
+def trigger(table: str, event: str, rows: list[str], entries: str, **names: str) -> str:
+    """Mark every search entry that a change can affect, inside the same transaction."""
+    actions = "".join(PENDING.format(entries=entries.format(row=row, **names)) for row in rows)
+    name = f"search_{table}_{event.split()[0].lower()}"
+    return f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON {table}\nBEGIN\n{actions}END;\n"
+
+
+TRIGGERS = "".join(
+    [
+        trigger("decisions", "INSERT", ["NEW"], OF_SOURCE, column="source_id"),
+        trigger("records", "INSERT", ["NEW"], OF_SOURCE, column="source_id"),
+        trigger(
+            "records",
+            "UPDATE OF title, category, topic, tags, status, automated, review_status",
+            ["NEW"],
+            OF_SOURCE,
+            column="source_id",
+        ),
+        trigger("records", "DELETE", ["OLD"], OF_SOURCE, column="source_id"),
+        trigger("record_files", "INSERT", ["NEW"], OF_SOURCE, column="source_id"),
+        trigger("record_files", "UPDATE", ["NEW"], OF_SOURCE, column="source_id"),
+        trigger("resources", "INSERT", ["NEW"], "SELECT {row}.id AS entry_id"),
+        trigger("resources", "UPDATE", ["NEW"], "SELECT {row}.id AS entry_id"),
+        trigger("resources", "DELETE", ["OLD"], "SELECT {row}.id AS entry_id"),
+        trigger("resource_references", "INSERT", ["NEW"], OF_REFERENCE),
+        trigger("resource_references", "UPDATE", ["NEW", "OLD"], OF_REFERENCE),
+        trigger("resource_references", "DELETE", ["OLD"], OF_REFERENCE),
+        trigger("attachments", "INSERT", ["NEW"], "SELECT {row}.resource_id AS entry_id"),
+        trigger("attachments", "UPDATE", ["NEW"], "SELECT {row}.resource_id AS entry_id"),
+        trigger("attachments", "DELETE", ["OLD"], "SELECT {row}.resource_id AS entry_id"),
+        # A source without a record has nothing to search yet.
+        trigger("sources", "UPDATE OF payload", ["NEW"], OF_SOURCE, column="id").replace(
+            "\nBEGIN",
+            "\nWHEN OLD.payload != NEW.payload"
+            " AND EXISTS (SELECT 1 FROM records WHERE source_id = NEW.id)\nBEGIN",
+        ),
+    ]
+)
+# The full-text table itself is created separately, because SQLite can be built without FTS5.
+SEARCH_SCHEMA = f"""
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS record_files (
+    source_id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY,
+    entry_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('knowledge', 'resource')),
+    active INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS document_facets (
+    document INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (document, name, value)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS facets_value ON document_facets(name, value, document);
+CREATE TABLE IF NOT EXISTS search_pending (entry_id TEXT PRIMARY KEY) WITHOUT ROWID;
+{TRIGGERS}
+INSERT OR IGNORE INTO search_pending SELECT source_id FROM records;
+INSERT OR IGNORE INTO search_pending SELECT id FROM resources;
+PRAGMA user_version = 3;
+COMMIT;
+"""
+SEARCH_TABLES = {"record_files", "documents", "document_facets", "search_pending"}
 KNOWLEDGE_TABLES = {
     "decisions",
     "records",
@@ -130,7 +209,7 @@ def now() -> str:
 
 def upgraded(connection: sqlite3.Connection) -> bool:
     """Report whether the knowledge tables exist. Read-only previews can open older files."""
-    return connection.execute("PRAGMA user_version").fetchone()[0] >= VERSION
+    return connection.execute("PRAGMA user_version").fetchone()[0] >= KNOWLEDGE_VERSION
 
 
 def json_text(value: object) -> str:
@@ -140,6 +219,11 @@ def json_text(value: object) -> str:
         .encode("utf-8", "backslashreplace")
         .decode("utf-8")
     )
+
+
+def storable(text: str) -> str:
+    """Replace halves of surrogate pairs, which SQLite cannot store."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def write_json(path: Path, value: object) -> None:
@@ -167,6 +251,8 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
     )
     try:
         connection.row_factory = sqlite3.Row
+        # Short-lived scratch data needs no writable system folder.
+        connection.execute("PRAGMA temp_store = MEMORY")
         schema = connection.execute(
             """SELECT user_version, type, name FROM pragma_user_version
             LEFT JOIN sqlite_schema ON name NOT LIKE 'sqlite_%'"""
@@ -174,13 +260,15 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
         version = schema[0]["user_version"]
         tables = {row["name"] for row in schema if row["type"] == "table"}
         if version == 0 and schema[0]["name"] is None and not readonly:
-            connection.executescript(SCHEMA + KNOWLEDGE_SCHEMA)
-        elif version not in (1, VERSION) or not AKB_TABLES.issubset(tables):
+            connection.executescript(SCHEMA + KNOWLEDGE_SCHEMA + SEARCH_SCHEMA)
+        elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
-        elif version == 1 and not readonly:
-            connection.executescript(KNOWLEDGE_SCHEMA)
-        elif version == VERSION and not KNOWLEDGE_TABLES.issubset(tables):
+        elif (version >= 2 and not KNOWLEDGE_TABLES.issubset(tables)) or (
+            version >= 3 and not SEARCH_TABLES.issubset(tables)
+        ):
             raise AKBError("File is not a supported AKB database.")
+        elif version < VERSION and not readonly:
+            connection.executescript((KNOWLEDGE_SCHEMA if version == 1 else "") + SEARCH_SCHEMA)
         yield connection
     finally:
         connection.close()

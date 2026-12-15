@@ -24,13 +24,16 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Corrections to relevance decisions, and reprocessing that keeps earlier results
 - Storage policies with previewed, explicit cleanup
 
+**Search and retrieval**
+- Full-text search across knowledge, prompts and resources
+- Filters by category, tag, source, date and status
+- Access to the evidence, quotes and frames behind each result
+- Review of skipped, uncertain and failed sources
+- Statistics and JSON output for scripts and tools
+
 ## Planned for v0.1.0
 
-**Search and retrieval**
-- Full-text search across knowledge and resources
-- Filters by category, tag, source and status, including skipped and uncertain sources
-- Access to the evidence and frames behind each result
-- Statistics and structured output for scripts and tools
+**Semantic search**
 - Optional local semantic search alongside full-text search
 
 **Agent integration**

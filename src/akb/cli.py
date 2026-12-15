@@ -20,6 +20,7 @@ from akb.models import SMALL_EN, configured_model, download_model
 from akb.notes import note_paths, refresh, refresh_indexes
 from akb.paths import managed_child
 from akb.processing import extraction_mode, next_request, run_batch
+from akb.queries import report_error, update_index
 from akb.records import job_path, save_record
 from akb.storage import candidates, database, processor_lock, save_import
 from akb.vault import initialize
@@ -247,6 +248,7 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
                     fresh=args.fresh,
                 )
                 outcome = refresh(connection, config, key, vault=args.write_note, paths=paths)
+                update_index(connection, config)
                 if outcome:
                     print(f"{key} {OUTCOMES[outcome]}")
                 managed_child(job_path(config, key), "failure.json").unlink(missing_ok=True)
@@ -260,6 +262,7 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
                 directory = job_path(config, key)
                 if directory.is_dir():
                     save_record(managed_child(directory, "failure.json"), {"message": detail})
+                update_index(connection, config)
                 print(f"{key} failed: {detail}", file=sys.stderr)
                 failed = True
                 if not isinstance(error, ProcessingError) or error.code in {
@@ -294,6 +297,7 @@ def import_instagram(config: Config, args: argparse.Namespace) -> int:
     if not args.dry_run:
         with database(config.database) as connection:
             inserted, merged = save_import(connection, result)
+            update_index(connection, config)
         print(f"Inserted {inserted} | Merged existing {merged}")
     return 0
 
@@ -407,11 +411,10 @@ def main(argv: list[str] | None = None) -> int:
             config = replace(config, workspace=args.workspace.expanduser().resolve())
         return dispatch(args, config)
     except AKBError as error:
-        print(f"akb: {error}", file=sys.stderr)
-    except (OSError, sqlite3.Error, UnicodeError):
-        print(
-            "akb: Local file or database operation failed. Check paths and permissions.",
-            file=sys.stderr,
+        return report_error(args, error, str(error))
+    except (OSError, sqlite3.Error, UnicodeError) as error:
+        return report_error(
+            args, error, "Local file or database operation failed. Check paths and permissions."
         )
     except KeyboardInterrupt:
         print("akb: Interrupted. Processing can resume on the next run.", file=sys.stderr)

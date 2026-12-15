@@ -1,6 +1,6 @@
 # Agent Knowledge Base
 
-AKB is a local-first CLI for developers who save technical posts and want to revisit what they learned. It imports Instagram exports, tracks saved posts in SQLite, and turns the evidence into structured records and optional searchable Obsidian notes.
+AKB is a local-first CLI for developers who save technical posts and want to revisit what they learned. It imports Instagram exports, tracks saved posts in SQLite, and turns the evidence into structured records that you can search, with optional Obsidian notes.
 
 AKB initializes a generic vault scaffold, preserves original export entries alongside normalized captions and metadata, and processes a bounded batch of sources. A Reel can produce full-resolution PNG frames with a timestamp index, mono 16 kHz WAV audio, a raw Whisper transcript, and a JSON source record. Caption-only processing is available for posts whose captions already supply the evidence you need. Other Instagram post types currently produce source records.
 
@@ -46,6 +46,19 @@ akb extract --dry-run --limit 5
 akb extract --source-id <id-from-preview> --no-download --write-note
 ```
 
+## Search your knowledge
+
+```text
+akb search menu animation
+akb search --type prompt --availability gated
+akb get <source-id>
+akb evidence <source-id>
+akb sources list --relevance irrelevant
+akb stats --json
+```
+
+Full-text search covers knowledge, prompts, resources and your own imports, with filters, excerpts and links back to the original evidence. Skipped and uncertain sources stay out of the results and can be reviewed separately. Search needs no model, GPU or network connection, and every reading command can print JSON. [Search and retrieval](docs/search.md)
+
 ## Manage your knowledge
 
 ```text
@@ -85,10 +98,11 @@ Artifacts live under `<workspace>/artifacts/<source-id>/`. Use `akb status` for 
 
 Import, dry run, vault setup, and status work offline. Media mode retrieves public URLs through yt-dlp without browser cookies or site credentials. Source content stays data throughout the pipeline. AKB does not send source records to external AI services. Access failures and possible caption markers for DM-gated resources are recorded for manual review. Original exports remain read-only and the vault initializer creates missing folders and templates without overwriting existing notes or settings.
 
-The intelligence engine extracts quotes, resource references, and separately flagged visual observations. Search and agent integrations are planned. [Roadmap](ROADMAP.md) The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
+The intelligence engine extracts quotes, resource references, and separately flagged visual observations. Agent integrations are planned. [Roadmap](ROADMAP.md) The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
 
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Instagram export and import](docs/instagram.md)
+- [Search and retrieval](docs/search.md)
 - [Managing knowledge, resources and storage](docs/knowledge.md)
 - [Architecture and artifact layout](docs/architecture.md)
 - [Local intelligence setup, performance and known limitations](docs/intelligence.md)
