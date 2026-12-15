@@ -15,6 +15,7 @@ from akb.errors import AKBError, RequestError
 from akb.intelligence.evidence import TOPIC_PROMPT, polluted, text_payload
 from akb.intelligence.ollama import Ollama
 from akb.intelligence.pipeline import caption_evidence, model_text, review_topic, topic_decision
+from akb.intelligence.providers import ProviderRouter, build_disclosure, model_for_provider
 from akb.paths import SOURCE_ID, managed_child
 from akb.records import assessment_sql, decision_for, decisions, job_path, relevance
 from akb.storage import database, json_text, now, organized, processor_lock, upgraded
@@ -63,6 +64,19 @@ def model_digest(info: dict) -> str | None:
 
 
 def settings_fingerprint(config: Config) -> str:
+    provider_id = config.providers.reassessment or config.providers.default
+    if provider_id != "ollama":
+        return digest(
+            json_text(
+                [
+                    asdict(config.ollama),
+                    provider_id,
+                    model_for_provider(config, provider_id),
+                    TOPIC_PROMPT,
+                    TEXT_BUDGET,
+                ]
+            )
+        )
     return digest(json_text([asdict(config.ollama), TOPIC_PROMPT, TEXT_BUDGET]))
 
 
@@ -249,6 +263,16 @@ def plan(
                 selected.append(planned_input(conn, config, row))
         if selection.source_id is not None and not found:
             raise RequestError("No eligible imported source matches that ID.", "not_found")
+    selected_provider = config.providers.reassessment or config.providers.default
+    disclosure = build_disclosure(
+        config,
+        selected_provider,
+        operation="reassessment",
+        sources_count=sum(item["requires_backend"] for item in selected),
+        evidence_categories=["caption", "cached_text"] if selected else [],
+        includes_images=False,
+        approx_payload_bytes=sum(item["requires_backend"] for item in selected) * TEXT_BUDGET,
+    )
     return {
         "scope": list(config.intelligence.scope),
         "scope_fingerprint": scope,
@@ -259,11 +283,17 @@ def plan(
         "selected": selected,
         "requires_backend": sum(item["requires_backend"] for item in selected),
         "insufficient_evidence": sum(not item["requires_backend"] for item in selected),
+        "provider_disclosure": disclosure,
     }
 
 
 def revision(row) -> str:
     return json_text([row["assessment_ns"], row["updated_at"], row["record_digest"]])
+
+
+def _reassess_model(config: Config) -> str:
+    pid = config.providers.reassessment or config.providers.default
+    return model_for_provider(config, pid) or config.ollama.model
 
 
 def _start(conn, config, prepared: dict) -> str:
@@ -277,7 +307,7 @@ def _start(conn, config, prepared: dict) -> str:
             json_text(prepared["scope"]),
             prepared["scope_fingerprint"],
             settings_fingerprint(config),
-            config.ollama.model,
+            _reassess_model(config),
             json_text(summary),
         ),
     )
@@ -292,13 +322,33 @@ def _start(conn, config, prepared: dict) -> str:
     return run_id
 
 
-def classify(config: Config, client: Ollama, key: str, raw: str, evidence: str | None) -> dict:
+def classify(
+    config: Config, client: Ollama | ProviderRouter, key: str, raw: str, evidence: str | None
+) -> dict:
     """Use only bounded caption text and already stored text evidence."""
     _, captions = caption_input(raw, key)
+    backend = (
+        client.selected_for("reassessment") if isinstance(client, ProviderRouter) else "ollama"
+    )
+    model = (
+        client.model_for("reassessment")
+        if isinstance(client, ProviderRouter)
+        else config.ollama.model
+    )
+
+    def _check():
+        if isinstance(client, ProviderRouter):
+            return client.check(model, operation="reassessment")
+        return client.check(model)
+
+    def _provenance_fields() -> dict:
+        prov = getattr(client, "last_provenance", None)
+        return {"provider_provenance": prov} if isinstance(prov, dict) and prov else {}
+
     result = {}
     if captions:
-        info = client.check(config.ollama.model)
-        result = review_topic(config, client, None, captions, info)
+        info = _check()
+        result = review_topic(config, client, None, captions, info, operation="reassessment")
         result = {
             **result,
             "decision": topic_decision(result, captions),
@@ -307,13 +357,14 @@ def classify(config: Config, client: Ollama, key: str, raw: str, evidence: str |
         if result["decision"] != "review":
             return {
                 **result,
-                "backend": "ollama",
+                "backend": backend,
                 "model_digest": model_digest(info),
                 "rule": "caption_topic",
+                **_provenance_fields(),
             }
     name, cached = cached_input(config, key, evidence)
     if cached:
-        info = client.check(config.ollama.model)
+        info = _check()
         combined = dict(cached)
         remaining = TEXT_BUDGET - sum(len(text) + 32 for text in cached.values())
         for identity, caption in captions.items():
@@ -321,24 +372,26 @@ def classify(config: Config, client: Ollama, key: str, raw: str, evidence: str |
                 break
             combined[identity] = caption[: remaining - 32]
             remaining -= len(combined[identity]) + 32
-        topic = review_topic(config, client, None, combined, info)
+        topic = review_topic(config, client, None, combined, info, operation="reassessment")
         evidence_used = [{"kind": "cached_text", "file": name, "ids": list(cached)}]
         if caption_ids := list(captions.keys() & combined.keys()):
             evidence_used.append({"kind": "caption", "ids": sorted(caption_ids)})
         return {
             **topic,
             "decision": topic_decision(topic, combined),
-            "backend": "ollama",
+            "backend": backend,
             "model_digest": model_digest(info),
             "rule": "cached_topic",
             "evidence_used": evidence_used,
+            **_provenance_fields(),
         }
     if result:
         return {
             **result,
-            "backend": "ollama",
+            "backend": backend,
             "model_digest": model_digest(info),
             "rule": "caption_needs_review",
+            **_provenance_fields(),
         }
     return {"rule": "insufficient_evidence", "evidence_used": []}
 
@@ -429,8 +482,11 @@ def _work(conn, config, run_id: str) -> dict:
                 _persist(conn, item, options, "skipped", {})
                 continue
             try:
-                # Validated configuration supplies the client. Its constructor does not contact Ollama.
-                client = client if client is not None else Ollama(config.ollama)
+                # Validated configuration supplies the router. Its constructor does not contact any provider.
+                if client is None:
+                    selected = config.providers.reassessment or config.providers.default
+                    ollama_client = Ollama(config.ollama) if selected == "ollama" else None
+                    client = ProviderRouter(config, ollama_client=ollama_client)
                 result = classify(config, client, key, raw, row["evidence"])
                 state = "classified" if "decision" in result else "insufficient"
             except AKBError:

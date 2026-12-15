@@ -458,6 +458,12 @@ def write_operation(ctx, action, args, expected=None):
 
 def reassess(ctx, action, args):
     if action != "reassessment.plan":
+        selected_provider = ctx.config.providers.reassessment or ctx.config.providers.default
+        if selected_provider != "ollama" or ctx.config.providers.fallback == "explicit_external":
+            raise AuthorizationError(
+                "Agent-mediated reassessment is restricted to the local loopback provider.",
+                "external_access_denied",
+            )
         # Reuse the same loopback-only rules as the real provider, before any run or contact.
         try:
             loopback_endpoint(ctx.config.ollama.endpoint)

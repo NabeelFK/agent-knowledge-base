@@ -11,11 +11,12 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Resumable, rate-limited processing of public Reels into frames, audio and transcripts
 - Import of your own text, Markdown, prompts, skills, images and links
 
-**Local intelligence**
+**Local and provider-independent intelligence**
 - Relevance checks against topics you choose
 - Speech, on-screen text and captions combined into structured knowledge
 - Exact source quotes for every published statement, with originals preserved
 - Optional GPU acceleration, with CPU processing supported
+- Provider-independent intelligence router with local Ollama as the default, hybrid per-operation routing, explicit fallback policies, provider provenance, and fail-closed external authorization (`akb providers`)
 
 **Knowledge management**
 - A registry of prompts, skills, repositories, tools and other resources
@@ -71,9 +72,8 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Capture while your computer is offline, with processing when it returns
 
 **Choice of intelligence provider**
-- Configurable local models, with Ollama as the default
-- Optional external providers, used only with your explicit consent
-- The same evidence checks for every provider
+- Live verification of additional authenticated CLI providers as upstream inference-only isolation controls mature
+- Optional external provider consent refinements alongside trusted user approvals
 
 **Setup and documentation**
 - A guided terminal wizard for installation and preferences

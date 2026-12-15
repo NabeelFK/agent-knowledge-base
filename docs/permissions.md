@@ -72,3 +72,7 @@ The gateway raises structured errors such as `agent_disabled`, `permission_denie
 The last 256 request events are held in memory per gateway. Trusted host code can inspect them with `audit_events()`. They record the known operation, time, channel, required capabilities, policy revision and outcome. They omit paths, arguments, target content, credentials and approval tokens. Events expire by capacity or process restart. The gateway provides no persistent or tamper-resistant audit ledger.
 
 Future MCP work must validate schemas and negotiate a trusted approval path for each client before enabling approval-dependent tools. It must route discovery and execution through this gateway, bound transport requests, and keep imported content separate from tool and authorization metadata. Client-specific testing must confirm those boundaries before claiming support.
+
+## External intelligence authorization
+
+`intelligence.external` is registered in the permission vocabulary and excluded from `disabled`, `read-only`, and `knowledge-editor` profiles. All 19 `providers.*` settings are marked sensitive so the gateway and MCP server redact them on read and refuse to modify them. External inference requires owner-controlled `[providers]` configuration, explicit provider allowlisting, operation-specific gates (images, reassessment), and verified `restricted_inference` adapter support. [Intelligence providers](providers.md)

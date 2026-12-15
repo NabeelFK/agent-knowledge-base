@@ -67,6 +67,29 @@ class IntelligenceConfig:
 
 
 @dataclass(frozen=True)
+class ProvidersConfig:
+    default: str = "ollama"
+    relevance: str | None = None
+    vision: str | None = None
+    synthesis: str | None = None
+    reassessment: str | None = None
+    allow_external: bool = False
+    allow_external_images: bool = False
+    allow_external_reassessment: bool = False
+    allowed_external: tuple[str, ...] = ()
+    fallback: str = "none"
+    claude_model: str = "sonnet"
+    codex_model: str = ""
+    gemini_cli_model: str = ""
+    antigravity_model: str = ""
+    openai_model: str = "gpt-4o-mini"
+    anthropic_model: str = "claude-sonnet-4-20250514"
+    gemini_model: str = "gemini-2.5-flash"
+    timeout: float = 120
+    retries: int = 1
+
+
+@dataclass(frozen=True)
 class RetentionConfig:
     """Days to keep finished material. None keeps it until a cleanup names the category."""
 
@@ -95,6 +118,7 @@ class Config:
     ffprobe: str = "ffprobe"
     yt_dlp: str = "yt-dlp"
     ollama: OllamaConfig = OllamaConfig()
+    providers: ProvidersConfig = ProvidersConfig()
     ocr: OCRConfig = OCRConfig()
     intelligence: IntelligenceConfig = IntelligenceConfig()
     visual_references: int = 6
@@ -169,6 +193,7 @@ def config_from_settings(values: dict) -> Config:
         multilingual=values["whisper.multilingual"],
         gpu=values["whisper.gpu"],
         ollama=OllamaConfig(**section("ollama")),
+        providers=ProvidersConfig(**section("providers")),
         ocr=OCRConfig(**ocr),
         intelligence=IntelligenceConfig(**section("intelligence")),
         visual_references=values["visuals.max_per_source"],

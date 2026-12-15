@@ -36,6 +36,7 @@ PERMISSIONS = MappingProxyType(
         "reassessment.plan": "Plan reassessment offline and inspect run status.",
         "reassessment.execute": "Record new automated decisions and processing eligibility.",
         "intelligence.local": "Send bounded local evidence to loopback Ollama.",
+        "intelligence.external": "Send bounded evidence to an explicitly authorized external intelligence provider.",
         "processing.inspect": "Inspect the state of processing.",
         "processing.execute": "Run media processing or extraction.",
         "index.manage": "Synchronize or rebuild derived indexes.",

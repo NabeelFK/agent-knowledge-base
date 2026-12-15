@@ -1,6 +1,6 @@
 # Local intelligence setup
 
-Importing and media processing work without any of these components. AKB does not install Ollama or PaddleOCR, pull models, change GPU drivers, or modify CUDA. Provision these components explicitly if you want to use them.
+Importing and media processing work without any of these components. AKB does not install Ollama or PaddleOCR, pull models, change GPU drivers, or modify CUDA. Provision these components explicitly if you want to use them. Local Ollama is the default backend inside AKB's provider-independent intelligence router; see [Intelligence providers](providers.md) for hybrid routing, external authorization, and optional CLI/API provider details.
 
 ## Ollama
 

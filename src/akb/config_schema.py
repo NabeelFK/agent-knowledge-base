@@ -13,6 +13,7 @@ from akb.config import (
     IntelligenceConfig,
     OCRConfig,
     OllamaConfig,
+    ProvidersConfig,
 )
 from akb.errors import AKBError, RequestError
 from akb.intelligence.ollama import loopback_endpoint
@@ -48,7 +49,9 @@ class Setting:
         return {
             "key": key,
             "description": self.description,
-            "default": list(self.default) if self.kind == "topics" else self.default,
+            "default": list(self.default)
+            if self.kind in {"topics", "provider_list"}
+            else self.default,
             "types": [item.__name__ for item in self.types],
             "kind": self.kind or "scalar",
             "constraints": constraints,
@@ -65,11 +68,28 @@ class Setting:
         }
 
 
+PROVIDER_IDS = (
+    "ollama",
+    "claude-cli",
+    "codex-cli",
+    "gemini-cli",
+    "antigravity-cli",
+    "openai-api",
+    "anthropic-api",
+    "gemini-api",
+)
+EXTERNAL_PROVIDER_IDS = tuple(p for p in PROVIDER_IDS if p != "ollama")
+FALLBACK_POLICIES = ("none", "local_only", "explicit_external")
+
 CONSTRAINTS = {
     "path": {"format": "Local path, absolute or relative"},
     "executable": {"format": "Native executable name or local path"},
     "endpoint": {"format": "Loopback HTTP origin without credentials, query or fragment"},
     "ollama_model": {"format": "Local Ollama model name", "max_length": 128},
+    "provider_id": {"allowed": list(PROVIDER_IDS)},
+    "provider_list": {"allowed": list(EXTERNAL_PROVIDER_IDS), "max_items": 10},
+    "fallback_policy": {"allowed": list(FALLBACK_POLICIES)},
+    "provider_model": {"format": "Provider model identifier", "max_length": 128},
     "topics": {
         "min_items": 1,
         "max_items": 20,
@@ -124,6 +144,7 @@ def tool(description, default, *, external_access=False) -> Setting:
 
 _core = Config(Path(".akb"))
 _ollama = OllamaConfig()
+_providers = ProvidersConfig()
 _ocr = OCRConfig()
 _intelligence = IntelligenceConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
@@ -226,6 +247,140 @@ SETTINGS = MappingProxyType(
             "Time Ollama keeps a model loaded.", _ollama.keep_alive, "duration"
         ),
         "ollama.think": boolean("Enable model thinking.", _ollama.think, affects_relevance=True),
+        "providers.default": string(
+            "Default intelligence provider.",
+            _providers.default,
+            "provider_id",
+            external_access=True,
+            sensitive=True,
+            affects_relevance=True,
+        ),
+        "providers.relevance": string(
+            "Optional provider override for relevance classification.",
+            _providers.relevance,
+            "provider_id",
+            optional=True,
+            external_access=True,
+            sensitive=True,
+            affects_relevance=True,
+        ),
+        "providers.vision": string(
+            "Optional provider override for visual interpretation.",
+            _providers.vision,
+            "provider_id",
+            optional=True,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.synthesis": string(
+            "Optional provider override for knowledge synthesis.",
+            _providers.synthesis,
+            "provider_id",
+            optional=True,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.reassessment": string(
+            "Optional provider override for relevance reassessment.",
+            _providers.reassessment,
+            "provider_id",
+            optional=True,
+            external_access=True,
+            sensitive=True,
+            affects_relevance=True,
+        ),
+        "providers.allow_external": boolean(
+            "Explicitly authorize sending bounded evidence to allowlisted external providers.",
+            _providers.allow_external,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_external_images": boolean(
+            "Explicitly authorize sending bounded images to allowlisted external providers.",
+            _providers.allow_external_images,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_external_reassessment": boolean(
+            "Explicitly authorize external providers for relevance reassessment.",
+            _providers.allow_external_reassessment,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allowed_external": Setting(
+            "Explicit allowlist of authorized external provider IDs.",
+            _providers.allowed_external,
+            (list,),
+            "provider_list",
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.fallback": string(
+            "Fallback policy when the selected provider fails.",
+            _providers.fallback,
+            "fallback_policy",
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.claude_model": string(
+            "Model alias or ID for Claude Code CLI provider.",
+            _providers.claude_model,
+            "provider_model",
+            sensitive=True,
+        ),
+        "providers.codex_model": string(
+            "Optional model override for OpenAI Codex CLI provider.",
+            _providers.codex_model,
+            "provider_model",
+            sensitive=True,
+        ),
+        "providers.gemini_cli_model": string(
+            "Optional model override for Gemini CLI provider.",
+            _providers.gemini_cli_model,
+            "provider_model",
+            sensitive=True,
+        ),
+        "providers.antigravity_model": string(
+            "Optional model override for Antigravity CLI provider.",
+            _providers.antigravity_model,
+            "provider_model",
+            sensitive=True,
+        ),
+        "providers.openai_model": string(
+            "Model ID for optional OpenAI API provider.",
+            _providers.openai_model,
+            "provider_model",
+            sensitive=True,
+        ),
+        "providers.anthropic_model": string(
+            "Model ID for optional Anthropic API provider.",
+            _providers.anthropic_model,
+            "provider_model",
+            sensitive=True,
+        ),
+        "providers.gemini_model": string(
+            "Model ID for optional Google Gemini API provider.",
+            _providers.gemini_model,
+            "provider_model",
+            sensitive=True,
+        ),
+        "providers.timeout": number(
+            "External provider request timeout in seconds.",
+            _providers.timeout,
+            1,
+            600,
+            types=NUMERIC,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.retries": number(
+            "External provider retry limit for transient failures.",
+            _providers.retries,
+            0,
+            3,
+            external_access=True,
+            sensitive=True,
+        ),
         "ocr.enabled": boolean("Enable optional PaddleOCR.", _ocr.enabled, setup=_ocr_setup),
         "ocr.python": path("Existing interpreter for the OCR worker.", setup=_ocr_setup),
         "ocr.device": string(
@@ -360,6 +515,23 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
                 from akb.intelligence.ollama import validate_model_name
 
                 validate_model_name(value)
+            case "provider_id":
+                if value not in PROVIDER_IDS:
+                    raise ValueError
+            case "provider_list":
+                if len(value) > 10 or any(
+                    not isinstance(item, str) or item not in EXTERNAL_PROVIDER_IDS for item in value
+                ):
+                    raise ValueError
+                return tuple(dict.fromkeys(value))
+            case "fallback_policy":
+                if value not in FALLBACK_POLICIES:
+                    raise ValueError
+            case "provider_model":
+                if len(value) > 128 or (
+                    value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value)
+                ):
+                    raise ValueError
             case "topics":
                 if not 1 <= len(value) <= 20:
                     raise ValueError
@@ -439,7 +611,7 @@ def resolve_settings(raw: dict, folder: Path, *, environ=None, overrides=None) -
         table = raw.get(section, {})
         if not isinstance(table, dict):
             continue
-        default = list(spec.default) if spec.kind == "topics" else spec.default
+        default = list(spec.default) if spec.kind in {"topics", "provider_list"} else spec.default
         origin = "file" if leaf in table else "default"
         value = table.get(leaf, default)
         try:

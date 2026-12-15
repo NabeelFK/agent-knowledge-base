@@ -37,11 +37,12 @@ sh scripts/setup.sh
 
 ## Extract knowledge locally
 
-Start a trusted local Ollama daemon and explicitly pull a compatible model. There are no required API keys, cloud accounts, or paid services. PaddleOCR is optional. Use the local setup guide for Python environments, model weights, and CPU or NVIDIA GPU configuration. [Local intelligence setup](docs/intelligence.md)
+Start a trusted local Ollama daemon and explicitly pull a compatible model. There are no required API keys, cloud accounts, or paid services. PaddleOCR is optional, and optional external providers remain disabled unless explicitly authorized. [Local intelligence setup](docs/intelligence.md) · [Intelligence providers](docs/providers.md)
 
 ```text
 ollama pull qwen3.5:4b
 akb doctor --require-intelligence
+akb providers status
 akb extract --dry-run --limit 5
 akb extract --source-id <id-from-preview> --no-download --write-note
 ```

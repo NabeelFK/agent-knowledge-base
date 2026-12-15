@@ -93,6 +93,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `notes.py`, `retention.py` | Vault updates that respect edits, and bounded cleanup |
 | `processing.py`, `media.py`, `models.py` | Bounded media work, subprocess safety, Whisper model verification |
 | `intelligence/pipeline.py` | Routing, checkpoints, synthesis, final status |
+| `intelligence/providers.py`, `providers_cli.py` | Provider-independent intelligence router, local/CLI/API adapters, external authorization, disclosure, and `akb providers` CLI |
 | `intelligence/ollama.py`, `ocr.py`, `ocr_worker.py` | Loopback model client and isolated OCR process |
 | `intelligence/preparation.py`, `spans.py` | Frame selection, evidence grouping, text and offset handling |
 | `intelligence/candidates.py` | Literal URLs, code, commands, prompts and gates found without a model |

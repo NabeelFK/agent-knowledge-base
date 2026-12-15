@@ -15,6 +15,7 @@ from akb.importers.instagram import parse_export
 from akb.intelligence.ocr import invoke
 from akb.intelligence.ollama import Ollama
 from akb.intelligence.pipeline import run_source, selected
+from akb.intelligence.providers import ProviderRouter, build_disclosure
 from akb.media import check_tool
 from akb.models import SMALL_EN, configured_model, download_model
 from akb.notes import note_paths, refresh, refresh_indexes
@@ -22,6 +23,7 @@ from akb.organization_cli import add_organization_parsers, collection_command, r
 from akb.paths import managed_child
 from akb.permissions_cli import add_permissions_parser, permissions_command
 from akb.processing import extraction_mode, next_request, run_batch
+from akb.providers_cli import add_providers_parser, providers_command
 from akb.queries import report_error, update_index
 from akb.records import job_path, save_record
 from akb.storage import candidates, database, processor_lock, save_import
@@ -129,6 +131,7 @@ def parser() -> argparse.ArgumentParser:
     add_organization_parsers(commands)
     add_permissions_parser(commands)
     add_agents_parser(commands)
+    add_providers_parser(commands)
     commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
@@ -172,7 +175,7 @@ def doctor(config: Config, args: argparse.Namespace) -> int:
         print(f"Whisper model: {detail}")
     if args.intelligence or args.require_intelligence:
         try:
-            client = Ollama(config.ollama)
+            client = ProviderRouter(config, ollama_client=Ollama(config.ollama))
             client.check(config.ollama.model)
             if config.intelligence.vision:
                 client.check(config.ollama.vision_model or config.ollama.model, vision=True)
@@ -220,6 +223,26 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
             )
         for row in rows:
             print(f"{row['id']} caption review or resume")
+        router = ProviderRouter(config)
+        for op in ("relevance", "vision", "synthesis"):
+            pid = router.selected_for(op)
+            if pid != "ollama":
+                disc = build_disclosure(
+                    config,
+                    pid,
+                    operation=op,
+                    sources_count=len(rows),
+                    evidence_categories=["caption", "transcript", "ocr"]
+                    if op == "synthesis"
+                    else (["visual_frames"] if op == "vision" else ["caption"]),
+                    includes_images=op == "vision",
+                    approx_payload_bytes=len(rows) * 4500,
+                )
+                print(
+                    f"External disclosure ({op}): provider={disc['provider']} "
+                    f"model={disc['model']} authorized={disc['authorized']} "
+                    f"images={disc['includes_images']} ({disc['billing_notice']})"
+                )
         print(f"{len(rows)} source(s) in preview.")
         return 0
     if args.limit is None:
@@ -231,7 +254,7 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
         if not rows:
             print("0 source(s) attempted.")
             return 0
-        client = Ollama(config.ollama)
+        client = ProviderRouter(config, ollama_client=Ollama(config.ollama))
         paths = note_paths(config.vault) if args.write_note and config.vault else None
         for row in rows:
             key = row["id"]
@@ -385,6 +408,8 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
         return reassessment_command(config, args)
     elif args.command == "permissions":
         return permissions_command(config, args)
+    elif args.command == "providers":
+        return providers_command(config, args)
     elif args.command == "retry":
         with processor_lock(config.workspace), database(config.database) as connection, connection:
             cursor = connection.execute(

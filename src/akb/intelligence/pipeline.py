@@ -49,6 +49,7 @@ from akb.intelligence.preparation import (
     visual_added_value,
 )
 from akb.intelligence.presentation import descriptive_title, grounded_title
+from akb.intelligence.providers import ProviderRouter
 from akb.intelligence.spans import BULLET, display_text, match_key
 from akb.intelligence.visuals import choose, plain_words, retain
 from akb.media import check_tool, transcribe_audio
@@ -276,7 +277,10 @@ class Timings:
         finally:
             self.stages[-1]["cache_hit"] = hit
 
-    def request(self, stage: str, client: Ollama, *args, **kwargs) -> dict:
+    def request(self, stage: str, client: Ollama | ProviderRouter, *args, **kwargs) -> dict:
+        op = kwargs.pop("operation", None)
+        if op is not None and isinstance(client, ProviderRouter):
+            kwargs["operation"] = op
         try:
             return self.measure(stage, lambda: client.chat(*args, **kwargs))
         finally:
@@ -296,6 +300,23 @@ class Timings:
         save_record(history, {"attempts": previous[-12:]})
 
 
+def _check_provider(
+    client, model: str, *, vision: bool = False, operation: str = "default"
+) -> dict:
+    if isinstance(client, ProviderRouter):
+        return client.check(model, vision=vision, operation=operation)
+    return client.check(model, vision=vision)
+
+
+def _provider_cache_key(client, operation: str) -> list:
+    if isinstance(client, ProviderRouter) and client.selected_for(operation) != "ollama":
+        return [
+            client.selected_for(operation),
+            client.model_for(operation, vision=operation == "vision"),
+        ]
+    return []
+
+
 def classify_caption(config, client, timings, metadata, captions, *, confirmed=False):
     """Decide relevance and sufficiency. A confirmed source only needs the second decision."""
     uncertain = {
@@ -307,7 +328,14 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
     if not captions:
         return uncertain
     try:
-        info = timings.measure("model availability", lambda: client.check(config.ollama.model))
+        model = (
+            client.model_for("relevance")
+            if isinstance(client, ProviderRouter)
+            else config.ollama.model
+        )
+        info = timings.measure(
+            "model availability", lambda: _check_provider(client, model, operation="relevance")
+        )
         topic = None if confirmed else review_topic(config, client, timings, captions, info)
     except AKBError:
         return {**uncertain, "backend_failed": True}
@@ -346,7 +374,15 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
             "caption review",
             "route.json",
             fingerprint(
-                [SCHEMA_VERSION, ROUTE_PROMPT, metadata, captions, asdict(config.ollama), info]
+                [
+                    SCHEMA_VERSION,
+                    ROUTE_PROMPT,
+                    metadata,
+                    captions,
+                    asdict(config.ollama),
+                    info,
+                    *_provider_cache_key(client, "relevance"),
+                ]
             ),
             lambda: routing_result(
                 timings.request(
@@ -356,6 +392,7 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
                     {"metadata": metadata, "caption_evidence": captions},
                     ROUTE_SCHEMA,
                     output_tokens=448,
+                    operation="relevance",
                 ),
                 captions,
             ),
@@ -392,17 +429,28 @@ def topic_decision(topic: dict, captions: dict[str, str]) -> str:
     return "irrelevant" if len(words) >= 12 else "review"
 
 
-def review_topic(config, client, timings, captions, info):
+def review_topic(config, client, timings, captions, info, *, operation: str = "relevance"):
     schema = topic_schema(config.intelligence.scope)
     payload = {"knowledge_scope": list(config.intelligence.scope), "caption_evidence": captions}
 
     def build():
         if timings is None:
-            response = client.chat(TOPIC_PROMPT, payload, schema, output_tokens=192)
+            if isinstance(client, ProviderRouter):
+                response = client.chat(
+                    TOPIC_PROMPT, payload, schema, output_tokens=192, operation=operation
+                )
+            else:
+                response = client.chat(TOPIC_PROMPT, payload, schema, output_tokens=192)
             validate(response, schema)
             return response
         response = timings.request(
-            "relevance inference", client, TOPIC_PROMPT, payload, schema, output_tokens=192
+            "relevance inference",
+            client,
+            TOPIC_PROMPT,
+            payload,
+            schema,
+            output_tokens=192,
+            operation=operation,
         )
         validate(response, schema)
         return response
@@ -412,7 +460,16 @@ def review_topic(config, client, timings, captions, info):
     return timings.cached(
         "relevance review",
         "topic.json",
-        fingerprint([SCHEMA_VERSION, TOPIC_PROMPT, payload, asdict(config.ollama), info]),
+        fingerprint(
+            [
+                SCHEMA_VERSION,
+                TOPIC_PROMPT,
+                payload,
+                asdict(config.ollama),
+                info,
+                *_provider_cache_key(client, operation),
+            ]
+        ),
         build,
     )
 
@@ -518,10 +575,14 @@ def frame_evidence(config, client, timings, found, evidence, flags):
 
 
 def observe_frames(config, client, timings, frames, index, ocr, flags):
-    model = config.ollama.vision_model or config.ollama.model
+    model = (
+        client.model_for("vision", vision=True)
+        if isinstance(client, ProviderRouter)
+        else (config.ollama.vision_model or config.ollama.model)
+    )
     observations = []
     try:
-        info = client.check(model, vision=True)
+        info = _check_provider(client, model, vision=True, operation="vision")
     except AKBError:
         flags.add("vision_backend_unavailable")
         return observations
@@ -542,6 +603,7 @@ def observe_frames(config, client, timings, frames, index, ocr, flags):
                 VISION_SCHEMA,
                 image=frame.path,
                 output_tokens=600,
+                operation="vision",
             )
             validate(result, VISION_SCHEMA)
             return result
@@ -550,7 +612,16 @@ def observe_frames(config, client, timings, frames, index, ocr, flags):
             observed = timings.cached(
                 "visual evidence",
                 f"vision-{frame.id}.json",
-                fingerprint([SCHEMA_VERSION, VISION_PROMPT, index, info, asdict(config.ollama)]),
+                fingerprint(
+                    [
+                        SCHEMA_VERSION,
+                        VISION_PROMPT,
+                        index,
+                        info,
+                        asdict(config.ollama),
+                        *_provider_cache_key(client, "vision"),
+                    ]
+                ),
                 observe,
             )
         except (AKBError, OSError):
@@ -625,11 +696,17 @@ def synthesis(config, client, timings, metadata, evidence, flags):
                 EXTRACT_PROMPT,
                 {"metadata": metadata, "text_evidence": chunk},
                 SYNTHESIS_SCHEMA,
+                operation="synthesis",
             )
             validate(response, SYNTHESIS_SCHEMA)
             return response
 
         try:
+            synth_model = (
+                client.model_for("synthesis")
+                if isinstance(client, ProviderRouter)
+                else config.ollama.model
+            )
             result = timings.cached(
                 f"synthesis chunk {index}",
                 f"synthesis-{index}.json",
@@ -641,7 +718,8 @@ def synthesis(config, client, timings, metadata, evidence, flags):
                         metadata,
                         chunk,
                         asdict(config.ollama),
-                        client.check(config.ollama.model),
+                        _check_provider(client, synth_model, operation="synthesis"),
+                        *_provider_cache_key(client, "synthesis"),
                     ]
                 ),
                 draft,
@@ -916,6 +994,7 @@ def extract_source(
         observations=observations,
         visuals=visuals,
         models=list(client.checked.values()),
+        providers=getattr(client, "provenance_history", ()),
         extraction="inference",
     )
     if confirmed and not manual:
@@ -988,6 +1067,7 @@ def assemble(
     observations=(),
     visuals=(),
     models=(),
+    providers=(),
 ):
     record = {
         "schema_version": SCHEMA_VERSION,
@@ -1011,6 +1091,8 @@ def assemble(
         "spelling_conflicts": list(conflicts),
         "review_flags": sorted(flags),
     }
+    if providers:
+        record["providers"] = list(providers)
     if post.get("platform") == "manual":
         return describe_import(record, post)
     return {**record, "title": descriptive_title(post, knowledge)}
