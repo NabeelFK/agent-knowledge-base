@@ -6,6 +6,8 @@ Changes to the vault are opt-in. Add `--write-note` to update the affected notes
 
 ## Collections
 
+The direct CLI remains the owner's local workflow. A future agent interface can use the permission-checked collection and reassessment services, with separate permissions for membership editing, deletion, planning, and local inference. [Agent authorization](permissions.md)
+
 Collections group existing knowledge sources and registered resources for projects or subjects such as Mobile App Development, Marketing, or Photography. Categories and tags describe individual entries. Knowledge interests guide relevance decisions. Instagram's saved folders remain part of the imported source metadata and do not create AKB collections.
 
 ```text

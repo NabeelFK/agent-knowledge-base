@@ -5,7 +5,6 @@ opens a link or runs a model. Text that came from a source is untrusted data, so
 origin of such text and never mix it with AKB's own wording.
 """
 
-import hashlib
 import json
 import os
 import sqlite3
@@ -181,14 +180,14 @@ def stored_file(config: Config, relative: str, folder: str, sha256: str = "") ->
         path = managed_file(config.workspace, relative)
         if not path.is_file():
             return result
-        data = path.read_bytes()
+        size = path.stat().st_size
+        damaged = bool(sha256) and file_digest(path) != sha256
     except (AKBError, OSError):
         return {**result, "state": "unavailable"}
-    damaged = bool(sha256) and hashlib.sha256(data).hexdigest() != sha256
     return {
         "path": str(path),
         "state": "damaged" if damaged else "available",
-        "bytes": len(data),
+        "bytes": size,
     }
 
 
@@ -676,6 +675,7 @@ def evidence(
     kinds: tuple[str, ...] = (),
     limit: int = 20,
     offset: int = 0,
+    read_evidence=read_record,
 ) -> dict:
     """Return original material. A reference selects one evidence item or one frame."""
     bounds(limit, offset)
@@ -689,8 +689,10 @@ def evidence(
     items: list[dict] = []
     if located["path"]:
         try:
-            stored = read_record(Path(located["path"]))
+            stored = read_evidence(Path(located["path"]))
             items = [evidence_item(item, record["platform"]) for item in stored["text"]]
+        except RequestError:
+            raise
         except (AKBError, KeyError, TypeError):
             raise AKBError(f"The evidence file of {key} is damaged.") from None
     described = observations(record) if record else []

@@ -1,0 +1,355 @@
+"""Capability catalog for the agent boundary and the audited direct CLI surface."""
+
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from akb.permissions import PERMISSIONS
+
+
+@dataclass(frozen=True)
+class Operation:
+    description: str
+    permissions: tuple[str, ...]
+    effects: tuple[str, ...]
+    arguments: tuple[str, ...] = ()
+    agent: bool = True
+    approval: bool = False
+    preview: bool = False
+    limit: str | None = None
+    conditional_permissions: tuple[tuple[str, str], ...] = ()
+
+    def public(self, name: str) -> dict:
+        return {
+            "operation": name,
+            "description": self.description,
+            "permissions": list(self.permissions),
+            "effects": list(self.effects),
+            "arguments": list(self.arguments),
+            "agent": self.agent,
+            "approval": self.approval,
+            "preview": self.preview,
+            "limit": self.limit,
+            "conditional_permissions": dict(self.conditional_permissions),
+        }
+
+
+def op(description, permissions, effects, arguments="", **options):
+    return Operation(
+        description,
+        tuple(permissions.split()),
+        tuple(effects.split()),
+        tuple(arguments.split()),
+        **options,
+    )
+
+
+OPERATIONS = MappingProxyType(
+    {
+        "knowledge.search": op(
+            "Search indexed knowledge and resource excerpts.",
+            "knowledge.read resources.read",
+            "db.read workspace.read knowledge.read resources.read",
+            "query collection kind relevance category tag limit offset",
+            limit="results",
+        ),
+        "knowledge.get": op(
+            "Read one source with recorded quotes, resources and visual metadata.",
+            "knowledge.read evidence.read resources.read visuals.read relevance.read",
+            "db.read workspace.read knowledge.read evidence.read resources.read visuals.read",
+            "source_id",
+        ),
+        "sources.list": op(
+            "Discover imports and extraction eligibility.",
+            "knowledge.read relevance.read processing.inspect",
+            "db.read workspace.read knowledge.read",
+            "status relevance platform eligible limit offset",
+            limit="results",
+        ),
+        "sources.get": op(
+            "Inspect an imported source, evidence metadata and effective relevance.",
+            "knowledge.read relevance.read evidence.read resources.read visuals.read processing.inspect",
+            "db.read workspace.read knowledge.read evidence.read resources.read visuals.read",
+            "source_id",
+        ),
+        "evidence.get": op(
+            "Read paginated evidence associated with one source.",
+            "knowledge.read evidence.read resources.read visuals.read",
+            "db.read workspace.read evidence.read resources.read visuals.read",
+            "source_id reference kinds limit offset",
+            limit="results",
+        ),
+        "visuals.list": op(
+            "List registered retained frames.",
+            "visuals.read",
+            "db.read workspace.read visuals.read",
+            "source_id limit offset",
+            limit="results",
+        ),
+        "visuals.get": op(
+            "Read a registered frame with optional bounded image data.",
+            "visuals.read",
+            "db.read workspace.read visuals.read",
+            "visual_id image",
+            limit="visual_bytes",
+        ),
+        "statistics.get": op(
+            "Read workspace and processing statistics.",
+            "knowledge.read resources.read collections.read visuals.read processing.inspect",
+            "db.read workspace.read knowledge.read resources.read visuals.read",
+        ),
+        "resources.list": op(
+            "List registered resources.",
+            "resources.read",
+            "db.read workspace.read resources.read",
+            "missing kind limit offset",
+            limit="results",
+        ),
+        "resources.get": op(
+            "Read registered resource metadata and source references.",
+            "resources.read knowledge.read evidence.read",
+            "db.read workspace.read resources.read knowledge.read evidence.read",
+            "resource_id",
+        ),
+        "resources.register": op(
+            "Store a resource URL and its manual source without fetching it.",
+            "resources.write knowledge.write",
+            "db.write workspace.write resources.write knowledge.write index.write",
+            "url kind title",
+        ),
+        "resources.update": op(
+            "Correct resource metadata or verification.",
+            "resources.write",
+            "db.write workspace.read resources.write index.write",
+            "resource_id name kind verification",
+            conditional_permissions=(("verification", "resources.verify"),),
+        ),
+        "knowledge.add": op(
+            "Store supplied text and its detected resources, then update the index.",
+            "knowledge.write resources.write",
+            "db.write workspace.write knowledge.write resources.write index.write",
+            "text title category kind",
+        ),
+        "knowledge.import": op(
+            "Read an approved file, store it, and update detected resources and the index.",
+            "knowledge.write knowledge.import resources.write",
+            "db.write approved_file.read workspace.write knowledge.write resources.write index.write",
+            "file title category kind",
+            limit="import_bytes",
+        ),
+        "collections.list": op(
+            "List collections.", "collections.read", "db.read", "limit offset", limit="results"
+        ),
+        "collections.get": op(
+            "Inspect a collection with members.",
+            "collections.read knowledge.read resources.read",
+            "db.read knowledge.read resources.read",
+            "collection limit offset",
+            limit="results",
+        ),
+        "collections.item": op(
+            "List the collections containing a source or resource.",
+            "collections.read",
+            "db.read",
+            "kind item_id limit offset",
+            limit="results",
+        ),
+        "collections.create": op(
+            "Create collection metadata.", "collections.write", "db.write", "name description"
+        ),
+        "collections.update": op(
+            "Rename or describe a collection.",
+            "collections.write",
+            "db.write",
+            "collection name description",
+        ),
+        "collections.membership": op(
+            "Add or remove links to existing sources and resources.",
+            "collections.membership knowledge.read resources.read",
+            "db.write",
+            "collection add sources resources",
+            limit="members",
+        ),
+        "collections.delete": op(
+            "Delete a collection and its membership associations.",
+            "collections.delete destructive.execute",
+            "db.write destructive",
+            "collection",
+            approval=True,
+            preview=True,
+            limit="members",
+        ),
+        "relevance.set": op(
+            "Set or clear a user's relevance decision and refresh affected facets.",
+            "relevance.write",
+            "db.write workspace.read relevance.write index.write",
+            "source_id decision reason",
+        ),
+        "config.get": op(
+            "Inspect recognized settings with sensitive values removed.",
+            "config.read",
+            "config.read",
+            "key",
+        ),
+        "config.update": op(
+            "Prepare or apply an ordinary configuration update.",
+            "config.write",
+            "config.read config.write",
+            "updates resets",
+            preview=True,
+        ),
+        "reassessment.plan": op(
+            "Plan a bounded relevance reassessment offline.",
+            "reassessment.plan knowledge.read evidence.read",
+            "db.read workspace.read evidence.read",
+            "source_id relevance status platform collection stale_scope limit",
+            limit="reassessment",
+        ),
+        "reassessment.execute": op(
+            "Run bounded local Ollama classification and persist outcomes.",
+            "reassessment.execute intelligence.local evidence.read",
+            "db.write workspace.read evidence.read local_inference eligibility.write index.write",
+            "source_id relevance status platform collection stale_scope limit",
+            limit="reassessment",
+        ),
+        "reassessment.resume": op(
+            "Resume pending local classifications.",
+            "reassessment.execute intelligence.local evidence.read",
+            "db.write workspace.read evidence.read local_inference eligibility.write index.write",
+            "run_id",
+            limit="reassessment",
+        ),
+        "reassessment.status": op(
+            "Read reassessment outcomes and provenance.",
+            "reassessment.plan knowledge.read evidence.read",
+            "db.read evidence.read",
+            "run_id",
+        ),
+        "reassessment.history": op(
+            "List reassessment runs.",
+            "reassessment.plan",
+            "db.read",
+            "limit offset",
+            limit="results",
+        ),
+        "processing.status": op(
+            "Inspect processing state via source discovery.",
+            "processing.inspect knowledge.read relevance.read",
+            "db.read workspace.read knowledge.read",
+            "status limit offset",
+            limit="results",
+        ),
+        # Implemented CLI operations without an agent adapter. Visibility is never authorization.
+        "vault.initialize": op(
+            "Create or update the vault scaffold.", "", "vault.write", agent=False
+        ),
+        "capabilities.doctor": op(
+            "Probe local executables and optionally run local backend checks.",
+            "",
+            "workspace.read subprocess local_inference",
+            agent=False,
+        ),
+        "sources.import_export": op(
+            "Import source records from a supplied platform export.",
+            "knowledge.import",
+            "file.read db.write index.write",
+            agent=False,
+            preview=True,
+        ),
+        "resources.attach": op(
+            "Attach local material or an already-obtained link.",
+            "resources.acquire",
+            "db.write file.read workspace.write index.write optional_vault.write",
+            agent=False,
+        ),
+        "resources.detach": op(
+            "Remove an attachment association and retain the original file.",
+            "resources.acquire",
+            "db.write index.write optional_vault.write",
+            agent=False,
+        ),
+        "visuals.review": op(
+            "Review a retained frame.",
+            "visuals.review",
+            "db.write optional_vault.write",
+            agent=False,
+        ),
+        "config.sensitive": op(
+            "Change path, endpoint, or other sensitive configuration.",
+            "config.write",
+            "config.write sensitive",
+            agent=False,
+            preview=True,
+            approval=True,
+        ),
+        "processing.plan": op(
+            "Preview the processing queue.",
+            "processing.inspect",
+            "db.read workspace.read",
+            agent=False,
+            preview=True,
+        ),
+        "processing.execute": op(
+            "Process a CLI batch of up to 1,000 sources. Media mode can fetch video and launch tools.",
+            "processing.execute external.fetch",
+            "db.write workspace.write subprocess external_network",
+            agent=False,
+        ),
+        "processing.extract": op(
+            "Extract or reprocess a source, possibly fetching media and publishing notes.",
+            "processing.execute intelligence.local external.fetch",
+            "db.write workspace.write subprocess local_inference external_network optional_vault.write",
+            agent=False,
+            preview=True,
+        ),
+        "processing.retry": op(
+            "Reset an existing failed media queue item.",
+            "processing.execute",
+            "db.write eligibility.write",
+            agent=False,
+        ),
+        "model.verify": op(
+            "Check the local model and its integrity.", "", "file.read", agent=False
+        ),
+        "model.download": op(
+            "Download selected model weights.",
+            "external.fetch",
+            "external_network file.write",
+            agent=False,
+            approval=True,
+        ),
+        "index.status": op(
+            "Inspect index state and managed record files.",
+            "processing.inspect",
+            "db.read workspace.read",
+            agent=False,
+        ),
+        "index.rebuild": op(
+            "Rebuild FTS from stored workspace records.",
+            "index.manage",
+            "db.write workspace.read index.write",
+            agent=False,
+        ),
+        "index.sync": op(
+            "Rebuild derived records, registry and indexes and optionally publish notes.",
+            "index.manage",
+            "db.write workspace.write index.write optional_vault.write",
+            agent=False,
+        ),
+        "retention.plan": op(
+            "Inspect retention or interrupted staging targets.",
+            "retention.manage",
+            "db.read workspace.read",
+            agent=False,
+            preview=True,
+        ),
+        "retention.cleanup": op(
+            "Remove selected staged or retained workspace files.",
+            "retention.manage destructive.execute",
+            "db.write workspace.read workspace.write destructive",
+            agent=False,
+            preview=True,
+            approval=True,
+        ),
+    }
+)
+assert all(set(operation.permissions) <= PERMISSIONS.keys() for operation in OPERATIONS.values())

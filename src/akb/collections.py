@@ -1,5 +1,6 @@
 """User-managed collection metadata and associations in the workspace database."""
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -248,10 +249,34 @@ def preview_delete(conn: sqlite3.Connection | None, identity: str) -> dict:
     return {"collection": collection(conn, identity), "deleted": False}
 
 
-def delete(conn: sqlite3.Connection, identity: str) -> dict:
+def deletion_state(conn: sqlite3.Connection, identity: str, maximum: int) -> tuple[dict, str]:
+    current = collection(conn, identity)
+    rows = conn.execute(
+        "SELECT kind, item_id FROM collection_members WHERE collection_id = ? "
+        "ORDER BY kind, item_id LIMIT ?",
+        (current["id"], maximum + 1),
+    ).fetchall()
+    if len(rows) > maximum:
+        raise RequestError(
+            "The collection exceeds the authorized deletion limit.", "operation_limit_exceeded"
+        )
+    snapshot = json.dumps([current, [tuple(row) for row in rows]], sort_keys=True)
+    return current, hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
+
+
+def delete(
+    conn: sqlite3.Connection, identity: str, *, expected: str | None = None, maximum: int = 200
+) -> dict:
     with conn:
         conn.execute("BEGIN IMMEDIATE")
-        current = collection(conn, identity)
+        if expected is None:
+            current = collection(conn, identity)
+        else:
+            current, revision = deletion_state(conn, identity, maximum)
+            if revision != expected:
+                raise RequestError(
+                    "The collection changed. Request a new preview.", "approval_stale"
+                )
         conn.execute("DELETE FROM collection_members WHERE collection_id = ?", (current["id"],))
         conn.execute("DELETE FROM knowledge_collections WHERE id = ?", (current["id"],))
     return {"collection": current, "deleted": True}

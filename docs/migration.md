@@ -6,6 +6,8 @@ Back up the database and the rest of the workspace together. `akb sync` can rebu
 
 Process staging can be cleared with `akb clean` before the backup.
 
+The optional agent policy is stored beside the selected TOML file, separately from SQLite. Back it up with your local configuration if you use it. After moving a workspace, reset any copied policy, select a profile or restore your custom grants through local administration, and reapprove the import paths needed on the new system. Policy and import boundaries are tied to local paths and filesystem identities. Schema version 4 still applies. [Policy administration](permissions.md)
+
 On the new computer, install the package and restore the vault and workspace to user-controlled paths. Update absolute paths and tool locations in the local configuration. Relative artifact locations inside SQLite remain valid when the workspace moves as a unit.
 
 Run `akb init --vault <path>`, `akb doctor`, `akb status`, and `akb process --dry-run` before doing a bounded write run. The initializer adds missing scaffold entries. Keep a versioned backup before a software upgrade. AKB uses SQLite schema version 4 and upgrades an earlier file on the first writable open. Version 4 adds tables, indexes and triggers for collections and reassessment. It preserves existing rows and leaves unknown historical scopes unknown. Each version is one transaction, so an interrupted upgrade leaves a complete earlier version that the next attempt continues from. Reading commands and dry runs never upgrade. An earlier AKB version cannot open the file afterwards. To go back, restore the whole workspace from the backup.

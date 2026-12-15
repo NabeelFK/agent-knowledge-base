@@ -141,9 +141,11 @@ def preserve_access(source: Path, target: Path, fd: int, info: os.stat_result) -
                 os.setxattr(fd, name, os.getxattr(source, name))
 
 
-def publish(path: Path, expected: Revision | None, contents: bytes) -> None:
+def publish(
+    path: Path, expected: Revision | None, contents: bytes, *, lock_name: str = LOCK_NAME
+) -> None:
     path = writable_target(path)
-    lock = path.with_name(LOCK_NAME)
+    lock = path.with_name(lock_name)
     regular_target(lock)
     try:
         with file_lock(lock, "Another configuration writer is active in this directory."):

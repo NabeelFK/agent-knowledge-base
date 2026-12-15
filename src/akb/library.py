@@ -95,6 +95,17 @@ def read_file(path: Path) -> Supplied:
             data = handle.read(limit + 1)
     except (OSError, ValueError):
         raise AKBError("The supplied file does not exist or cannot be read.") from None
+    return supplied_file(path, data)
+
+
+def supplied_file(path: Path, data: bytes) -> Supplied:
+    """Validate bytes already read from a file authorized by the caller."""
+    suffix = path.suffix.lower()
+    if suffix not in TEXT_SUFFIXES and suffix not in IMAGE_SUFFIXES:
+        raise AKBError(
+            "Unsupported file type. Use .md, .markdown, .txt, .prompt, .png, .jpg, .jpeg or .webp."
+        )
+    limit = TEXT_LIMIT if suffix in TEXT_SUFFIXES else IMAGE_LIMIT
     if len(data) > limit:
         raise AKBError(f"The supplied file exceeds {limit // 1024} KiB.")
     name = CONTROL.sub("", path.name)

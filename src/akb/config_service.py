@@ -180,6 +180,13 @@ class ConfigurationService:
             overrides={} if persistent_only else self._overrides,
         )
 
+    def effective(self) -> Config:
+        target = config_path(self._path)
+        contents = read_config(target, allow_missing=not self._explicit)
+        resolved = self._resolve(parse_config(contents or b""), target)
+        require_valid(resolved)
+        return config_from_settings(resolved.effective)
+
     def inspect(self, key: str | None = None) -> dict:
         if key is not None:
             definition(key)

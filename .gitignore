@@ -43,6 +43,8 @@ config.yml
 config.local.*
 .akb-config.lock
 .akb-config-*.tmp
+*.permissions.json
+.akb-policy.lock
 *.local.toml
 *.local.yaml
 *.local.yml

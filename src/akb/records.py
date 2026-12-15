@@ -48,7 +48,8 @@ def save_record(path: Path, value: dict) -> None:
 
 
 def file_digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def job_path(config: Config, key: str) -> Path:

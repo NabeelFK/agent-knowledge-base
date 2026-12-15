@@ -22,9 +22,9 @@ def linked(path: Path) -> bool:
 
 
 @contextmanager
-def file_lock(path: Path, busy_message: str):
+def file_lock(path: Path, busy_message: str, *, create: bool = True):
     """Keep a lock on a stable file. The OS releases it when the handle closes."""
-    with path.open("a+b") as handle:
+    with path.open("a+b" if create else "r+b") as handle:
         handle.seek(0)
         try:
             if os.name == "nt":
@@ -51,6 +51,14 @@ def managed_file(root: Path, relative: str) -> Path:
 def managed_child(parent: Path, name: str) -> Path:
     if name in {"", ".", ".."} or Path(name).name != name:
         raise AKBError("Expected one managed path component.")
+    if os.name == "nt" and (
+        re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+        or name != name.rstrip(" .")
+        or (
+            os.path.isreserved(name) if hasattr(os.path, "isreserved") else Path(name).is_reserved()
+        )
+    ):
+        raise AKBError("Invalid Windows managed path component.")
     child = parent / name
     try:
         metadata = child.lstat()

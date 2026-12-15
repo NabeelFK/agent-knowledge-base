@@ -36,11 +36,13 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 **Configuration**
 - Shared TOML and CLI settings with offline validation, previews and JSON output
 - Custom knowledge interests that guide future relevance decisions
+- Local agent policy administration with read-only, knowledge editor and custom profiles
 
 ## Planned for v0.1.0
 
 **Semantic search**
 - Optional local semantic search alongside full-text search
+- A persistent search preference for current effective relevance or all completed knowledge, with a per-search override and compatible collection and explicit relevance filters across CLI, local MCP and semantic retrieval. Keep the current default until the user opts in, retain existing decisions, and keep incomplete records out of completed results.
 
 **Agent integration**
 - Portable skills and a local MCP server for coding agents
@@ -50,6 +52,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 
 **Knowledge that fits your interests**
 - Expanded collection views and organization in Obsidian
+- Clear handling of collection memberships whose records were removed through authorized cleanup
 - More evidence-aware relevance decisions and better duplicate detection
 
 **More sources**

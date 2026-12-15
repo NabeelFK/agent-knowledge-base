@@ -68,7 +68,7 @@ Obsidian renders the structured record as a categorized note with readable excer
 
 `config.py` builds the typed runtime configuration from the shared schema in `config_schema.py`. Each setting defines its file representation, default, validation, override sources and impact. The loader and `ConfigurationService` use the same resolution rules for persistent and effective values. Unknown TOML fields stay in the file and outside runtime settings. The ordered scope fingerprint identifies a set of effective relevance preferences for later comparison.
 
-`ConfigurationService` provides schema descriptions, inspection, offline validation, batch edits, resets and topic operations. It prepares an in-process change object and a structured preview before applying any change. Callers can review the preview and check authorization before invoking `apply`. The CLI handles argument parsing and output. A future terminal wizard or local MCP interface can call the same service directly.
+`ConfigurationService` provides schema descriptions, inspection, offline validation, batch edits, resets and topic operations. It prepares an in-process change object and a structured preview before applying any change. The CLI handles argument parsing and output. A local terminal wizard can call the service, while an MCP adapter must use the gateway that authorizes calls to it.
 
 The writer serializes the types in the schema and verifies the full edited document using `tomllib`. It replaces targeted assignments and preserves text elsewhere. Persistence uses an operating-system lock, compares the preview revision with the current file, and publishes a flushed temporary file within the same directory. Configuration commands do not open the workspace database. [Configuration reference](configuration.md)
 
@@ -79,6 +79,8 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `cli.py`, `config_cli.py` | Command parsing and configuration output |
 | `config.py`, `config_schema.py`, `config_service.py` | Supported settings, typed runtime configuration, inspection and previews |
 | `config_edit.py`, `config_file.py` | Verified TOML edits and local file persistence |
+| `permissions.py`, `permissions_cli.py`, `operations.py` | Owner policy, profiles, resource limits and operation inventory |
+| `authorization.py`, `agent_operations.py`, `access_paths.py` | Trusted setup, centralized dispatch, approvals and filesystem boundaries |
 | `importers/instagram.py`, `storage.py` | Export parsing, SQLite state, workspace lock |
 | `commands.py`, `library.py` | Knowledge commands and validated manual imports |
 | `queries.py` | Reading commands, text and JSON output |
@@ -105,3 +107,7 @@ Reassessment planning, collection inspection, collection edits, deletion, and re
 - Originals, user-written text and user decisions are never overwritten or deleted. Replaced records are archived.
 - Availability, acquisition and verification are separate. Only the user can mark a resource as verified.
 - The base package has no runtime dependencies. OCR runs in a separately configured interpreter.
+
+## Agent authorization
+
+Trusted host setup holds a workspace-bound policy and gives an agent adapter only the gateway. Each call checks the operation inventory, policy, argument allowlist, resource limits and applicable approval before service dispatch. The separate in-process approval issuer is for trusted host code. A future transport must keep it and administrative commands outside ordinary tool dispatch. [Permissions and verification boundaries](permissions.md)
