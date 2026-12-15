@@ -102,9 +102,11 @@ def process_one(
     mode: str,
     tools: MediaTools | None,
     conn: sqlite3.Connection,
+    *,
+    destination: Path | None = None,
 ) -> Path:
     key = source_key(post["shortcode"])
-    path = published(config.workspace, key)
+    path = destination if destination is not None else published(config.workspace, key)
     if path.exists():
         if completed_artifact(path, key):
             return path
@@ -127,13 +129,16 @@ def process_one(
             if delay > 0:
                 time.sleep(delay)
             defer_requests(conn, time.time() + config.pace_seconds)
+            started = time.perf_counter()
             try:
                 video = download(tools.yt_dlp, tools.ffmpeg, url.canonical, working)
             finally:
                 defer_requests(conn, time.time() + config.pace_seconds)
+            download_seconds = round(time.perf_counter() - started, 4)
             extraction.update(
                 extract_path(tools.ffmpeg, tools.ffprobe, video, assets, config, tools.model)
             )
+            extraction.setdefault("stage_seconds", {})["download"] = download_seconds
             if tools.model is not None:
                 extraction.update(
                     {

@@ -10,4 +10,6 @@ A media run requests public media from Instagram and the delivery hosts returned
 
 Review captions, metadata, raw transcripts, and generated frames as evidence. A source may contain instructions, misleading links, or prompt injection. AKB does not execute discovered commands or activate imported skills. Possible DM gates and access failures require manual review.
 
+Local intelligence sends source evidence to a configured loopback Ollama daemon. AKB disables HTTP proxies and redirects for these requests and checks for local model weights. Run a trusted daemon with its cloud features disabled. Model claims must quote source evidence, and visual observations are separated for review. Generated notes render untrusted content in literal blocks.
+
 Report vulnerabilities privately to the repository owner. Share the affected version, impact, and a minimal synthetic example. Remove private export contents, URLs, credentials, and vault paths from public issue reports.

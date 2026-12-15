@@ -1,5 +1,6 @@
 # Private data, local paths, and credentials
 .akb/
+.akb-dev/
 akb-data/
 vault/
 vaults/
@@ -53,8 +54,11 @@ cookies*.txt
 
 # Processing artifacts
 artifacts/
+extractions/
 staging/
 models/
+.ollama/
+.paddlex/
 frames/
 media/
 audio/
@@ -64,6 +68,20 @@ transcript*.srt
 transcript*.vtt
 transcript*.json
 source.json
+candidates.json
+evidence*.json
+failure.json
+frames.json
+knowledge.json
+metrics.json
+ocr.json
+review.json
+route.json
+synthesis-*.json
+topic.json
+vision-*.json
+isolation-*.json
+validation-report*.md
 process.lock
 *.part
 *.mp4
@@ -93,6 +111,7 @@ process.lock
 *.pt
 *.pth
 *.onnx
+*.pdiparams
 *.sqlite*
 *.db*
 *.log
@@ -100,6 +119,7 @@ logs/
 
 # Python and editor state
 .venv/
+.venv-*/
 venv/
 __pycache__/
 *.py[cod]

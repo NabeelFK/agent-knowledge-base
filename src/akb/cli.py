@@ -1,5 +1,6 @@
 import argparse
 import json
+import re
 import sqlite3
 import sys
 import time
@@ -8,10 +9,14 @@ from datetime import date
 from pathlib import Path
 
 from akb.config import Config, load_config
-from akb.errors import AKBError
+from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import parse_export
+from akb.intelligence.ocr import invoke
+from akb.intelligence.ollama import Ollama
+from akb.intelligence.pipeline import job_path, run_source, save_record, selected, write_note
 from akb.media import check_tool
 from akb.models import SMALL_EN, configured_model, download_model
+from akb.paths import managed_child
 from akb.processing import cleanup, extraction_mode, next_request, run_batch
 from akb.storage import candidates, database, processor_lock, save_import
 from akb.vault import initialize
@@ -35,12 +40,20 @@ def parser() -> argparse.ArgumentParser:
 
     init = commands.add_parser("init", help="Initialize an Obsidian vault scaffold")
     init.add_argument("--vault", type=Path, help="New or existing vault directory")
-    doctor = commands.add_parser("doctor", help="Check local capabilities without network requests")
+    doctor = commands.add_parser("doctor", help="Check local capabilities")
     doctor.add_argument(
         "--require-media", action="store_true", help="Fail if basic media tools are missing"
     )
     doctor.add_argument(
         "--require-whisper", action="store_true", help="Fail if Whisper or model is missing"
+    )
+    doctor.add_argument(
+        "--intelligence", action="store_true", help="Check local Ollama and configured OCR"
+    )
+    doctor.add_argument(
+        "--require-intelligence",
+        action="store_true",
+        help="Require configured local intelligence backends",
     )
 
     importer = commands.add_parser("import", help="Import a local export")
@@ -76,6 +89,25 @@ def parser() -> argparse.ArgumentParser:
     retry = commands.add_parser("retry", help="Requeue one terminal failure after manual review")
     retry.add_argument("id", help="Source ID from akb status")
     commands.add_parser("clean", help="Remove staging directories left by interrupted processing")
+
+    extract = commands.add_parser("extract", help="Extract grounded knowledge with local models")
+    extract.add_argument(
+        "--dry-run", action="store_true", help="Preview sources without inference or writes"
+    )
+    extract.add_argument(
+        "--limit", type=positive, help="Maximum sources to attempt (required for writes)"
+    )
+    extract.add_argument("--source-id", help="Select a specific imported source")
+    extract.add_argument(
+        "--retry-errors", action="store_true", help="Include sources with recorded failures"
+    )
+    extract.add_argument(
+        "--no-download", action="store_true", help="Use only captions and cached media"
+    )
+    extract.add_argument("--ocr-device", help="Override ocr.device with cpu or gpu:<index>")
+    extract.add_argument(
+        "--write-note", action="store_true", help="Create missing notes in the configured vault"
+    )
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
     model_commands = model.add_subparsers(dest="model_command", required=True)
@@ -116,10 +148,104 @@ def doctor(config: Config, args: argparse.Namespace) -> int:
         missing.add("model")
         detail = str(error) if isinstance(error, AKBError) else "File could not be read."
         print(f"Whisper model: {detail}")
+    if args.intelligence or args.require_intelligence:
+        try:
+            client = Ollama(config.ollama)
+            client.check(config.ollama.model)
+            if config.intelligence.vision:
+                client.check(config.ollama.vision_model or config.ollama.model, vision=True)
+            print("Ollama: local model ready")
+        except AKBError as error:
+            missing.add("ollama")
+            print(f"Ollama: {error}")
+        if config.ocr.enabled:
+            try:
+                invoke(config.ocr, config.ocr.device, [], check=True)
+                print(f"PaddleOCR: configured dependencies ready ({config.ocr.device})")
+            except AKBError as error:
+                missing.add("ocr")
+                print(f"PaddleOCR: {error}")
+        else:
+            print("PaddleOCR: optional backend disabled")
     return int(
         (args.require_media and bool(missing & {"yt-dlp", "FFmpeg", "FFprobe"}))
         or (args.require_whisper and bool(missing & {"FFmpeg Whisper", "model"}))
+        or (args.require_intelligence and bool(missing & {"ollama", "ocr"}))
     )
+
+
+def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
+    if args.ocr_device is not None:
+        if not re.fullmatch(r"cpu|gpu:[0-9]{1,2}", args.ocr_device):
+            raise AKBError("Set --ocr-device to cpu or gpu:<index>.")
+        config = replace(config, ocr=replace(config.ocr, device=args.ocr_device))
+    if args.write_note and config.vault is None:
+        raise AKBError("Configure paths.vault or AKB_VAULT before requesting notes.")
+    if args.dry_run:
+        with database(config.database, readonly=True) as connection:
+            rows = (
+                selected(
+                    connection,
+                    config,
+                    args.limit or 10,
+                    args.source_id,
+                    args.retry_errors,
+                )
+                if connection is not None
+                else []
+            )
+        for row in rows:
+            print(f"{row['id']} caption review or resume")
+        print(f"{len(rows)} source(s) in preview.")
+        return 0
+    if args.limit is None:
+        raise AKBError("Supply --limit for extraction, or use --dry-run.")
+    failed = False
+    count = 0
+    with processor_lock(config.workspace), database(config.database) as connection:
+        rows = selected(connection, config, args.limit, args.source_id, args.retry_errors)
+        if not rows:
+            print("0 source(s) attempted.")
+            return 0
+        client = Ollama(config.ollama)
+        for row in rows:
+            key = row["id"]
+            count += 1
+            try:
+                post = json.loads(row["payload"])
+                if not isinstance(post, dict) or post.get("id") != key:
+                    raise AKBError("An imported source has an inconsistent ID.")
+                record = run_source(
+                    connection,
+                    config,
+                    post,
+                    client,
+                    offline=args.no_download,
+                    progress=lambda stage: print(f"{key} {stage}", flush=True),
+                )
+                if args.write_note and config.vault is not None:
+                    if write_note(config.vault, record, evidence_root=job_path(config, key)):
+                        print(f"{key} note created")
+                managed_child(job_path(config, key), "failure.json").unlink(missing_ok=True)
+                print(f"{key} {record.get('status', 'legacy_complete')}")
+                failed |= record.get("status") == "incomplete"
+            except (AKBError, OSError, ValueError) as error:
+                if isinstance(error, AKBError):
+                    detail = str(error)
+                else:
+                    detail = "Local evidence or output could not be read or written."
+                directory = job_path(config, key)
+                if directory.is_dir():
+                    save_record(managed_child(directory, "failure.json"), {"message": detail})
+                print(f"{key} failed: {detail}", file=sys.stderr)
+                failed = True
+                if not isinstance(error, ProcessingError) or error.code in {
+                    "rate_limited",
+                    "request_cooldown",
+                }:
+                    break
+    print(f"{count} source(s) attempted.")
+    return int(failed)
 
 
 def import_instagram(config: Config, args: argparse.Namespace) -> int:
@@ -219,6 +345,8 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
         return status(config, args.details)
     elif args.command == "process":
         return process(config, args)
+    elif args.command == "extract":
+        return extract_knowledge(config, args)
     elif args.command == "retry":
         with processor_lock(config.workspace), database(config.database) as connection, connection:
             cursor = connection.execute(

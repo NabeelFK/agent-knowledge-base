@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from akb.config import Config
@@ -161,6 +162,8 @@ def extract_path(
     model: Path | None,
 ) -> dict:
     # Constrain demuxing to expected containers and local file I/O.
+    started = time.perf_counter()
+    stage_seconds: dict[str, float] = {}
     common_input = ["-protocol_whitelist", "file", "-format_whitelist", INPUT_FORMATS]
     try:
         probe = run(
@@ -185,7 +188,9 @@ def extract_path(
         raise ProcessingError("media_probe_failed")
     if "video" not in stream_types:
         raise ProcessingError("video_missing")
+    stage_seconds["probe"] = round(time.perf_counter() - started, 4)
 
+    started = time.perf_counter()
     base = [ffmpeg, "-hide_banner", "-nostdin", "-n"]
     video_input = [*base, *common_input, "-i", media.name]
     frames = assets / "frames"
@@ -237,9 +242,12 @@ def extract_path(
             "frames": metadata,
         },
     )
+    stage_seconds["frames"] = round(time.perf_counter() - started, 4)
+    details = {"frames": len(metadata), "stage_seconds": stage_seconds}
 
     if "audio" not in stream_types:
-        return {"frames": len(metadata), "audio": "missing", "transcription": "no_audio"}
+        return {**details, "audio": "missing", "transcription": "no_audio"}
+    started = time.perf_counter()
     audio = assets / "audio.wav"
     media_command(
         [
@@ -258,12 +266,24 @@ def extract_path(
         media.parent,
         "audio_extraction_failed",
     )
+    stage_seconds["audio"] = round(time.perf_counter() - started, 4)
     if model is None:
-        return {"frames": len(metadata), "audio": "extracted", "transcription": "disabled"}
-    transcript = assets / "transcript.txt"
+        return {**details, "audio": "extracted", "transcription": "disabled"}
+    started = time.perf_counter()
+    transcribe_audio(ffmpeg, audio, assets / "transcript.txt", config, model)
+    stage_seconds["whisper"] = round(time.perf_counter() - started, 4)
+    return {**details, "audio": "extracted", "transcription": "complete"}
+
+
+def transcribe_audio(
+    ffmpeg: str, audio: Path, transcript: Path, config: Config, model: Path
+) -> str:
     media_command(
         [
-            *base,
+            ffmpeg,
+            "-hide_banner",
+            "-nostdin",
+            "-n",
             "-v",
             "error",
             "-i",
@@ -274,13 +294,12 @@ def extract_path(
             "null",
             "-",
         ],
-        media.parent,
+        audio.parent,
         "transcription_failed",
         timeout=1200,
     )
     try:
         # A successful run can produce an empty transcript for silent audio.
-        transcript.read_bytes().decode("utf-8")
+        return transcript.read_bytes().decode("utf-8")
     except (OSError, UnicodeError):
         raise ProcessingError("transcript_missing_or_invalid_utf8") from None
-    return {"frames": len(metadata), "audio": "extracted", "transcription": "complete"}

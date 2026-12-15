@@ -1,6 +1,6 @@
 # Agent Knowledge Base
 
-AKB is a local-first CLI for developers who save technical posts and want to revisit what they learned. This foundation imports Instagram exports, tracks saved posts in SQLite, and extracts source material you can review alongside an Obsidian vault.
+AKB is a local-first CLI for developers who save technical posts and want to revisit what they learned. It imports Instagram exports, tracks saved posts in SQLite, and turns the evidence into structured records and optional searchable Obsidian notes.
 
 AKB initializes a generic vault scaffold, preserves original export entries alongside normalized captions and metadata, and processes a bounded batch of sources. A Reel can produce full-resolution PNG frames with a timestamp index, mono 16 kHz WAV audio, a raw Whisper transcript, and a JSON source record. Caption-only processing is available for posts whose captions already supply the evidence you need. Other Instagram post types currently produce source records.
 
@@ -35,6 +35,19 @@ sh scripts/setup.sh
 .venv/bin/akb process --limit 1 --captions-only
 ```
 
+## Extract knowledge locally
+
+Start a trusted local Ollama daemon and explicitly pull a compatible model. There are no required API keys, cloud accounts, or paid services. PaddleOCR is optional. Use the local setup guide for Python environments, model weights, and CPU or NVIDIA GPU configuration. [Local intelligence setup](docs/intelligence.md)
+
+```text
+ollama pull qwen3.5:4b
+akb doctor --require-intelligence
+akb extract --dry-run --limit 5
+akb extract --limit 1 --source-id <id-from-preview> --no-download --write-note
+```
+
+Configure `paths.vault` or `AKB_VAULT` before requesting notes. With `--no-download`, extraction uses captions and cached evidence. Live downloads require confirmed in-scope relevance and a need for media. AKB keeps uncertain or incomplete sources in the private review queue. For complete extractions, `--write-note` publishes a descriptive, categorized note with links to its structured record and raw evidence.
+
 The setup scripts create or reuse a project virtual environment. The package build may fetch its Python build backend. Use `-Dev` on PowerShell or `--dev` on POSIX to include Ruff. The vault-only wrappers are `scripts/setup-vault.ps1 -Vault <path>` and `sh scripts/setup-vault.sh <path>`.
 
 ## Extract Reel media
@@ -55,11 +68,12 @@ Artifacts live under `<workspace>/artifacts/<source-id>/`. Use `akb status` for 
 
 Import, dry run, vault setup, and status work offline. Media mode retrieves public URLs through yt-dlp without browser cookies or site credentials. Source content stays data throughout the pipeline. AKB does not send source records to external AI services. Access failures and possible caption markers for DM-gated resources are recorded for manual review. Original exports remain read-only and the vault initializer creates missing folders and templates without overwriting existing notes or settings.
 
-This phase produces source evidence. AI extraction, visual interpretation, knowledge-note generation, semantic retrieval, and agent integrations remain future work. Frame sampling uses a fixed rate, and automatic caption sufficiency detection is deferred. Python and FFmpeg smoke tests ran on Windows. The CI configuration targets Ubuntu and Windows.
+The intelligence engine extracts quotes, resource references, and separately flagged visual observations. Semantic retrieval and agent integrations remain future work. The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
 
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Instagram export and import](docs/instagram.md)
 - [Architecture and artifact layout](docs/architecture.md)
+- [Local intelligence setup, performance and known limitations](docs/intelligence.md)
 - [Backup and migration](docs/migration.md)
 - [Security](SECURITY.md)
 - [Contributing and verification](CONTRIBUTING.md)

@@ -17,3 +17,37 @@ gpu = false
 ffmpeg = "ffmpeg"
 ffprobe = "ffprobe"
 yt_dlp = "yt-dlp"
+
+[intelligence]
+vision = true
+vision_frames = 2
+evidence_chars = 12000
+chunk_chars = 5200
+scope = ["AI", "software development", "UI/UX", "design", "technical tools", "related knowledge"]
+
+[ollama]
+endpoint = "http://localhost:11434"
+model = "qwen3.5:4b"
+# vision_model = "another-local-vision-model"
+context = 8192
+temperature = 0.1
+output_tokens = 2048
+timeout = 120
+retries = 1
+keep_alive = "0"
+think = false
+
+[ocr]
+enabled = false
+# python = ".venv-ocr/Scripts/python.exe"  # POSIX uses .venv-ocr/bin/python
+device = "cpu"
+cpu_fallback = true
+enable_mkldnn = false
+# detection_dir = "models/PP-OCRv6_medium_det"
+# recognition_dir = "models/PP-OCRv6_medium_rec"
+# cache_dir = "models/paddlex-cache"
+detection_model = "PP-OCRv6_medium_det"
+recognition_model = "PP-OCRv6_medium_rec"
+max_frames = 24
+max_side = 4096
+timeout = 1800
