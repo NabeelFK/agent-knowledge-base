@@ -1,6 +1,6 @@
 # Agent permissions
 
-AKB has a local permissions CLI, a permission-checked Python gateway, an optional local stdio MCP server (`akb mcp` / `akb-mcp`), and a packaged portable agent skill built on that gateway. Client-specific integration testing and trusted human approval interfaces are planned separately. [Local MCP server](mcp.md) | [Portable agent skills](agent-skills.md)
+AKB has a local permissions CLI, a permission-checked Python gateway, an optional local stdio MCP server (`akb mcp` / `akb-mcp`), a packaged portable agent skill, and an owner-controlled client integration CLI (`akb agents`). Trusted human approval interfaces remain planned separately. [Local MCP server](mcp.md) | [Portable agent skills](agent-skills.md) | [Agent integrations](agent-integrations.md)
 
 ## Threat model
 

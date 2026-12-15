@@ -58,7 +58,7 @@ Use `--workspace <dir>` only when overriding the configured workspace for a sess
 
 ## Generic client configuration (unverified)
 
-Actual Claude Code, Codex, and Gemini client integration testing is scheduled for a later phase. The generic stdio examples below are **unverified** templates; adjust them to your client's exact configuration schema and replace placeholder paths.
+Actual Claude Code, Codex, and Antigravity integration verification results and the owner-controlled `akb agents` CLI are documented in [Agent integrations](agent-integrations.md). The generic stdio examples below remain available for manual setup; replace placeholder paths.
 
 ### Windows (paths with spaces and virtual environment)
 

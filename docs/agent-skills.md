@@ -100,6 +100,4 @@ loads the concise `SKILL.md` body and then reads only the single relevant file i
 
 - **Manual use**: Copy `src/akb/skills/akb/` (from a checkout or via `akb.skill_assets.skill_root()`
   in an installed wheel) into your client's skill directory once you are ready to test it.
-- **No auto-installer yet**: AKB does not automatically modify Claude Code, Codex, Gemini CLI, or
-  Antigravity configuration directories. End-to-end client installation and behavioral testing are
-  scheduled for Phase 5.6.
+- **Owner-controlled integration**: Use `akb agents plan <client> --target <dir>` and `akb agents install <client> --target <dir> --yes` to materialize client-specific skills and register local MCP safely. See [Agent integrations](agent-integrations.md) for the verified compatibility matrix and per-client limitations.

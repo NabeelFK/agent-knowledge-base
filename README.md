@@ -133,6 +133,7 @@ The intelligence engine extracts quotes, resource references, and separately fla
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Local MCP server](docs/mcp.md)
 - [Portable agent skills](docs/agent-skills.md)
+- [Agent integrations](docs/agent-integrations.md)
 - [Agent permissions](docs/permissions.md)
 - [Instagram export and import](docs/instagram.md)
 - [Search and retrieval](docs/search.md)

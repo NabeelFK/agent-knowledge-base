@@ -6,6 +6,7 @@ import time
 from datetime import date
 from pathlib import Path
 
+from akb.agents_cli import add_agents_parser, agents_command
 from akb.commands import HANDLERS, OUTCOMES, add_parsers, run_command
 from akb.config import Config, load_config
 from akb.config_cli import add_config_parser, config_command
@@ -127,6 +128,7 @@ def parser() -> argparse.ArgumentParser:
     add_config_parser(commands)
     add_organization_parsers(commands)
     add_permissions_parser(commands)
+    add_agents_parser(commands)
     commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
@@ -427,6 +429,8 @@ def main(argv: list[str] | None = None) -> int:
             from akb.mcp_server import run_stdio
 
             return run_stdio(args.config, overrides=overrides)
+        if args.command == "agents":
+            return agents_command(args)
         if args.command == "config":
             return config_command(args, overrides)
         config = load_config(args.config, overrides=overrides)
