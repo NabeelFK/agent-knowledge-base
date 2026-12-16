@@ -50,7 +50,8 @@ class Setting:
             "key": key,
             "description": self.description,
             "default": list(self.default)
-            if self.kind in {"topics", "provider_list"}
+            if self.kind
+            in {"topics", "provider_list", "experimental_provider_list", "acknowledgement_list"}
             else self.default,
             "types": [item.__name__ for item in self.types],
             "kind": self.kind or "scalar",
@@ -72,13 +73,14 @@ PROVIDER_IDS = (
     "ollama",
     "claude-cli",
     "codex-cli",
-    "gemini-cli",
     "antigravity-cli",
     "openai-api",
     "anthropic-api",
     "gemini-api",
 )
+RETIRED_PROVIDER_IDS = ("gemini-cli",)
 EXTERNAL_PROVIDER_IDS = tuple(p for p in PROVIDER_IDS if p != "ollama")
+EXPERIMENTAL_PROVIDER_IDS = ("codex-cli", "antigravity-cli")
 FALLBACK_POLICIES = ("none", "local_only", "explicit_external")
 
 CONSTRAINTS = {
@@ -88,6 +90,11 @@ CONSTRAINTS = {
     "ollama_model": {"format": "Local Ollama model name", "max_length": 128},
     "provider_id": {"allowed": list(PROVIDER_IDS)},
     "provider_list": {"allowed": list(EXTERNAL_PROVIDER_IDS), "max_items": 10},
+    "experimental_provider_list": {"allowed": list(EXPERIMENTAL_PROVIDER_IDS), "max_items": 10},
+    "acknowledgement_list": {
+        "format": "List of <provider_id>:<16-hex-fingerprint> tokens",
+        "max_items": 16,
+    },
     "fallback_policy": {"allowed": list(FALLBACK_POLICIES)},
     "provider_model": {"format": "Provider model identifier", "max_length": 128},
     "topics": {
@@ -289,6 +296,36 @@ SETTINGS = MappingProxyType(
             sensitive=True,
             affects_relevance=True,
         ),
+        "providers.relevance_model": string(
+            "Optional model override for relevance classification (overrides provider default).",
+            _providers.relevance_model,
+            "provider_model",
+            optional=True,
+            sensitive=True,
+            affects_relevance=True,
+        ),
+        "providers.vision_model": string(
+            "Optional model override for visual interpretation (overrides provider default).",
+            _providers.vision_model,
+            "provider_model",
+            optional=True,
+            sensitive=True,
+        ),
+        "providers.synthesis_model": string(
+            "Optional model override for knowledge synthesis (overrides provider default).",
+            _providers.synthesis_model,
+            "provider_model",
+            optional=True,
+            sensitive=True,
+        ),
+        "providers.reassessment_model": string(
+            "Optional model override for relevance reassessment (overrides provider default).",
+            _providers.reassessment_model,
+            "provider_model",
+            optional=True,
+            sensitive=True,
+            affects_relevance=True,
+        ),
         "providers.allow_external": boolean(
             "Explicitly authorize sending bounded evidence to allowlisted external providers.",
             _providers.allow_external,
@@ -315,6 +352,64 @@ SETTINGS = MappingProxyType(
             external_access=True,
             sensitive=True,
         ),
+        "providers.allow_experimental": boolean(
+            "Explicitly enable experimental CLI providers (requires per-provider allowlist and risk acknowledgement).",
+            _providers.allow_experimental,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allowed_experimental": Setting(
+            "Explicit allowlist of authorized experimental CLI provider IDs.",
+            _providers.allowed_experimental,
+            (list,),
+            "experimental_provider_list",
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.acknowledged_experimental": Setting(
+            "Durable owner risk acknowledgement tokens bound to provider execution restrictions.",
+            _providers.acknowledged_experimental,
+            (list,),
+            "acknowledgement_list",
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_experimental_text": boolean(
+            "Explicitly authorize sending text evidence to experimental CLI providers.",
+            _providers.allow_experimental_text,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_experimental_images": boolean(
+            "Explicitly authorize sending bounded images to experimental CLI providers (when supported).",
+            _providers.allow_experimental_images,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_experimental_reassessment": boolean(
+            "Explicitly authorize experimental CLI providers for relevance reassessment.",
+            _providers.allow_experimental_reassessment,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_experimental_fallback": boolean(
+            "Explicitly allow fallback to an authorized experimental CLI provider.",
+            _providers.allow_experimental_fallback,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_experimental_bulk": boolean(
+            "Explicitly authorize bulk processing with experimental CLI providers.",
+            _providers.allow_experimental_bulk,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_experimental_unattended": boolean(
+            "Explicitly authorize unattended execution for experimental providers whose assurance model permits it.",
+            _providers.allow_experimental_unattended,
+            external_access=True,
+            sensitive=True,
+        ),
         "providers.fallback": string(
             "Fallback policy when the selected provider fails.",
             _providers.fallback,
@@ -331,12 +426,6 @@ SETTINGS = MappingProxyType(
         "providers.codex_model": string(
             "Optional model override for OpenAI Codex CLI provider.",
             _providers.codex_model,
-            "provider_model",
-            sensitive=True,
-        ),
-        "providers.gemini_cli_model": string(
-            "Optional model override for Gemini CLI provider.",
-            _providers.gemini_cli_model,
             "provider_model",
             sensitive=True,
         ),
@@ -516,11 +605,56 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
 
                 validate_model_name(value)
             case "provider_id":
+                if value in RETIRED_PROVIDER_IDS:
+                    raise RequestError(
+                        f"Standalone '{value}' intelligence provider has been retired because Google "
+                        "retired individual Gemini Code Assist authentication for that client. "
+                        "Select 'antigravity-cli', 'gemini-api', or 'ollama' explicitly.",
+                        "retired_provider",
+                    )
                 if value not in PROVIDER_IDS:
                     raise ValueError
             case "provider_list":
+                if any(isinstance(item, str) and item in RETIRED_PROVIDER_IDS for item in value):
+                    raise RequestError(
+                        "Standalone 'gemini-cli' intelligence provider has been retired. "
+                        "Remove it from providers.allowed_external and select 'antigravity-cli', "
+                        "'gemini-api', or 'ollama' explicitly.",
+                        "retired_provider",
+                    )
                 if len(value) > 10 or any(
                     not isinstance(item, str) or item not in EXTERNAL_PROVIDER_IDS for item in value
+                ):
+                    raise ValueError
+                return tuple(dict.fromkeys(value))
+            case "experimental_provider_list":
+                if any(isinstance(item, str) and item in RETIRED_PROVIDER_IDS for item in value):
+                    raise RequestError(
+                        "Standalone 'gemini-cli' intelligence provider has been retired. "
+                        "Remove it from providers.allowed_experimental.",
+                        "retired_provider",
+                    )
+                if len(value) > 10 or any(
+                    not isinstance(item, str) or item not in EXPERIMENTAL_PROVIDER_IDS
+                    for item in value
+                ):
+                    raise ValueError
+                return tuple(dict.fromkeys(value))
+            case "acknowledgement_list":
+                if any(
+                    isinstance(item, str) and item.split(":", 1)[0] in RETIRED_PROVIDER_IDS
+                    for item in value
+                ):
+                    raise RequestError(
+                        "Standalone 'gemini-cli' intelligence provider has been retired. "
+                        "Remove obsolete 'gemini-cli:*' tokens from providers.acknowledged_experimental.",
+                        "retired_provider",
+                    )
+                if len(value) > 16 or any(
+                    not isinstance(item, str)
+                    or not re.fullmatch(r"[a-z0-9-]+:[a-f0-9]{16}", item)
+                    or item.split(":", 1)[0] not in EXPERIMENTAL_PROVIDER_IDS
+                    for item in value
                 ):
                     raise ValueError
                 return tuple(dict.fromkeys(value))
@@ -611,7 +745,12 @@ def resolve_settings(raw: dict, folder: Path, *, environ=None, overrides=None) -
         table = raw.get(section, {})
         if not isinstance(table, dict):
             continue
-        default = list(spec.default) if spec.kind in {"topics", "provider_list"} else spec.default
+        default = (
+            list(spec.default)
+            if spec.kind
+            in {"topics", "provider_list", "experimental_provider_list", "acknowledgement_list"}
+            else spec.default
+        )
         origin = "file" if leaf in table else "default"
         value = table.get(leaf, default)
         try:

@@ -16,7 +16,12 @@ from akb.importers.instagram import parse_export
 from akb.intelligence.ocr import invoke
 from akb.intelligence.ollama import Ollama
 from akb.intelligence.pipeline import run_source, selected
-from akb.intelligence.providers import ProviderRouter, build_disclosure
+from akb.intelligence.providers import (
+    ProviderRouter,
+    build_disclosure,
+    intelligence_mode,
+    provider_readiness,
+)
 from akb.media import check_tool
 from akb.models import SMALL_EN, configured_model, download_model
 from akb.notes import note_paths, refresh, refresh_indexes
@@ -187,15 +192,41 @@ def doctor(config: Config, args: argparse.Namespace) -> int:
         detail = str(error) if isinstance(error, AKBError) else "File could not be read."
         print(f"Whisper model: {detail}")
     if args.intelligence or args.require_intelligence:
-        try:
-            client = ProviderRouter(config, ollama_client=Ollama(config.ollama))
-            client.check(config.ollama.model)
-            if config.intelligence.vision:
-                client.check(config.ollama.vision_model or config.ollama.model, vision=True)
-            print("Ollama: local model ready")
-        except AKBError as error:
-            missing.add("ollama")
-            print(f"Ollama: {error}")
+        mode_info = intelligence_mode(config)
+        print(f"Intelligence mode: {mode_info['mode']}")
+        if mode_info["requires_ollama"]:
+            try:
+                client = ProviderRouter(config, ollama_client=Ollama(config.ollama))
+                if (
+                    any(
+                        op in mode_info["local_operations"]
+                        for op in ("relevance", "synthesis", "reassessment")
+                    )
+                    or config.providers.fallback == "local_only"
+                ):
+                    client.check(config.ollama.model)
+                if config.intelligence.vision and mode_info["operations"].get("vision") == "ollama":
+                    client.check(config.ollama.vision_model or config.ollama.model, vision=True)
+                print("Ollama: local model ready")
+            except AKBError as error:
+                missing.add("ollama")
+                print(f"Ollama: {error}")
+        else:
+            print("Ollama: optional (unused in fully_external mode)")
+        for op in mode_info["external_operations"]:
+            pid = mode_info["operations"][op]
+            assert pid is not None
+            rd = provider_readiness(
+                config,
+                pid,
+                operation=op,
+                includes_images=(op == "vision"),
+            )
+            if rd["available"] or rd["status"] == "supervision_required":
+                print(f"External provider ({op} -> {pid}): {rd['status']}")
+            else:
+                missing.add("intelligence")
+                print(f"External provider ({op} -> {pid}): {rd['status']}")
         if config.ocr.enabled:
             try:
                 invoke(config.ocr, config.ocr.device, [], check=True)
@@ -208,7 +239,7 @@ def doctor(config: Config, args: argparse.Namespace) -> int:
     return int(
         (args.require_media and bool(missing & {"yt-dlp", "FFmpeg", "FFprobe"}))
         or (args.require_whisper and bool(missing & {"FFmpeg Whisper", "model"}))
-        or (args.require_intelligence and bool(missing & {"ollama", "ocr"}))
+        or (args.require_intelligence and bool(missing & {"ollama", "ocr", "intelligence"}))
     )
 
 
@@ -267,7 +298,10 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
         if not rows:
             print("0 source(s) attempted.")
             return 0
-        client = ProviderRouter(config, ollama_client=Ollama(config.ollama))
+        ollama_client = (
+            Ollama(config.ollama) if intelligence_mode(config)["requires_ollama"] else None
+        )
+        client = ProviderRouter(config, ollama_client=ollama_client)
         paths = note_paths(config.vault) if args.write_note and config.vault else None
         for row in rows:
             key = row["id"]

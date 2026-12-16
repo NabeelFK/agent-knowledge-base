@@ -42,8 +42,7 @@ akb agents install <client> --scope project --target <abs-dir> --yes [--json]
 akb agents uninstall <client> --scope project --target <abs-dir> --yes [--json]
 ```
 
-Supported `<client>` IDs: `claude-code` (`claude`), `codex`, `gemini-cli` (`gemini`),
-`antigravity` (`agy`).
+Supported `<client>` IDs: `claude-code` (`claude`), `codex`, `gemini-cli` (`gemini` — retained for enterprise/Vertex/API-key users; Google retired individual Gemini Code Assist OAuth for standalone Gemini CLI in favor of Antigravity), `antigravity` (`agy`).
 
 ### Configuration scopes
 

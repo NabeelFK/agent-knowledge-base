@@ -35,14 +35,21 @@ sh scripts/setup.sh
 .venv/bin/akb process --limit 1 --captions-only
 ```
 
-## Extract knowledge locally
+## Extract knowledge locally (or with optional external providers)
 
-Start a trusted local Ollama daemon and explicitly pull a compatible model. There are no required API keys, cloud accounts, or paid services. PaddleOCR is optional, and optional external providers remain disabled unless explicitly authorized. [Local intelligence setup](docs/intelligence.md) · [Intelligence providers](docs/providers.md)
+AKB supports three intelligence modes derived from your `[providers]` routing:
+
+1. **Fully local (default)**: Start a trusted local Ollama daemon and explicitly pull a compatible model. There are no required API keys, cloud accounts, or paid services.
+2. **Hybrid**: Mix local and explicitly authorized external providers independently per operation (`relevance`, `vision`, `synthesis`, `reassessment`).
+3. **Fully external**: Delegate all active intelligence operations to compatible, explicitly authorized external providers (including single-provider configurations such as Claude Code with text and vision)—no Ollama or local general-purpose LLM is required, while source storage, FFmpeg, Whisper, PaddleOCR, evidence validation, and SQLite search remain local.
+
+PaddleOCR is optional, and external providers remain disabled unless explicitly authorized. [Local intelligence setup](docs/intelligence.md) · [Intelligence providers](docs/providers.md)
 
 ```text
 ollama pull qwen3.5:4b
 akb doctor --require-intelligence
 akb providers status
+akb providers models ollama --json
 akb extract --dry-run --limit 5
 akb extract --source-id <id-from-preview> --no-download --write-note
 ```

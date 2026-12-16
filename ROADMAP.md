@@ -18,7 +18,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Speech, on-screen text and captions combined into structured knowledge
 - Exact source quotes for every published statement, with originals preserved
 - Optional GPU acceleration, with CPU processing supported
-- Provider-independent intelligence router with local Ollama as the default, hybrid per-operation routing, explicit fallback policies, provider provenance, and fail-closed external authorization (`akb providers`)
+- Provider-independent intelligence router supporting fully local (default), hybrid, and fully external (no mandatory Ollama) intelligence modes, four explicit provider support tiers (local, standard external, optional API, and supervised-only experimental CLI), independent per-operation provider and model selection, model discovery (`akb providers models`), version-bound experimental risk acknowledgement (`akb providers experimental`), explicit fallback policies, exact model provenance, and fail-closed external authorization (`akb providers`)
 
 **Knowledge management**
 - A registry of prompts, skills, repositories, tools and other resources

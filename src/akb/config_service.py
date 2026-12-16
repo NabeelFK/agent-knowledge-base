@@ -126,11 +126,29 @@ def diagnostics(config: Config) -> list[dict]:
         except AKBError:
             warn("optional_model_missing", "ocr.enabled", "Local PaddleOCR weights were not found.")
         warn("unverified", "ocr.enabled", "Run akb doctor --intelligence to check PaddleOCR.")
-    warn(
-        "unverified",
-        "ollama.model",
-        "Run akb doctor --intelligence to check the local Ollama service and models.",
-    )
+    from akb.intelligence.providers import PROVIDER_SPECS, intelligence_mode
+
+    mode_info = intelligence_mode(config)
+    if mode_info["requires_ollama"]:
+        warn(
+            "unverified",
+            "ollama.model",
+            "Run akb doctor --intelligence to check the local Ollama service and models.",
+        )
+    if mode_info["external_operations"]:
+        vision_pid = mode_info["operations"].get("vision")
+        if (
+            config.intelligence.vision
+            and vision_pid
+            and vision_pid != "ollama"
+            and not PROVIDER_SPECS[vision_pid].capabilities.vision
+        ):
+            warn(
+                "unsupported_modality",
+                "providers.vision",
+                f"Configured vision provider '{vision_pid}' does not support image inputs. "
+                "Select a vision-capable provider or set intelligence.vision = false.",
+            )
     for key, path in (("paths.workspace", config.workspace), ("paths.vault", config.vault)):
         if path is not None and not path.is_dir():
             warn("setup_required", key, "The directory does not exist yet.")

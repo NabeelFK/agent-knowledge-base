@@ -2,26 +2,69 @@
 
 AKB uses a provider-independent intelligence architecture that keeps **local Ollama** as the default and requires zero cloud accounts, zero API keys, zero paid subscriptions, and zero additional core runtime dependencies.
 
-## Supported providers and capability matrix
+## Three intelligence modes
 
-| Provider ID | Type | Locality | Text | Vision | Structured JSON | Restricted Inference | Status |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `ollama` | Local daemon | `local` | Yes | Yes (model-dependent) | Native (`format`) | Yes | Default, live-verified locally |
-| `claude-cli` | Authenticated CLI | `external` | Yes | No | Native (`--json-schema`) | Yes (`--safe-mode --restricted --tools ""`) | Optional, live-verified (2 synthetic turns) |
-| `codex-cli` | Authenticated CLI | `external` | Yes | No | Native (`--output-schema`) | **No (blocked)** | Interface preserved; blocked because `-s read-only` still allows read-only shell/file tools and host skill discovery (Codex's AKB agent integration via `akb agents` is unaffected) |
-| `gemini-cli` | Authenticated CLI | `external` | Yes | No | Planned | **No (blocked)** | Interface preserved; unverified / not installed |
-| `antigravity-cli` | Authenticated CLI | `external` | Yes | No | Planned | **No (blocked)** | Interface preserved; lacks flags to disable built-in tools and global plugins |
-| `openai-api` | REST API | `external` | Yes | Yes (model-dependent) | Native (`json_schema`) | Yes | Optional, mocked HTTP verification only |
-| `anthropic-api` | REST API | `external` | Yes | Yes (model-dependent) | Native (`output_config`) | Yes | Optional, mocked HTTP verification only |
-| `gemini-api` | REST API | `external` | Yes | Yes (model-dependent) | Native (`responseSchema`) | Yes | Optional, mocked HTTP verification only |
+AKB derives the effective intelligence mode directly from your `[providers]` operation routing (`relevance`, `vision`, `synthesis`, `reassessment`) and `fallback` policy—there is no separate conflicting mode flag:
 
-### Provider vs. model vs. adapter capabilities
+1. **`fully_local` (default)**: All active intelligence operations use local `ollama`. Requires zero external accounts or API keys.
+2. **`hybrid`**: Combines local `ollama` and explicitly authorized external providers per operation (or uses external operations with `fallback = "local_only"`).
+3. **`fully_external`**: All active intelligence operations use compatible, explicitly authorized external providers with `fallback = "none"` or `"explicit_external"`. **No Ollama or local general-purpose LLM is required** (`akb doctor --intelligence` and `akb extract` never initialize or contact Ollama when unused). Source storage, media processing (FFmpeg/Whisper/PaddleOCR), evidence grounding, SQLite state, FTS5 search, collections, and permissions always remain local.
 
-AKB distinguishes:
+Switching between modes never deletes existing knowledge, collections, resources, relevance decisions, or historical provider provenance, and never triggers silent reprocessing.
 
-1. **Provider-level capabilities**: Whether a backend supports local execution, text, vision, or native structured JSON.
-2. **Adapter-level restrictions**: CLI adapters (`claude-cli`, `codex-cli`) currently accept text only and reject images before spawning a subprocess.
-3. **Model-specific capabilities**: Local Ollama queries `/api/show` to confirm vision support; known text-only models (such as `o1-mini`, `o3-mini`, `gpt-3.5-*`, `claude-2*`) are rejected before transmission when vision is requested. AKB never silently discards images or substitutes another model.
+## Final v0.1.0 provider lineup (7 providers)
+
+| Provider ID | Support Tier | Execution Assurance | Locality | Text | Vision | Structured JSON | Supported Modes | Verification Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ollama` | `standard_local` | `local_loopback` | `local` | Yes | Yes (model-dependent) | Native (`format`) | `supervised`, `unattended` | Live-verified locally (`qwen3.5:4b`) |
+| `claude-cli` | `standard_external` | `tool_disabled_restricted` | `external` | Yes | Yes (`--input-format stream-json --output-format stream-json --verbose` base64 stdin, `--tools ""`) | Native (`--json-schema`) | `supervised`, `unattended` | Individual text inference live-verified (2 turns); vision deterministically verified (live stream-json exited 0 in `3.74s` before `StructuredOutput` audit exemption; full live vision confirmation scheduled for Phase 13) |
+| `codex-cli` | `experimental_cli` | `experimental_residual_tools` | `external` | Yes | Yes (`-i <tmp_img>`, all 11 `--disable` flags preserved) | Native (`--output-schema`) | `supervised` only | Individual text (2 turns) and vision (1 turn) live-verified (`codex-cli 0.177.4`, ChatGPT subscription, `0` unexpected tool events) |
+| `antigravity-cli` | `experimental_cli` | `experimental_residual_tools` | `external` | Yes | **No** (no official CLI image flag / undocumented stream-json image schema) | Native (`--json-schema`) | `supervised` only | Individual text inference live-verified (`agy 1.5.31`, 2 Stage 3 turns; 24 KiB `-p` cap) |
+| `openai-api` | `optional_api` | `stateless_api` | `external` | Yes | Yes (model-dependent) | Native (`json_schema`) | `supervised`, `unattended` | Deterministically verified (mocked HTTP only) |
+| `anthropic-api` | `optional_api` | `stateless_api` | `external` | Yes | Yes (model-dependent) | Native (`output_config`) | `supervised`, `unattended` | Deterministically verified (mocked HTTP only) |
+| `gemini-api` | `optional_api` | `stateless_api` | `external` | Yes | Yes (model-dependent) | Native (`responseSchema`) | `supervised`, `unattended` | Deterministically verified (mocked HTTP only) |
+
+> **Retired standalone `gemini-cli` intelligence provider**: Standalone `gemini-cli` was retired from AKB's v0.1.0 intelligence provider lineup after Google's individual Gemini Code Assist OAuth returned `"This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products."` Enterprise/Vertex AI/API-key usage of Gemini CLI upstream is separate, and Gemini models remain supported in AKB through **`antigravity-cli`** and **`gemini-api`**. Obsolete configurations referencing `gemini-cli` fail closed with an actionable `retired_provider` diagnostic rather than silently switching providers. Existing historical provenance records are preserved untouched.
+
+> **Agent integration vs. intelligence provider**: Connecting Claude Code, Codex, Gemini CLI (enterprise/API-key users), or Antigravity as an external MCP/skill consumer (`akb agents`) is separate from using a provider as an AKB extraction/synthesis engine.
+
+## Independent per-operation model selection & discovery
+
+Each of the four intelligence operations supports an independent provider and model override (all marked `sensitive = true`):
+
+- Providers: `providers.default`, `providers.relevance`, `providers.vision`, `providers.synthesis`, `providers.reassessment`
+- Per-operation model overrides: `providers.relevance_model`, `providers.vision_model`, `providers.synthesis_model`, `providers.reassessment_model`
+- Per-provider default models: `ollama.model` / `ollama.vision_model`, `providers.claude_model`, `providers.codex_model`, `providers.antigravity_model`, `providers.openai_model`, `providers.anthropic_model`, `providers.gemini_model`
+
+Resolution order: operation-specific `providers.<op>_model` -> provider-specific default -> client default (`""`). Users may enter any valid model identifier supported by the upstream provider without waiting for an AKB release.
+
+### Single-provider fully external example (no Ollama required)
+
+```toml
+[providers]
+default = "claude-cli"
+relevance_model = "haiku"
+vision_model = "sonnet"
+synthesis_model = "sonnet"
+reassessment_model = "haiku"
+allow_external = true
+allow_external_images = true
+allow_external_reassessment = true
+allowed_external = ["claude-cli"]
+fallback = "none"
+```
+
+### Model discovery (`akb providers models`)
+
+```text
+akb providers models ollama --json          # Local loopback /api/tags (zero external network)
+akb providers models antigravity-cli --json # Auth-gated 'agy models' (requires allow_external + allowed_external)
+akb providers models claude-cli --json      # Reports manual_or_default (zero inference, zero unauthorized calls)
+```
+
+### Exact model provenance
+
+Every completed inference records `requested_provider`, `requested_model`, effective `provider`, effective `model`, `used_provider_default`, `model_reported_by_provider`, `provider_version`, `operation`, and `usage`—never fabricating a resolved model ID when a client does not report one.
 
 ## CLI management (`akb providers`)
 
@@ -30,94 +73,38 @@ akb providers list --json
 akb providers detect --json
 akb providers status --json
 akb providers describe ollama --json
+akb providers models ollama --json
 akb providers validate ollama --json
 akb providers test ollama --yes --json
+akb providers experimental status --json
+akb providers experimental enable codex-cli --dry-run --json
+akb providers experimental enable codex-cli --acknowledge-risks --json
+akb providers experimental disable codex-cli --json
 ```
 
-- `list`, `detect`, `status`, `describe`, and `validate` are strictly read-only and never contact external networks or consume quota.
-- `test <provider>` requires `--yes` for local providers and both `--allow-external` and `--yes` (plus explicit configuration authorization) for external providers.
+## External and experimental authorization
 
-## External authorization, disclosure, and billing safety
+External providers fail closed by default. All **31** `providers.*` settings are marked `sensitive = true` in the configuration schema: the agent gateway and local MCP server redact them on read and refuse to modify them. Agent-mediated reassessment (`reassessment.execute`, `reassessment.resume`) remains strictly local-only.
 
-External providers fail closed by default. Sending evidence to an external provider requires all applicable controls:
+### Experimental CLI providers (`codex-cli`, `antigravity-cli`)
 
-- `providers.allow_external = true` in your owner-controlled TOML configuration.
-- The provider ID explicitly listed in `providers.allowed_external`.
-- `providers.allow_external_images = true` for any visual frame transmission.
-- `providers.allow_external_reassessment = true` for external reassessment runs.
-- Verified `restricted_inference = true` capability on the selected adapter.
+Every experimental CLI execution requires:
+1. External consent (`providers.allow_external = true`, provider in `providers.allowed_external`).
+2. Experimental activation (`providers.allow_experimental = true`, provider in `providers.allowed_experimental`).
+3. Version-bound durable risk acknowledgement (`akb providers experimental enable <id> --acknowledge-risks`), hashing `RESTRICTION_PROFILE_VERSION`, provider metadata, restriction profile, and detected CLI `--version`. Upgrades or unreadable versions fail closed (`risk_acknowledgement_required`).
+4. Granular modality/operation gates: `providers.allow_experimental_text`, `providers.allow_experimental_images` (plus `allow_external_images`), `providers.allow_experimental_reassessment` (plus `allow_external_reassessment`), `providers.allow_experimental_fallback`, `providers.allow_experimental_bulk`.
+5. **Supervised-only enforcement**: Unattended execution fails closed (`unattended_execution_denied`) even if `providers.allow_experimental_unattended = true`. `ProviderRouter(..., workload_authorization=WorkloadAuthorization(...))` enforces per-workload source IDs, provider, effective model, operations, evidence categories, request/failure budgets, expiration, revocation, and halts immediately (`owner_intervention_required`) on `unexpected_tool_event`.
 
-All 19 `providers.*` settings are marked `sensitive = true` in the configuration schema: the agent gateway and local MCP server redact them on read and refuse to modify them. The `intelligence.external` permission is excluded from `disabled`, `read-only`, and `knowledge-editor` profiles. Agent-mediated reassessment (`reassessment.execute`, `reassessment.resume`) remains strictly local-only and fails closed with `external_access_denied` if an external provider or `explicit_external` fallback is configured, even if `intelligence.external` is granted.
+## Provider-specific transport, tool auditing & limitations
 
-### Owner-controlled external consent workflow
+- **`claude-cli`**: Text uses `stdin`; vision uses `--input-format stream-json --output-format stream-json --verbose` base64 image blocks over `stdin` with `--safe-mode --restricted --tools "" --strict-mcp-config --permission-prompts none` (zero filesystem tools enabled; NDJSON stream auditing rejects any `tool_use` block other than Claude Code's internal `StructuredOutput` schema wrapper). Validated formats: `.png`, `.jpg`, `.jpeg`, `.webp`, checked for extension, magic-byte header signatures (`\x89PNG`, `\xff\xd8\xff`, `RIFF....WEBP`), per-request image count (`MAX_IMAGES_PER_REQUEST = 1`), individual/aggregate raw size (`MAX_IMAGE`), encoded base64 size (`MAX_ENCODED_IMAGE_BYTES`), and total request size (`MAX_TOTAL_REQUEST_BYTES`) before dispatch (lightweight stdlib header validation, not full pixel-stream decoding).
+- **Verification levels**: Individual provider text/vision requests are live-verified only where explicitly listed in the matrix above; single-provider fully external extraction and Ollama-free extraction/persistence/search/reassessment are **deterministically verified** (mocked external responses); fresh-environment live end-to-end fully external extraction is a Phase 13 release acceptance requirement.
+- **`codex-cli` (`codex-cli 0.177.4`)**: Text via `stdin`; vision attaches a validated temporary image copy inside the isolated temp dir via `-i <tmp_img>` while preserving all 11 verified `--disable` flags (`shell_tool`, `unified_exec`, `apps`, `browser_use`, `browser_use_external`, `computer_use`, `hooks`, `plugins`, `remote_plugin`, `sleep_tool`, `view_image`) and `-s read-only`. Post-execution JSONL stream auditing fails closed (`unexpected_tool_event`).
+- **`antigravity-cli` (`agy 1.5.31`)**: `agy -p` ignores `stdin` and `--disable-slash-commands` disables `--mode plan`, so AKB invokes `agy --output-format json --json-schema <file> --mode plan --sandbox --settings <empty> -p <prompt>` (`shell=False`, never `--dangerously-skip-permissions`) with a strict **24 KiB** prompt ceiling and a full command-line check (`28,000` chars on Windows via `subprocess.list2cmdline`, `64 KiB` on POSIX; oversized inputs fail closed with `invalid_request` rather than silently truncating). **Limitations**: (1) command-line arguments can be inspected by other authorized local processes on the same host (shell-free execution prevents shell injection, not process-list visibility); (2) `agy`'s JSON envelope does not currently expose tool-call telemetry (`tool_detection_mode = "unobservable_in_envelope"`, though `num_turns` is recorded); (3) `vision = False` because no official CLI image attachment flag is available without enabling filesystem tools.
+- **Detection vs. prevention**: Stream/envelope auditing is post-execution detection, not an OS sandbox. Unexpected tool events fail closed (`unexpected_tool_event`), preserve prior validated knowledge, and never silently fall back.
+- **Process-tree cleanup**: On timeout or output overflow, AKB performs best-effort tree termination (`taskkill /F /T /PID` + `proc.kill()` on Windows; `start_new_session=True` + `os.killpg` on POSIX). This improves cleanup, not filesystem/network isolation.
 
-Consent is persisted in owner-controlled TOML configuration and gated separately by provider allowlist and evidence/operation category (text vs. images vs. reassessment). Allowing a provider in `allowed_external` never silently enables external image or reassessment transmission.
+## Authentication and billing safety
 
-```text
-# 1. Select an external provider for synthesis while keeping relevance/vision local
-akb config set providers.synthesis claude-cli
-
-# 2. Preview non-transmitting disclosure (consumes zero quota, sends zero evidence)
-akb providers validate claude-cli --json
-akb extract --dry-run --limit 5
-
-# 3. Explicitly authorize external text processing for the selected provider
-akb config set providers.allow_external true
-akb config set providers.allowed_external claude-cli
-
-# 4. Separately authorize images or reassessment only if explicitly desired
-akb config set providers.allow_external_images true
-akb config set providers.allow_external_reassessment true
-
-# 5. Run bounded extraction or verify connectivity
-akb providers test claude-cli --allow-external --yes --json
-akb extract --limit 1 --no-download
-
-# 6. Revoke external authorization at any time
-akb config set providers.allow_external false
-```
-
-### Pre-transmission disclosure
-
-Offline planning commands (`akb extract --dry-run`, `akb reassess plan`, `akb providers validate`) produce non-transmitting disclosure metadata naming the selected provider, model, locality, operation, evidence categories, image inclusion, approximate payload size, authorization status, and billing notice.
-
-### Authentication and accidental API billing prevention
-
-- **Authenticated CLI providers (`claude-cli`)** strip conflicting API key and cloud-billing environment variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`) from child process environments so inherited variables cannot accidentally trigger metered API billing. AKB never reads, prints, copies, or stores CLI session tokens.
-- **Traditional REST API providers** read credentials strictly from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`)—never from `config.toml`—and send requests only to pinned official HTTPS endpoints with proxies and HTTP redirects disabled (`NoRedirect`).
-
-## Hybrid routing and fallback policies
-
-Configure per-operation providers in `[providers]`:
-
-```toml
-[providers]
-default = "ollama"
-relevance = "ollama"
-vision = "ollama"
-synthesis = "ollama"
-reassessment = "ollama"
-fallback = "none" # none | local_only | explicit_external
-```
-
-- `fallback = "none"` (default): never falls back automatically.
-- `fallback = "local_only"`: falls back from a failed external provider to local `ollama` and records `fallback_from` in provenance. Never falls back from local `ollama` to an external provider.
-- `fallback = "explicit_external"`: falls back only to another explicitly authorized external provider that supports the required capability.
-- AKB never falls back on `external_access_denied` or `unsupported_capability`, and never retries HTTP 429 quota errors.
-
-## Subprocess isolation and provenance
-
-- CLI providers run with `shell=False`, explicit executable resolution, an isolated temporary working directory, untrusted evidence delivered via `stdin` (never argv, 2 MiB ceiling), and streaming byte ceilings on `stdout` (4 MiB) and `stderr` (512 KiB) that immediately terminate the immediate child process (`proc.kill()`) on overflow or timeout.
-- **Process cleanup limitation**: `proc.kill()` terminates the immediate child process; descendant processes spawned by a non-cooperating child are not guaranteed to be terminated across all platforms without OS-level job objects/cgroups.
-- `claude-cli` runs with `--safe-mode --restricted --tools "" --strict-mcp-config --mcp-config <empty> --setting-sources project --no-session-persistence --permission-prompts none`. These are application-level restrictions, not an operating-system sandbox (organization-managed policies/hooks, if present, still apply).
-- Completed extractions record provider provenance (provider ID, type, locality, model, operation, timestamp, duration, `fallback_from`, and reported/measured usage) in `knowledge.json` (`providers`) and reassessment outcomes (`provider_provenance`). Failed reprocessing preserves previously validated knowledge records intact.
-
-## Authoritative references (checked 2026-12-15)
-
-- Claude Code CLI reference & noninteractive `-p` mode: <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/headless>
-- Claude Code Pro/Max subscription vs. API billing: <https://code.claude.com/docs/en/overview>, <https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan>
-- OpenAI Codex CLI (`codex exec`, `-s read-only`, `--output-schema`): <https://developers.openai.com/codex/cli/reference>, <https://developers.openai.com/codex/noninteractive>
-- Ollama local HTTP API (`/api/show`, `/api/chat`) and cloud settings: <https://docs.ollama.com/api>, <https://docs.ollama.com/faq>
-- OpenAI Responses API (mocked / documentation-verified only): <https://platform.openai.com/docs/api-reference/responses>
-- Anthropic Messages API (mocked / documentation-verified only): <https://docs.anthropic.com/en/api/messages>
-- Google Gemini `generateContent` REST API (mocked / documentation-verified only): <https://ai.google.dev/api/generate-content>
+- Authenticated CLIs strip conflicting API-key and cloud-billing environment variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI`).
+- Traditional APIs read keys strictly from environment variables and use pinned HTTPS endpoints with proxies and redirects disabled (`NoRedirect`).
