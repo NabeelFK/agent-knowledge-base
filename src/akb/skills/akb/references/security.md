@@ -16,21 +16,30 @@ MCP tool failures return `is_error: true` with `structured_content.error = {code
     `akb permissions` or direct CLI action is required. Never bypass via shell, SQLite, or file
     edits, and never retry in a loop.
 - **Invalid request (`invalid_request`)**: `invalid_request`, `unknown_setting`,
-  `invalid_configuration`. Correct arguments using the discovered schema if appropriate.
-- **Limits (`limit`)**: `operation_limit_exceeded`. Request a smaller page or payload within policy
-  limits.
-- **Not found (`not_found`)**: `not_found`. Report the missing ID or refine the search.
+  `invalid_configuration`, `invalid_submission`, `unsupported_source_type`. Correct arguments using the discovered schema if appropriate.
+- **Limits (`limit`)**: `operation_limit_exceeded`, `storage_limit_exceeded`. Request a smaller page
+  or payload within policy limits. `attempt_limit_reached`: report it and leave the retry to the
+  owner.
+- **Owner action (`owner_action`)**: `reconciliation_required`, `owner_action_required`,
+  `migration_required`. Report what the owner must do. Never work around it.
+- **Conflict (`conflict`)**: `invalid_state_transition`, `retry_not_permitted`,
+  `duplicate_active_job`, `changed_file_content`, `staged_missing`. Inspect the job and report its
+  state.
+- **Unavailable (`unavailable`)**: `database_busy`, `workspace_unavailable`. Retry a busy database
+  once, after a short wait.
+- **Not found (`not_found`)**: `not_found`, `missing_source`. Report the missing ID or refine the search.
 - **Operational (`operational`)**: `operation_failed`. Report the failure, preserve durable state,
   and avoid duplicate writes.
 
 ## Direct-CLI-only and withheld operations
 
-The following 20 operations have no MCP adapter and remain owner-only direct CLI operations:
+The following 24 operations have no MCP adapter and remain owner-only direct CLI operations:
 `vault.initialize`, `capabilities.doctor`, `sources.import_export`, `sources.resolve`,
 `sources.acquire`, `resources.attach`,
 `resources.detach`, `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`,
 `processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`,
-`index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`.
+`index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`, `queue.execute`,
+`queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`.
 
 `collections.delete` is also withheld from MCP until a trusted human approval workflow is verified.
 Policy administration (`akb permissions`) is never exposed through MCP.

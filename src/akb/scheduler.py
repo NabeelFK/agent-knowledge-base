@@ -20,9 +20,10 @@ from akb.intelligence.providers import (
 from akb.queue_service import (
     CLAIMABLE_STATES,
     RECONCILIATION_REASONS,
-    has_unresolved_dispatch,
+    needs_reconciliation,
     require_queue_schema,
     sanitize_error,
+    unreconciled_job,
 )
 from akb.storage import checkpointed, now, scheduled
 
@@ -665,12 +666,16 @@ def evaluate_job_schedule(
 
     if state == "completed":
         return {**base, "decision": "already_completed", "reason_code": "completed"}
-    if state != "running" and has_unresolved_dispatch(conn, job_id):
+    if needs_reconciliation(conn, job):
+        reason = job.get("blocked_reason")
         return {
             **base,
             "decision": "blocked_reconciliation",
-            "reason_code": "external_outcome_uncertain",
+            "reason_code": reason
+            if reason in RECONCILIATION_REASONS
+            else "external_outcome_uncertain",
             "owner_action_required": True,
+            "reconcile_job_id": job_id,
         }
     if state == "paused":
         return {**base, "decision": "paused", "reason_code": "paused"}
@@ -685,19 +690,20 @@ def evaluate_job_schedule(
     if state == "running":
         return {**base, "decision": "running", "reason_code": "already_claimed"}
     if state == "blocked":
-        reason = job.get("blocked_reason") or "blocked"
-        if reason in RECONCILIATION_REASONS:
-            return {
-                **base,
-                "decision": "blocked_reconciliation",
-                "reason_code": reason,
-                "owner_action_required": True,
-            }
         return {
             **base,
             "decision": "blocked_authorization",
-            "reason_code": reason,
+            "reason_code": job.get("blocked_reason") or "blocked",
             "owner_action_required": True,
+        }
+    # Claims refuse a source while any of its jobs has an uncertain outcome.
+    if (blocker := unreconciled_job(conn, sid)) is not None:
+        return {
+            **base,
+            "decision": "blocked_reconciliation",
+            "reason_code": "source_reconciliation_required",
+            "owner_action_required": True,
+            "reconcile_job_id": blocker,
         }
     if state in CLAIMABLE_STATES and job["eligible_at"] > stamp:
         return {
@@ -936,6 +942,7 @@ def build_schedule_plan(
     no_download: bool = False,
     unattended: bool = False,
     now_iso: str | None = None,
+    max_inspect: int | None = None,
 ) -> dict[str, Any]:
     """Read-only, zero-quota provider-aware scheduling plan and bounded workload disclosure."""
     eff_limit = config.inbox.default_run_limit if limit is None else limit
@@ -966,13 +973,13 @@ def build_schedule_plan(
             raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
         candidates = [dict(row)]
     else:
-        max_inspect = config.inbox.max_schedule_inspect
+        inspect = min(config.inbox.max_schedule_inspect, max_inspect or 200)
         rows = db.execute(
             """SELECT * FROM processing_jobs
             WHERE state IN ('queued','deferred','retry_wait','blocked')
             ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
             LIMIT ?""",
-            (max_inspect,),
+            (inspect,),
         ).fetchall()
         candidates = [dict(r) for r in rows]
 

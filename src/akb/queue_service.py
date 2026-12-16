@@ -6,7 +6,9 @@ import hashlib
 import re
 import sqlite3
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 from typing import Any
 
 from akb.config import Config
@@ -170,6 +172,27 @@ def _source_has_completed_knowledge(db: sqlite3.Connection, source_id: str) -> b
     return row is not None
 
 
+def attempt_limit_error(job_id: str) -> RequestError:
+    return RequestError(
+        f"Job '{job_id}' has used all of its allowed attempts. The owner can review it with "
+        f"'akb queue attempts {job_id}' and decide whether to retry.",
+        "attempt_limit_reached",
+    )
+
+
+def _require_remaining_attempts(db: sqlite3.Connection, source_id: str, job_type: str) -> None:
+    """Explicit reprocessing and reassessment are separate permissions and new work."""
+    if job_type not in {"extract", "ingest_file"}:
+        return
+    row = db.execute(
+        """SELECT id, state, attempts, max_attempts FROM processing_jobs
+        WHERE source_id = ? AND job_type = ? ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+        (source_id, job_type),
+    ).fetchone()
+    if row and row["state"] in {"failed", "canceled"} and row["attempts"] >= row["max_attempts"]:
+        raise attempt_limit_error(row["id"])
+
+
 def _enqueue_job_in_tx(
     db: sqlite3.Connection,
     config: Config,
@@ -181,8 +204,13 @@ def _enqueue_job_in_tx(
     priority: int | None = None,
     max_attempts: int | None = None,
     eligible_at: str | None = None,
+    agent: bool = False,
 ) -> dict[str, Any]:
-    """Enqueue or reuse a durable job inside the caller's active SQLite transaction."""
+    """Enqueue or reuse a durable job inside the caller's active SQLite transaction.
+
+    An agent cannot raise an existing job's priority by submitting it again, or replace a job
+    that used all of its attempts with a fresh one.
+    """
     if job_type not in JOB_TYPES:
         raise RequestError(f"Unsupported job type '{job_type}'.", "invalid_request")
     prio = _validate_priority(config.inbox.default_priority if priority is None else priority)
@@ -205,7 +233,7 @@ def _enqueue_job_in_tx(
         (source_id, job_type),
     ).fetchone()
     if existing is not None:
-        if prio > existing["priority"]:
+        if not agent and prio > existing["priority"]:
             db.execute(
                 "UPDATE processing_jobs SET priority = ?, updated_at = ? WHERE id = ?",
                 (prio, stamp, existing["id"]),
@@ -215,7 +243,7 @@ def _enqueue_job_in_tx(
             ).fetchone()
         return {"dry_run": False, "action": "reused_active_job", "job": _row_to_job(existing)}
 
-    if job_type != "reprocess":
+    if job_type in {"extract", "ingest_file"}:
         completed_job = _find_completed_source_job(db, source_id, job_type)
         if completed_job is not None or _source_has_completed_knowledge(db, source_id):
             return {
@@ -224,6 +252,9 @@ def _enqueue_job_in_tx(
                 "job": _row_to_job(completed_job) if completed_job is not None else None,
             }
 
+    require_source_reconciled(db, source_id)
+    if agent:
+        _require_remaining_attempts(db, source_id, job_type)
     job_id = f"job-{uuid.uuid4().hex[:24]}"
     try:
         db.execute(
@@ -268,6 +299,7 @@ def enqueue_job(
     max_attempts: int | None = None,
     eligible_at: str | None = None,
     dry_run: bool = False,
+    agent: bool = False,
 ) -> dict[str, Any]:
     """Atomically enqueue a durable job or reuse an existing active job for (source_id, job_type)."""
     if job_type not in JOB_TYPES:
@@ -296,7 +328,7 @@ def enqueue_job(
                   AND state IN ('queued','deferred','running','paused','retry_wait','blocked')""",
                 (source_id, job_type),
             ).fetchone()
-            if existing is None and job_type != "reprocess":
+            if existing is None and job_type in {"extract", "ingest_file"}:
                 completed_job = _find_completed_source_job(conn, source_id, job_type)
                 has_completed = completed_job is not None or _source_has_completed_knowledge(
                     conn, source_id
@@ -313,6 +345,9 @@ def enqueue_job(
                 "action": "already_completed",
                 "job": _row_to_job(completed_job) if completed_job is not None else None,
             }
+        require_source_reconciled(conn, source_id)
+        if agent and conn is not None and queued(conn):
+            _require_remaining_attempts(conn, source_id, job_type)
         return {
             "dry_run": True,
             "action": "would_create_job",
@@ -343,6 +378,7 @@ def enqueue_job(
             priority=prio,
             max_attempts=attempts_cap,
             eligible_at=eligible,
+            agent=agent,
         )
         db.execute("COMMIT")
         return result
@@ -364,6 +400,8 @@ def list_jobs(
     state: str | None = None,
     source_id: str | None = None,
     job_type: str | None = None,
+    min_priority: int | None = None,
+    max_priority: int | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -386,6 +424,12 @@ def list_jobs(
     if job_type:
         clauses.append("job_type = ?")
         params.append(job_type)
+    if min_priority is not None:
+        clauses.append("priority >= ?")
+        params.append(_validate_priority(min_priority))
+    if max_priority is not None:
+        clauses.append("priority <= ?")
+        params.append(_validate_priority(max_priority))
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     total = db.execute(f"SELECT COUNT(*) FROM processing_jobs{where}", params).fetchone()[0]
     rows = db.execute(
@@ -410,12 +454,14 @@ def get_job(conn: sqlite3.Connection | None, job_id: str) -> dict[str, Any]:
     return _row_to_job(row)
 
 
-def job_attempts(conn: sqlite3.Connection | None, job_id: str) -> dict[str, Any]:
+def job_attempts(
+    conn: sqlite3.Connection | None, job_id: str, *, limit: int = -1, offset: int = 0
+) -> dict[str, Any]:
     db = require_queue_schema(conn)
     job = get_job(db, job_id)
     rows = db.execute(
-        "SELECT * FROM processing_attempts WHERE job_id = ? ORDER BY attempt_number DESC",
-        (job_id,),
+        "SELECT * FROM processing_attempts WHERE job_id = ? ORDER BY attempt_number DESC LIMIT ? OFFSET ?",
+        (job_id, limit, offset),
     ).fetchall()
     return {"job_id": job["id"], "attempts": [_row_to_attempt(r) for r in rows]}
 
@@ -439,13 +485,7 @@ def queue_status(conn: sqlite3.Connection | None) -> dict[str, Any]:
         (now_iso,),
     ).fetchone()[0]
     reconciliation_required = db.execute(
-        """SELECT COUNT(*) FROM processing_jobs
-        WHERE state = 'blocked'
-          AND blocked_reason IN (
-              'lease_expired_reconciliation_required',
-              'external_outcome_uncertain',
-              'cancellation_unconfirmed'
-          )"""
+        f"SELECT COUNT(*) FROM processing_jobs AS job WHERE {_reconciliation_sql(db, 'job')}"
     ).fetchone()[0]
     return {
         "total": total,
@@ -457,6 +497,40 @@ def queue_status(conn: sqlite3.Connection | None) -> dict[str, Any]:
     }
 
 
+Guard = Callable[[sqlite3.Connection, dict[str, Any]], None]
+
+
+def _atomic_change(action):
+    """Serialize state checks and writes with claims from other connections.
+
+    An optional guard sees the current job inside the same transaction, so a caller with
+    narrower authority than the owner can refuse a change without acting on a stale read.
+    """
+
+    @wraps(action)
+    def run(conn, job_id, *args, dry_run=False, guard: Guard | None = None, **kwargs):
+        db = require_queue_schema(conn)
+
+        def change():
+            if guard is not None:
+                guard(db, get_job(db, job_id))
+            return action(db, job_id, *args, dry_run=dry_run, **kwargs)
+
+        if dry_run or db.in_transaction:
+            return change()
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                return change()
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                raise RequestError("Database is busy; retry shortly.", "database_busy") from None
+            raise
+
+    return run
+
+
+@_atomic_change
 def set_priority(
     conn: sqlite3.Connection | None, job_id: str, priority: int, *, dry_run: bool = False
 ) -> dict[str, Any]:
@@ -475,11 +549,10 @@ def set_priority(
             "previous_priority": job["priority"],
             "new_priority": prio,
         }
-    with db:
-        db.execute(
-            "UPDATE processing_jobs SET priority = ?, updated_at = ? WHERE id = ?",
-            (prio, now(), job_id),
-        )
+    db.execute(
+        "UPDATE processing_jobs SET priority = ?, updated_at = ? WHERE id = ?",
+        (prio, now(), job_id),
+    )
     return {"dry_run": False, "job": get_job(db, job_id)}
 
 
@@ -500,6 +573,8 @@ def _transition(
             f"Invalid state transition for job '{job_id}': '{current}' -> '{target_state}'.",
             "invalid_state_transition",
         )
+    if target_state == "queued":
+        require_source_reconciled(db, job["source_id"])
     if target_state in ACTIVE_STATES and current not in ACTIVE_STATES:
         conflict = db.execute(
             """SELECT id FROM processing_jobs
@@ -532,8 +607,7 @@ def _transition(
         sets.extend(["owner_id = ''", "lease_token = ''", "lease_expires_at = ''"])
     params.append(job_id)
     try:
-        with db:
-            db.execute(f"UPDATE processing_jobs SET {', '.join(sets)} WHERE id = ?", params)
+        db.execute(f"UPDATE processing_jobs SET {', '.join(sets)} WHERE id = ?", params)
     except sqlite3.IntegrityError:
         raise RequestError(
             f"Another active job already exists for source '{job['source_id']}' ({job['job_type']}).",
@@ -542,11 +616,20 @@ def _transition(
     return {"dry_run": False, "job": get_job(db, job_id)}
 
 
+@_atomic_change
 def pause_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = False) -> dict:
     return _transition(conn, job_id, "paused", dry_run=dry_run)
 
 
-def resume_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = False) -> dict:
+@_atomic_change
+def resume_job(
+    conn: sqlite3.Connection | None,
+    job_id: str,
+    *,
+    dry_run: bool = False,
+    keep_eligibility: bool = False,
+) -> dict:
+    """Return a paused job to the queue. keep_eligibility preserves a pending backoff."""
     db = require_queue_schema(conn)
     job = get_job(db, job_id)
     if job["state"] != "paused":
@@ -554,9 +637,11 @@ def resume_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = 
             f"Only paused jobs can be resumed (job '{job_id}' is '{job['state']}').",
             "invalid_state_transition",
         )
-    return _transition(db, job_id, "queued", dry_run=dry_run, reset_eligible=True)
+    waiting = keep_eligibility and job["eligible_at"] > now()
+    return _transition(db, job_id, "queued", dry_run=dry_run, reset_eligible=not waiting)
 
 
+@_atomic_change
 def cancel_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = False) -> dict:
     db = require_queue_schema(conn)
     job = get_job(db, job_id)
@@ -573,22 +658,20 @@ def cancel_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = 
                 "previous_state": "running",
                 "action": "would_request_cancel",
             }
-        with db:
-            db.execute(
-                "UPDATE processing_jobs SET cancel_requested = 1, updated_at = ? WHERE id = ?",
-                (now(), job_id),
-            )
+        db.execute(
+            "UPDATE processing_jobs SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+            (now(), job_id),
+        )
         return {"dry_run": False, "action": "cancel_requested", "job": get_job(db, job_id)}
     return _transition(db, job_id, "canceled", dry_run=dry_run)
 
 
+@_atomic_change
 def retry_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = False) -> dict:
     """Explicitly re-queue a failed, canceled, retry_wait, or blocked job (never grants new auth)."""
     db = require_queue_schema(conn)
     job = get_job(db, job_id)
-    if (
-        job["state"] == "blocked" and job["blocked_reason"] in RECONCILIATION_REASONS
-    ) or has_unresolved_dispatch(db, job_id):
+    if needs_reconciliation(db, job):
         raise RequestError(
             f"Job '{job_id}' requires explicit reconciliation ({job['blocked_reason']}) "
             "before retry. Run 'akb queue reconcile <job-id>' first.",
@@ -617,6 +700,61 @@ def has_unresolved_dispatch(conn: sqlite3.Connection | None, job_id: str) -> boo
     )
 
 
+def needs_reconciliation(conn: sqlite3.Connection | None, job: dict[str, Any]) -> bool:
+    """Report uncertainty that only an owner can settle.
+
+    The recorded reason outlives a later pause or cancellation. Only reconciliation clears it.
+    """
+    return job["state"] != "running" and (
+        job["blocked_reason"] in RECONCILIATION_REASONS or has_unresolved_dispatch(conn, job["id"])
+    )
+
+
+def _reconciliation_sql(conn: sqlite3.Connection, job: str) -> str:
+    """The same rule as needs_reconciliation for the aliased job row."""
+    reasons = ", ".join(f"'{code}'" for code in sorted(RECONCILIATION_REASONS))
+    dispatch = (
+        f"""OR EXISTS (SELECT 1 FROM job_dispatch_markers
+            WHERE job_id = {job}.id AND {_UNRESOLVED_DISPATCH})"""
+        if checkpointed(conn)
+        else ""
+    )
+    return f"({job}.state != 'running' AND ({job}.blocked_reason IN ({reasons}) {dispatch}))"
+
+
+def unreconciled_job(
+    conn: sqlite3.Connection | None, source_id: str, *, processor_locked: bool = False
+) -> str | None:
+    """Return one job whose uncertain outcome blocks further processing of this source.
+
+    A caller that holds the processor lock knows that no worker is active. A job that still
+    says it is running was interrupted, so its outcome is uncertain as well.
+    """
+    if not queued(conn):
+        return None
+    interrupted = "OR previous.state = 'running'" if processor_locked else ""
+    row = conn.execute(
+        f"""SELECT previous.id FROM processing_jobs AS previous
+        WHERE previous.source_id = ?
+          AND ({_reconciliation_sql(conn, "previous")} {interrupted})
+        ORDER BY previous.updated_at DESC, previous.id LIMIT 1""",
+        (source_id,),
+    ).fetchone()
+    return row["id"] if row is not None else None
+
+
+def require_source_reconciled(
+    conn: sqlite3.Connection | None, source_id: str, *, processor_locked: bool = False
+) -> None:
+    blocker = unreconciled_job(conn, source_id, processor_locked=processor_locked)
+    if blocker is not None:
+        raise RequestError(
+            f"Job '{blocker}' for this source has an uncertain outcome. The owner must run "
+            f"'akb queue reconcile {blocker}' before processing can continue.",
+            "reconciliation_required",
+        )
+
+
 def reconcile_job(
     conn: sqlite3.Connection | None,
     job_id: str,
@@ -632,14 +770,10 @@ def reconcile_job(
         raise RequestError("Resolution must be one of: requeue, fail, cancel.", "invalid_request")
     job = get_job(db, job_id)
     needs_recon = (
-        (job["state"] == "blocked" and job["blocked_reason"] in RECONCILIATION_REASONS)
-        or (
-            job["state"] == "running"
-            and bool(job["lease_expires_at"])
-            and job["lease_expires_at"] <= now()
-        )
-        or (job["state"] != "running" and has_unresolved_dispatch(db, job_id))
-    )
+        job["state"] == "running"
+        and bool(job["lease_expires_at"])
+        and job["lease_expires_at"] <= now()
+    ) or needs_reconciliation(db, job)
     if not needs_recon:
         raise RequestError(
             f"Job '{job_id}' (state='{job['state']}', blocked_reason='{job['blocked_reason']}') "
@@ -799,14 +933,8 @@ def claim_job_by_id(
         if row is None:
             db.execute("ROLLBACK")
             raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
-        if (row["state"] == "blocked" and row["blocked_reason"] in RECONCILIATION_REASONS) or (
-            row["state"] != "running" and has_unresolved_dispatch(db, job_id)
-        ):
-            db.execute("ROLLBACK")
-            raise RequestError(
-                f"Job '{job_id}' requires reconciliation ({row['blocked_reason']}) before execution.",
-                "reconciliation_required",
-            )
+        if row["state"] != "running":
+            require_source_reconciled(db, row["source_id"])
         if row["state"] == "running":
             db.execute("ROLLBACK")
             raise RequestError(
@@ -902,16 +1030,12 @@ def claim_next_job(
     try:
         db.execute("BEGIN IMMEDIATE")
         reclaim_expired_leases(db, now_iso=stamp)
-        pending_dispatch = (
-            f"""AND NOT EXISTS (SELECT 1 FROM job_dispatch_markers
-                 WHERE job_id = processing_jobs.id AND {_UNRESOLVED_DISPATCH})"""
-            if checkpointed(db)
-            else ""
-        )
+        uncertain = _reconciliation_sql(db, "previous")
         candidate = db.execute(
-            f"""SELECT * FROM processing_jobs
+            f"""SELECT * FROM processing_jobs AS candidate
             WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
-            {pending_dispatch}
+            AND NOT EXISTS (SELECT 1 FROM processing_jobs AS previous
+                WHERE previous.source_id = candidate.source_id AND {uncertain})
             ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
             LIMIT 1""",
             (stamp,),

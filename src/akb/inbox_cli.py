@@ -501,7 +501,7 @@ def queue_command(config: Config, args: argparse.Namespace) -> int:
             for item in result["selected"]:
                 print(
                     f"  {item['job_id']}  {item['job_type']}  source={item['source_id']}  "
-                    f"p={item['priority']}  blocked={item['blocked_conditions']}"
+                    f"p={item['priority']}  {item['decision']}"
                 )
         else:
             print(

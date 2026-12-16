@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from akb import collections, ingestion
+from akb.access_paths import Boundary, read_bounded
 from akb.config import Config
 from akb.errors import RequestError
 from akb.intelligence.providers import _matches_image_signature
@@ -25,6 +26,8 @@ from akb.queue_service import (
 from akb.storage import json_text, now
 
 INBOX_SCHEMA_VERSION = 1
+# Set by the agent gateway adapter, never by a caller. The CLI always records its own channel.
+AGENT_CHANNEL = "agent"
 TEXT_SUFFIXES = frozenset({".txt", ".md", ".markdown"})
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 SUPPORTED_FILE_SUFFIXES = TEXT_SUFFIXES | IMAGE_SUFFIXES
@@ -37,8 +40,15 @@ def _is_reparse_point(st: os.stat_result) -> bool:
     return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
-def _check_safe_local_file(path: Path, *, max_bytes: int) -> tuple[bytes, str, str]:
+def _check_safe_local_file(
+    path: Path, *, max_bytes: int, boundary: Boundary | None = None
+) -> tuple[bytes, str, str]:
     """Validate and read a single supported regular local file without following unsafe links."""
+    if boundary is not None:
+        ext = path.suffix.lower()
+        if ext not in SUPPORTED_FILE_SUFFIXES:
+            raise RequestError("Unsupported inbox file type.", "unsupported_source_type")
+        return _validated_file_bytes(read_bounded(path, boundary, max_bytes), ext, max_bytes)
     raw_str = os.fspath(path)
     if not raw_str.strip() or any(ord(c) < 32 or ord(c) == 127 for c in raw_str):
         raise RequestError("Invalid file path.", "invalid_submission")
@@ -105,6 +115,10 @@ def _check_safe_local_file(path: Path, *, max_bytes: int) -> tuple[bytes, str, s
         if fd != -1:
             os.close(fd)
 
+    return _validated_file_bytes(data, ext, max_bytes)
+
+
+def _validated_file_bytes(data: bytes, ext: str, max_bytes: int) -> tuple[bytes, str, str]:
     if not data:
         raise RequestError("Submitted file is empty.", "invalid_submission")
     if len(data) > max_bytes:
@@ -237,27 +251,27 @@ def _row_to_submission(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _attach_collection_in_tx(db: sqlite3.Connection, collection_name: str, source_id: str) -> None:
-    """Attach source_id to the named collection inside the caller's active SQLite transaction."""
-    clean = collection_name.strip()
-    if not clean:
-        return
-    name, normalized = collections.name_values(clean)
-    stamp = now()
-    col_id = f"collection-{uuid.uuid4().hex}"
+def _attach_collection_in_tx(
+    db: sqlite3.Connection, collection_name: str, source_id: str, *, collection_id: str = ""
+) -> str:
+    """Resolve an explicit existing ID or use the owner CLI's named collection workflow."""
+    if collection_id:
+        target = collections.collection(db, collection_id)
+        col_id, name = target["id"], target["name"]
+    else:
+        name, normalized = collections.name_values(collection_name.strip())
+        stamp = now()
+        db.execute(
+            "INSERT INTO knowledge_collections VALUES (?, ?, ?, '', ?, ?) "
+            "ON CONFLICT(name_key) DO NOTHING",
+            (f"collection-{uuid.uuid4().hex}", name, normalized, stamp, stamp),
+        )
+        col_id = collections.resolve(db, name)
     db.execute(
-        "INSERT INTO knowledge_collections VALUES (?, ?, ?, '', ?, ?) "
-        "ON CONFLICT(name_key) DO NOTHING",
-        (col_id, name, normalized, stamp, stamp),
+        "INSERT OR IGNORE INTO collection_members(collection_id, kind, item_id) VALUES (?, 'source', ?)",
+        (col_id, source_id),
     )
-    row = db.execute(
-        "SELECT id FROM knowledge_collections WHERE name_key = ?", (normalized,)
-    ).fetchone()
-    db.execute(
-        "INSERT OR IGNORE INTO collection_members(collection_id, kind, item_id) "
-        "VALUES (?, 'source', ?)",
-        (row["id"], source_id),
-    )
+    return name
 
 
 def _record_submission_in_tx(
@@ -323,6 +337,7 @@ def submit_url(
     title: str = "",
     note: str = "",
     collection_name: str = "",
+    collection_id: str = "",
     priority: int | None = None,
     reprocess: bool = False,
     origin: str = "cli",
@@ -330,12 +345,20 @@ def submit_url(
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Validate, register offline via source adapters, and durably queue one URL."""
-    reg = ingestion.register_url(conn, url, dry_run=dry_run, origin=origin or "cli")
-    source_id = reg["source_id"]
     job_type = "reprocess" if reprocess else "extract"
     if dry_run:
+        if collection_id:
+            collections.resolve(conn, collection_id)
+        reg = ingestion.register_url(conn, url, dry_run=True, origin=origin or "cli")
+        source_id = reg["source_id"]
         job_preview = enqueue_job(
-            conn, config, source_id, job_type=job_type, priority=priority, dry_run=True
+            conn,
+            config,
+            source_id,
+            job_type=job_type,
+            priority=priority,
+            dry_run=True,
+            agent=runtime_channel == AGENT_CHANNEL,
         )
         return {
             "dry_run": True,
@@ -350,6 +373,8 @@ def submit_url(
     sub_id = f"sub-{uuid.uuid4().hex[:24]}"
     try:
         db.execute("BEGIN IMMEDIATE")
+        reg = ingestion.register_url(db, url, origin=origin or "cli", in_transaction=True)
+        source_id = reg["source_id"]
         job_res = _enqueue_job_in_tx(
             db,
             config,
@@ -358,9 +383,12 @@ def submit_url(
             job_type=job_type,
             requested_operation=job_type,
             priority=priority,
+            agent=runtime_channel == AGENT_CHANNEL,
         )
-        if collection_name:
-            _attach_collection_in_tx(db, collection_name, source_id)
+        if collection_name.strip() or collection_id:
+            collection_name = _attach_collection_in_tx(
+                db, collection_name, source_id, collection_id=collection_id
+            )
         dedup = reg["action"] == "reconciled" or job_res["action"] in {
             "reused_active_job",
             "already_completed",
@@ -412,14 +440,18 @@ def submit_file(
     title: str = "",
     note: str = "",
     collection_name: str = "",
+    collection_id: str = "",
     priority: int | None = None,
     reprocess: bool = False,
     origin: str = "cli",
     runtime_channel: str = "cli",
     dry_run: bool = False,
+    boundary: Boundary | None = None,
 ) -> dict[str, Any]:
     """Validate, atomically stage an immutable workspace copy, register source, and queue a local file."""
-    data, ext, digest = _check_safe_local_file(path, max_bytes=config.inbox.max_submission_bytes)
+    data, ext, digest = _check_safe_local_file(
+        path, max_bytes=config.inbox.max_submission_bytes, boundary=boundary
+    )
     source_id = f"manual-{digest[:24]}"
     job_type = "reprocess" if reprocess else "ingest_file"
     kind = (
@@ -427,6 +459,8 @@ def submit_file(
     )
 
     if dry_run:
+        if collection_id:
+            collections.resolve(conn, collection_id)
         exists = False
         if conn is not None:
             exists = (
@@ -434,7 +468,13 @@ def submit_file(
                 is not None
             )
         job_preview = enqueue_job(
-            conn, config, source_id, job_type=job_type, priority=priority, dry_run=True
+            conn,
+            config,
+            source_id,
+            job_type=job_type,
+            priority=priority,
+            dry_run=True,
+            agent=runtime_channel == AGENT_CHANNEL,
         )
         return {
             "dry_run": True,
@@ -504,9 +544,12 @@ def submit_file(
             job_type=job_type,
             requested_operation=job_type,
             priority=priority,
+            agent=runtime_channel == AGENT_CHANNEL,
         )
-        if collection_name:
-            _attach_collection_in_tx(db, collection_name, source_id)
+        if collection_name.strip() or collection_id:
+            collection_name = _attach_collection_in_tx(
+                db, collection_name, source_id, collection_id=collection_id
+            )
         dedup = reg_outcome == "existing" or job_res["action"] in {
             "reused_active_job",
             "already_completed",
@@ -569,6 +612,7 @@ def submit_text(
     title: str = "",
     note: str = "",
     collection_name: str = "",
+    collection_id: str = "",
     priority: int | None = None,
     reprocess: bool = False,
     origin: str = "cli",
@@ -590,8 +634,16 @@ def submit_text(
     job_type = "reprocess" if reprocess else "extract"
 
     if dry_run:
+        if collection_id:
+            collections.resolve(conn, collection_id)
         job_preview = enqueue_job(
-            conn, config, source_id, job_type=job_type, priority=priority, dry_run=True
+            conn,
+            config,
+            source_id,
+            job_type=job_type,
+            priority=priority,
+            dry_run=True,
+            agent=runtime_channel == AGENT_CHANNEL,
         )
         return {
             "dry_run": True,
@@ -633,9 +685,12 @@ def submit_text(
             job_type=job_type,
             requested_operation=job_type,
             priority=priority,
+            agent=runtime_channel == AGENT_CHANNEL,
         )
-        if collection_name:
-            _attach_collection_in_tx(db, collection_name, source_id)
+        if collection_name.strip() or collection_id:
+            collection_name = _attach_collection_in_tx(
+                db, collection_name, source_id, collection_id=collection_id
+            )
         dedup = reg_outcome == "existing" or job_res["action"] in {
             "reused_active_job",
             "already_completed",
@@ -687,6 +742,7 @@ def submit_source(
     title: str = "",
     note: str = "",
     collection_name: str = "",
+    collection_id: str = "",
     priority: int | None = None,
     reprocess: bool = False,
     reassess: bool = False,
@@ -704,8 +760,16 @@ def submit_source(
         raise RequestError(f"Source '{source_id}' was not found.", "missing_source")
     job_type = "reassess" if reassess else ("reprocess" if reprocess else "extract")
     if dry_run:
+        if collection_id:
+            collections.resolve(conn, collection_id)
         job_preview = enqueue_job(
-            conn, config, source_id, job_type=job_type, priority=priority, dry_run=True
+            conn,
+            config,
+            source_id,
+            job_type=job_type,
+            priority=priority,
+            dry_run=True,
+            agent=runtime_channel == AGENT_CHANNEL,
         )
         return {
             "dry_run": True,
@@ -725,9 +789,12 @@ def submit_source(
             job_type=job_type,
             requested_operation=job_type,
             priority=priority,
+            agent=runtime_channel == AGENT_CHANNEL,
         )
-        if collection_name:
-            _attach_collection_in_tx(db, collection_name, source_id)
+        if collection_name.strip() or collection_id:
+            collection_name = _attach_collection_in_tx(
+                db, collection_name, source_id, collection_id=collection_id
+            )
         dedup = job_res["action"] in {"reused_active_job", "already_completed"}
         job_id = job_res["job"]["id"] if job_res["job"] is not None else ""
         sub = _record_submission_in_tx(
@@ -772,6 +839,8 @@ def list_submissions(
     status: str | None = None,
     submission_type: str | None = None,
     source_id: str | None = None,
+    job_id: str | None = None,
+    origin: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -793,6 +862,12 @@ def list_submissions(
     if source_id:
         clauses.append("source_id = ?")
         params.append(source_id)
+    if job_id:
+        clauses.append("job_id = ?")
+        params.append(job_id)
+    if origin:
+        clauses.append("origin = ?")
+        params.append(origin)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     total = db.execute(f"SELECT COUNT(*) FROM inbox_submissions{where}", params).fetchone()[0]
     rows = db.execute(

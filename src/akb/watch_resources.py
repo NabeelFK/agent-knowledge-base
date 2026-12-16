@@ -126,6 +126,25 @@ class ResourceObserver:
             "policy": "admission_threshold",
         }
 
+    def snapshot(self, config: Config) -> list[dict]:
+        """Measure the main resources even when the owner set no admission threshold."""
+        policy = config.watch
+        measured = [
+            ("memory", None, self.memory, policy.min_memory_mib),
+            (
+                "workspace_disk",
+                config.workspace,
+                lambda: self.disk(config.workspace),
+                policy.min_disk_mib,
+            ),
+        ]
+        if policy.min_gpu_mib or config.gpu or config.ocr.device.startswith("gpu"):
+            measured.append(("gpu", None, self.gpu, policy.min_gpu_mib))
+        return [
+            self._observe(name, path, policy.resource_seconds, measure, minimum)
+            for name, path, measure, minimum in measured
+        ]
+
     def evaluate(self, config: Config, work: dict, *, write_note: bool) -> dict:
         policy = config.watch
         observations = []

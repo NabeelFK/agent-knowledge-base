@@ -119,6 +119,8 @@ def permissions_command(config, args) -> int:
         "valid": True,
         "enabled": policy.profile != "disabled",
         "policy": policy.document(),
+        "profile_outdated": policy.profile != "custom"
+        and policy.permissions != PROFILES[policy.profile],
     }
     if args.json:
         emit(output)
@@ -128,6 +130,11 @@ def permissions_command(config, args) -> int:
             print(f"Revision  {policy.revision}")
         for name in sorted(policy.permissions):
             print(f"  {name}  {PERMISSIONS[name]}")
+        if output["profile_outdated"]:
+            print(
+                f"This policy predates newer permissions in the {policy.profile} profile. "
+                f"To accept them: akb permissions profile {policy.profile} --yes"
+            )
         for scope in policy.imports:
             print(f"  Import {scope.kind}  {shown(scope.path)}")
     return 0

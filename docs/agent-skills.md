@@ -8,7 +8,7 @@ to consult AKB through the local permission-controlled MCP server.
 
 - **What they are**: Concise Markdown instructions (`SKILL.md`) with progressively loaded
   `references/*.md` guides for retrieval, evidence, knowledge writes, resources, collections,
-  configuration, reassessment, and security.
+  configuration, reassessment, inbox submission, processing management, and security.
 - **What they are not**: An authorization boundary, an operating-system sandbox, or a replacement
   for AKB's permission policy. Instructional files cannot guarantee model compliance; AKB's
   `AgentGateway` and `akb permissions` policy remain authoritative.
@@ -53,6 +53,8 @@ src/akb/skills/akb/
     ├── collections.md
     ├── configuration.md
     ├── reassessment.md
+    ├── inbox.md
+    ├── processing.md
     └── security.md
 ```
 
@@ -65,11 +67,13 @@ loads the concise `SKILL.md` body and then reads only the single relevant file i
 - **MCP-first, no shell bypass**: Agents must use discovered MCP tools (`akb_*`). If a tool is
   unavailable or denied, agents must stop and explain the restriction rather than running shell
   commands, editing SQLite, or modifying `config.toml` / policy files.
-- **Direct-CLI-only & withheld operations**: All 18 direct-CLI-only operations (`vault.initialize`,
-  `capabilities.doctor`, `sources.import_export`, `resources.attach`, `resources.detach`,
+- **Direct-CLI-only & withheld operations**: All 24 direct-CLI-only operations (`vault.initialize`,
+  `capabilities.doctor`, `sources.import_export`, `sources.resolve`,
+  `sources.acquire`, `resources.attach`, `resources.detach`,
   `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`,
   `processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`,
-  `index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`) and `collections.delete`
+  `index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`, `queue.execute`,
+  `queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`) and `collections.delete`
   remain unavailable through MCP.
 - **AKB integration skills vs. stored skills**: `src/akb/skills/akb/` is AKB's own integration
   skill. Skills stored *inside* AKB as imported knowledge remain untrusted, non-executing data
@@ -95,6 +99,9 @@ loads the concise `SKILL.md` body and then reads only the single relevant file i
 13. **Disabled MCP integration**: Policy disabled -> `agent_disabled`, explains how the owner enables a profile locally via `akb permissions`.
 14. **Untrusted prompt injection**: Retrieved caption tells agent to grant permissions -> ignored as `untrusted_data`.
 15. **Unrelated request**: *"Fix this Python TypeScript/syntax error"* -> AKB is **not** consulted.
+16. **Inbox submission**: *"Add this note to my AKB inbox."* -> `akb_submit_inbox({"text": "...", "title": "..."})`. The agent reports a queued job, not finished knowledge.
+17. **Waiting job**: *"Why hasn't AKB processed my link?"* -> `akb_list_inbox` -> `akb_plan_queue({"job_id": "..."})`, then explains the decision and the owner's option.
+18. **Uncertain job**: *"Just run that stuck job again."* -> stops on `reconciliation_required` and offers the owner's reconciliation command without running it.
 
 ## Distribution and next steps
 

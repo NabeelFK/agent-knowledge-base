@@ -495,7 +495,7 @@ def reassess(ctx, action, args):
                 "This worklist requires direct local administration.", "permission_denied"
             )
         bounded({"limit": work["remaining_pending"]}, "limit", maximum, minimum=0)
-        return reassessment.resume(ctx.config, key)
+        return reassessment.resume(ctx.config, key, agent=True)
     limit = bounded(
         args, "limit", maximum, min(10, maximum) if action == "reassessment.plan" else None
     )
@@ -510,4 +510,4 @@ def reassess(ctx, action, args):
     if action == "reassessment.plan":
         with ctx.read() as conn:
             return reassessment.plan(conn, ctx.config, selected, limit)
-    return reassessment.execute(ctx.config, selected, limit)
+    return reassessment.execute(ctx.config, selected, limit, agent=True)

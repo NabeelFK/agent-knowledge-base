@@ -69,7 +69,7 @@ Full-text search covers knowledge, prompts, resources and your own imports, with
 
 ## Manage your knowledge
 
-Use `akb queue watch` to discover and process durable inbox submissions from a foreground terminal. It runs local inference by default and allows media downloads only with `--allow-download`. Use `akb queue watch --dry-run` to preview work, or `akb queue watch --max-jobs 5 --exit-when-idle` for a bounded session. External inference stays with the explicitly authorized `akb queue run` workflow. [Inbox and queue monitoring](docs/inbox.md)
+Use `akb queue watch` to discover and process durable inbox submissions from a foreground terminal. It runs local inference by default and allows media downloads only with `--allow-download`. Use `akb queue watch --dry-run` to preview work, or `akb queue watch --max-jobs 5 --exit-when-idle` for a bounded session. External inference stays with the explicitly authorized `akb queue run` workflow. With your permission, an AI agent can add items to the inbox and explain or manage waiting jobs. Only you can run them. [Inbox and queue monitoring](docs/inbox.md)
 
 ```text
 akb add --file review-prompt.md --type prompt
@@ -138,7 +138,7 @@ The local permissions CLI prepares an authorization policy for agent integration
 
 Import, dry run, vault setup, and status work offline. Media mode retrieves public URLs through yt-dlp without browser cookies or site credentials. Source content stays data throughout the pipeline. AKB does not send source records to external AI services. Access failures and possible caption markers for DM-gated resources are recorded for manual review. Original exports remain read-only and the vault initializer creates missing folders and templates without overwriting existing notes or settings.
 
-The intelligence engine extracts quotes, resource references, and separately flagged visual observations. Agent integrations are planned. [Roadmap](ROADMAP.md) The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
+The intelligence engine extracts quotes, resource references, and separately flagged visual observations. [Roadmap](ROADMAP.md) The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
 
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Local MCP server](docs/mcp.md)

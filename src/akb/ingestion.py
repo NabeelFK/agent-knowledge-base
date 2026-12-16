@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from akb.importers.tiktok import TIKTOK_HOSTS, parse_tiktok_export
 from akb.library import IMAGE_SUFFIXES, read_file
 from akb.network_safety import safe_fetch_public_bytes, safe_resolve_redirect
 from akb.paths import SOURCE_ID, managed_child
+from akb.queue_service import require_source_reconciled
 from akb.storage import json_text, merge_post, now, upgraded
 
 GITHUB_API_HOSTS = frozenset({"api.github.com"})
@@ -66,10 +68,12 @@ def _merge_source_payload(existing: dict[str, Any], incoming: dict[str, Any]) ->
     return merged
 
 
-def _store_normalized(conn: sqlite3.Connection, payload: dict[str, Any]) -> tuple[str, str]:
+def _store_normalized(
+    conn: sqlite3.Connection, payload: dict[str, Any], *, in_transaction: bool = False
+) -> tuple[str, str]:
     """Insert or conservatively merge one source row. Returns (source_id, action)."""
     sid = payload["id"]
-    with conn:
+    with nullcontext() if in_transaction else conn:
         row = conn.execute("SELECT payload FROM sources WHERE id = ?", (sid,)).fetchone()
         if row is None:
             conn.execute(
@@ -92,6 +96,7 @@ def register_url(
     *,
     dry_run: bool = False,
     origin: str = "cli_url",
+    in_transaction: bool = False,
 ) -> dict[str, Any]:
     """Validate, normalize, and optionally register one public URL offline (zero network)."""
     adapter, normalized = detect_url(url)
@@ -119,7 +124,9 @@ def register_url(
             "availability": payload["availability"],
             "network_accessed": False,
         }
-    sid, action = _store_normalized(conn, payload)
+    if in_transaction and not conn.in_transaction:
+        raise ValueError("An existing registration transaction is required.")
+    sid, action = _store_normalized(conn, payload, in_transaction=in_transaction)
     return {
         "dry_run": False,
         "action": action,
@@ -215,6 +222,8 @@ def _reconcile_id_migration(
         old_row = conn.execute("SELECT payload FROM sources WHERE id = ?", (old_id,)).fetchone()
         if old_row is None:
             raise RequestError("Source no longer exists.", "not_found")
+        # A new ID would separate the source from the uncertain job that must hold it.
+        require_source_reconciled(conn, old_id, processor_locked=True)
         if _source_has_derived_state(conn, old_id, workspace):
             raise RequestError(
                 "Reconciliation conflict: unresolved source already has derived records, "
@@ -309,6 +318,7 @@ def resolve_source(
             f"Short URL resolution is not supported for platform '{platform}'.",
             "unsupported_capability",
         )
+    require_source_reconciled(conn, source_id, processor_locked=not dry_run)
     if dry_run:
         return {
             "dry_run": True,

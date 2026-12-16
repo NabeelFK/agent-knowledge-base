@@ -70,7 +70,7 @@ Supported `<client>` IDs: `claude-code` (`claude`), `codex`, `gemini-cli` (`gemi
 
 ## Canonical skill materialization and safety
 
-- **Single source of truth**: `akb agents install` materializes `SKILL.md` and all eight
+- **Single source of truth**: `akb agents install` materializes `SKILL.md` and all
   `references/*.md` files from the packaged canonical skill (`src/akb/skills/akb/`) and injects
   minimal client-specific explicit-invocation controls (`disable-model-invocation: true` for Claude
   Code; `agents/openai.yaml` with `policy.allow_implicit_invocation: false` for Codex) without
@@ -96,6 +96,11 @@ collections, and **single workspace authorization policy** (`<config-file>.permi
   connected client session immediately. Per-client authorization isolation is not currently
   implemented; do not assume different clients connected to the same workspace have independent
   permission profiles.
+- Every client can use the inbox and queue tools that the policy permits, including while
+  `akb queue watch` runs. Example requests: *"Add this article to my AKB inbox"*, *"Why is my last
+  AKB submission still waiting?"*, *"Pause that AKB job"*. Update an installed skill with
+  `akb agents install` to add the inbox and processing guides. These tools are covered by protocol
+  tests. They have not been verified in a live session of each client.
 - Concurrent MCP subprocesses coordinate through AKB's workspace and policy locks.
 
 ## Trusted human approval and privacy limitations

@@ -88,8 +88,7 @@ Queue requests honor the configured Ollama keep-alive. The default requests unlo
 - Accepted files are hashed (SHA-256) and atomically staged (`mkstemp` + `fsync` + `os.replace`) into `<workspace>/inbox/staged/<sub_id><ext>` without modifying or deleting the original user file.
 - **Duplicate local content**: Repeated submissions of identical file content reuse the same canonical `manual-<sha256[:24]>` source ID, reuse any active job (or record `already_completed` if already completed), and reuse the existing verified staged file on disk (preventing uncontrolled duplicate staging growth) while preserving each submission's own provenance row, notes, and collection associations. `inbox stats` reports `unique_staged_files` and deduplicated `staged_bytes`.
 - **Transaction boundaries & recovery**:
-  - For file, text, and existing-source submissions, source registration/lookup, job enqueue/reuse, collection membership attachment, and submission recording commit inside **one** SQLite `BEGIN IMMEDIATE` transaction.
-  - For URL submissions, `ingestion.register_url` registers/reconciles the source idempotently, and job enqueue/reuse, collection membership, and submission recording commit inside one subsequent `BEGIN IMMEDIATE` transaction; a registered source without a job can always be reconciled safely by resubmitting.
+  - For every submission type, source registration/lookup, job enqueue/reuse, collection membership attachment, and submission recording commit inside **one** SQLite `BEGIN IMMEDIATE` transaction. A failure leaves none of them behind.
   - If the database transaction fails after staging a brand-new file, AKB best-effort removes only the newly created staged file (never pre-existing staged copies or original user files). Any staged file left unreferenced after an abrupt hard crash is detectable via `find_orphaned_staged_files(...)` without deleting uncertain user files.
   - `verify_staged_file(...)` requires non-empty `content_sha256` metadata and rejects missing (`staged_missing`) or altered (`changed_file_content`) staged files before processing. Staged files become eligible for cleanup only after Phase 8.2+ processing completes or an explicit retention sweep confirms no active job references them.
 
@@ -153,4 +152,25 @@ akb providers clear-cooldown claude-cli --dry-run --json
 - Submitting an inbox item or creating/retrying a queue job **never** authorizes external transmission, downloads media, or initializes Ollama or external providers.
 - No credentials, OAuth tokens, or reusable external approvals are persisted in queue tables; persisted errors are sanitized and bounded.
 - Queue jobs store only a non-secret `config_fingerprint` of effective routing; future Phase 8.2/8.3 workers will re-check `provider_readiness(...)`, external consent, experimental risk acknowledgements, and `WorkloadAuthorization` at execution time across all three intelligence modes (`fully_local`, `hybrid`, `fully_external`).
-- Unrestricted queue mutations are not exposed through MCP in Phase 8.1; fine-grained agent permissions (`inbox.submit`, `inbox.read`, `queue.read`, `queue.manage`) are planned for Phase 8.5.
+
+## Agent access
+
+An agent with the matching permissions can submit material, inspect the queue and change waiting jobs through MCP. It cannot run a job. A typical arrangement is:
+
+1. Grant what you want to delegate: `akb permissions grant inbox.submit --yes`.
+2. Ask the agent to add something to AKB. It receives a submission ID and a job ID.
+3. Run `akb queue watch`. The monitor processes new submissions with local inference.
+4. Ask the agent for the job's state, or search the finished knowledge.
+
+Submissions from an agent carry the `agent` channel, which the CLI never records. `akb inbox get` shows it as `runtime_channel`.
+
+Some work stays with you:
+
+| Situation | What you can run |
+| --- | --- |
+| The job needs an external provider | `akb queue run --job <job-id> --authorize-external <provider> --max-requests <n>` |
+| A video has not been downloaded | `akb queue run --job <job-id>` or `akb queue watch --allow-download` |
+| An earlier outcome is uncertain | `akb queue reconcile <job-id> --dry-run`, then `--confirm-stopped` |
+| A cooldown should end early | `akb providers clear-cooldown <provider>` |
+
+A job with an uncertain outcome keeps that mark when you pause it, cancel it or change its priority. An agent cannot make even these changes. Resuming, retrying, or queueing other work for the same source waits until you reconcile it, and so does resolving a short link. The monitor skips such a source and continues with other work. The hold applies to one registered source. AKB cannot tell offline that another link leads to the same content. Direct owner commands outside the queue, such as `akb extract` and `akb reassess run`, do not check this mark. [Agent permissions](permissions.md#inbox-and-processing-permissions) | [MCP tools](mcp.md#inbox-and-queue-tools)

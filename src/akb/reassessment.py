@@ -17,6 +17,7 @@ from akb.intelligence.ollama import Ollama
 from akb.intelligence.pipeline import caption_evidence, model_text, review_topic, topic_decision
 from akb.intelligence.providers import ProviderRouter, build_disclosure, model_for_provider
 from akb.paths import SOURCE_ID, managed_child
+from akb.queue_service import unreconciled_job
 from akb.records import assessment_sql, decision_for, decisions, job_path, relevance
 from akb.storage import database, json_text, now, organized, processor_lock, upgraded
 
@@ -455,7 +456,7 @@ def _persist(conn, item, options, state, result, *, fence=None) -> None:
         )
 
 
-def _work(conn, config, run_id: str, *, client=None, fence=None) -> dict:
+def _work(conn, config, run_id: str, *, client=None, fence=None, agent=False) -> dict:
     run = run_row(conn, run_id)
     if (
         relevance_scope_fingerprint(config) != run["scope_fingerprint"]
@@ -476,6 +477,12 @@ def _work(conn, config, run_id: str, *, client=None, fence=None) -> dict:
             row, raw, changed = _current(conn, item)
             if changed or (decision_for(conn, key) and not options["include_overridden"]):
                 _persist(conn, item, options, "skipped", {}, fence=fence)
+                continue
+            # An agent cannot use a direct run to process a source that the queue holds back.
+            if agent and unreconciled_job(conn, key, processor_locked=True):
+                _persist(
+                    conn, item, options, "skipped", {"rule": "reconciliation_required"}, fence=fence
+                )
                 continue
             try:
                 # Validated configuration supplies the router. Its constructor does not contact any provider.
@@ -548,7 +555,7 @@ def execute_source_in_tx(
     }
 
 
-def execute(config: Config, selection: Selection, limit: int) -> dict:
+def execute(config: Config, selection: Selection, limit: int, *, agent: bool = False) -> dict:
     """Explicitly create and execute a bounded run under the existing workspace lock."""
     with processor_lock(config.workspace), database(config.database) as conn:
         with conn:
@@ -557,10 +564,10 @@ def execute(config: Config, selection: Selection, limit: int) -> dict:
             if not prepared["selected"]:
                 return {**prepared, "run_id": None, "outcomes": [], "remaining_pending": 0}
             run_id = _start(conn, config, prepared)
-        return _work(conn, config, run_id)
+        return _work(conn, config, run_id, agent=agent)
 
 
-def resume(config: Config, run_id: str) -> dict:
+def resume(config: Config, run_id: str, *, agent: bool = False) -> dict:
     """Use the same scope and settings. Process the pending items in the original worklist."""
     with database(config.database, readonly=True) as conn:
         if json.loads(run_row(conn, run_id)["plan"]).get("queued"):
@@ -569,7 +576,7 @@ def resume(config: Config, run_id: str) -> dict:
                 "queued_reassessment",
             )
     with processor_lock(config.workspace), database(config.database) as conn:
-        return _work(conn, config, run_id)
+        return _work(conn, config, run_id, agent=agent)
 
 
 def status(conn: sqlite3.Connection | None, run_id: str) -> dict:

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from akb.permissions import PERMISSIONS
+from akb.queue_contracts import CONTRACTS
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,49 @@ def op(description, permissions, effects, arguments="", **options):
 
 OPERATIONS = MappingProxyType(
     {
+        **{
+            name: op(
+                spec.description,
+                spec.permission,
+                (
+                    "db.read db.write workspace.write"
+                    if name == "inbox.submit"
+                    else "db.read db.write"
+                    if spec.write
+                    else "workspace.read local_diagnostics"
+                    if name == "resources.status"
+                    else "db.read workspace.read"
+                ),
+                " ".join(spec.fields),
+                conditional_permissions=spec.conditional,
+                limit=spec.limit,
+            )
+            for name, spec in CONTRACTS.items()
+        },
+        "queue.execute": op(
+            "Execute a bounded owner queue run with the configured routing.",
+            "processing.execute intelligence.local",
+            "db.write workspace.write subprocess",
+            agent=False,
+        ),
+        "queue.reconcile": op(
+            "Settle a job with an uncertain outcome after confirming that its work stopped.",
+            "processing.execute",
+            "db.write eligibility.write",
+            agent=False,
+        ),
+        "monitor.manage": op(
+            "Start or stop an owner-controlled monitor.",
+            "processing.execute",
+            "db.write subprocess",
+            agent=False,
+        ),
+        "providers.clear_cooldown": op(
+            "Clear a cached provider cooldown.",
+            "processing.execute",
+            "db.write",
+            agent=False,
+        ),
         "knowledge.search": op(
             "Search indexed knowledge and resource excerpts.",
             "knowledge.read resources.read",

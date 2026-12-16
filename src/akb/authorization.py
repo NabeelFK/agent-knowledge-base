@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from akb import collections
+from akb import agent_queue, collections
 from akb.access_paths import Boundary, outside, path_info
 from akb.agent_operations import (
     Invocation,
@@ -30,6 +30,7 @@ from akb.errors import AKBError, RequestError
 from akb.operations import OPERATIONS
 from akb.paths import file_lock
 from akb.permissions import POLICY_LOCK, AuthorizationError, PolicyStore, invalid_policy
+from akb.queue_contracts import CONTRACTS
 from akb.storage import now
 
 APPROVAL_SECONDS = 120
@@ -372,6 +373,8 @@ class AgentGateway:
                         "reassessment.resume",
                     }:
                         result = reassess(ctx, operation, args)
+                    elif operation in CONTRACTS:
+                        result = agent_queue.run(ctx, operation, args)
                     elif "db.write" in spec.effects:
                         result = write_operation(ctx, operation, args)
                     else:

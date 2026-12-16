@@ -96,6 +96,8 @@ class PortableSkillTests(unittest.TestCase):
             "references/collections.md",
             "references/configuration.md",
             "references/reassessment.md",
+            "references/inbox.md",
+            "references/processing.md",
             "references/security.md",
         }
         self.assertEqual(set(files) - {"SKILL.md"}, expected_refs)
@@ -132,10 +134,10 @@ class PortableSkillTests(unittest.TestCase):
             self.assertEqual(unknown, set(), f"Unknown MCP tool(s) in {name}: {unknown}")
             mentioned_tools |= found
 
-        # All 30 exposed MCP tools are covered across the reference docs.
+        # Every exposed MCP tool is covered across the reference docs.
         self.assertEqual(mentioned_tools, set(TOOL_SPECS))
 
-        # Verify all 18 direct-CLI-only operations are explicitly listed as unavailable in security.md.
+        # Every direct-CLI-only operation is explicitly listed as unavailable in security.md.
         direct_only = {op for op, spec in OPERATIONS.items() if not spec.agent}
         security_text = texts["references/security.md"]
         for op in direct_only:

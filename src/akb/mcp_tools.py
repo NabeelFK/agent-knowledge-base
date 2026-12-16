@@ -7,6 +7,7 @@ from types import MappingProxyType
 from akb.errors import RequestError
 from akb.operations import OPERATIONS
 from akb.permissions import AuthorizationError
+from akb.queue_contracts import CONTRACTS
 
 _PAGE_PROPS = {
     "limit": {"type": "integer", "minimum": 1, "description": "Maximum items to return."},
@@ -49,6 +50,7 @@ class ToolSpec:
     preview: bool = False
     read_only: bool = True
     content_trust: str = "untrusted_data"
+    interrupts: bool = False
 
 
 _SPECS = (
@@ -686,7 +688,19 @@ _SPECS = (
     ),
 )
 
-TOOL_SPECS = MappingProxyType({spec.name: spec for spec in _SPECS})
+_QUEUE_SPECS = tuple(
+    ToolSpec(
+        spec.tool,
+        name,
+        spec.tool.removeprefix("akb_").replace("_", " ").capitalize(),
+        spec.description,
+        spec.schema(),
+        read_only=not spec.write,
+        interrupts=spec.interrupts,
+    )
+    for name, spec in CONTRACTS.items()
+)
+TOOL_SPECS = MappingProxyType({spec.name: spec for spec in (*_SPECS, *_QUEUE_SPECS)})
 _EXPECTED_OPERATIONS = {
     name for name, spec in OPERATIONS.items() if spec.agent and not spec.approval
 }
@@ -718,12 +732,31 @@ def classify_error(code: str) -> str:
         "unknown_operation",
     }:
         return "authorization"
-    if code == "operation_limit_exceeded":
+    if code in {"operation_limit_exceeded", "storage_limit_exceeded", "attempt_limit_reached"}:
         return "limit"
-    if code == "not_found":
+    if code in {"not_found", "missing_source"}:
         return "not_found"
-    if code in {"invalid_request", "unknown_setting", "invalid_configuration"}:
+    if code in {
+        "invalid_request",
+        "unknown_setting",
+        "invalid_configuration",
+        "invalid_submission",
+        "unsupported_source_type",
+    }:
         return "invalid_request"
+    # The request is well formed but the job's current state does not allow it.
+    if code in {
+        "invalid_state_transition",
+        "retry_not_permitted",
+        "duplicate_active_job",
+        "changed_file_content",
+        "staged_missing",
+    }:
+        return "conflict"
+    if code in {"reconciliation_required", "owner_action_required", "migration_required"}:
+        return "owner_action"
+    if code in {"database_busy", "workspace_unavailable"}:
+        return "unavailable"
     return "operational"
 
 

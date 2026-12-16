@@ -36,11 +36,11 @@ class MCPCoreTests(test_organization.OrganizationCase):
         }
         direct_only = {name for name, spec in OPERATIONS.items() if not spec.agent}
         approval_only = {name for name, spec in OPERATIONS.items() if spec.agent and spec.approval}
-        self.assertEqual(len(OPERATIONS), 51)
-        self.assertEqual(len(agent_non_approval), 30)
+        self.assertEqual(len(OPERATIONS), 75)
+        self.assertEqual(len(agent_non_approval), 50)
         self.assertEqual(len(approval_only), 1)
-        self.assertEqual(len(direct_only), 20)
-        self.assertEqual(len(TOOL_SPECS), 31)
+        self.assertEqual(len(direct_only), 24)
+        self.assertEqual(len(TOOL_SPECS), 51)
         exposed_ops = {spec.operation for spec in TOOL_SPECS.values()}
         self.assertEqual(exposed_ops, agent_non_approval)
         self.assertTrue(exposed_ops.isdisjoint(direct_only))
@@ -514,3 +514,109 @@ class MCPStdioProtocolTests(test_organization.OrganizationCase):
                     self.assertEqual(bad.structured_content["error"]["code"], "invalid_policy")
 
         asyncio.run(scenario())
+
+    def test_inbox_and_queue_tools_over_stdio(self):
+        from mcp import ClientSession
+        from mcp.client.stdio import stdio_client
+
+        def error(result):
+            self.assertTrue(result.is_error, str(result.structured_content))
+            return result.structured_content["error"]
+
+        def data(result):
+            self.assertFalse(result.is_error, str(result.structured_content))
+            return result.structured_content["data"]
+
+        async def scenario():
+            params = self._server_params(["akb", "--config", str(self.settings), "mcp"])
+            async with stdio_client(params) as (read, write):
+                async with ClientSession(read, write) as session:
+                    init = await session.initialize()
+                    self.assertIn("never process it", init.instructions)
+                    denied = await session.call_tool("akb_submit_inbox", {"text": "Disabled"})
+                    self.assertEqual(error(denied)["code"], "agent_disabled")
+
+                    # A read-only client inspects the queue and cannot change it.
+                    self.json("permissions", "profile", "read-only", "--yes")
+                    names = {tool.name for tool in (await session.list_tools()).tools}
+                    self.assertLessEqual({"akb_list_jobs", "akb_plan_queue"}, names)
+                    self.assertTrue(
+                        names.isdisjoint(
+                            {"akb_submit_inbox", "akb_cancel_job", "akb_get_resource_status"}
+                        )
+                    )
+                    denied = await session.call_tool("akb_submit_inbox", {"text": "Read only"})
+                    self.assertEqual(error(denied)["code"], "permission_denied")
+                    self.assertFalse(self.config.database.exists())
+
+                    for permission in ("inbox.submit", "queue.pause", "queue.cancel"):
+                        self.json("permissions", "grant", permission, "--yes")
+                    tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+                    for name, read_only, destructive in (
+                        ("akb_plan_queue", True, False),
+                        ("akb_submit_inbox", False, False),
+                        ("akb_cancel_job", False, True),
+                    ):
+                        hints = tools[name].annotations
+                        self.assertEqual(
+                            (hints.read_only_hint, hints.destructive_hint, hints.open_world_hint),
+                            (read_only, destructive, False),
+                        )
+                        self.assertFalse(tools[name].input_schema["additionalProperties"])
+
+                    text = "日本語: use a 280ms transition for drawers."
+                    preview = data(
+                        await session.call_tool("akb_submit_inbox", {"text": text, "dry_run": True})
+                    )
+                    self.assertEqual(preview["job_action"], "would_create_job")
+                    self.assertFalse(self.config.database.exists())
+                    found = data(await session.call_tool("akb_submit_inbox", {"text": text}))
+                    self.assertFalse(found["processed"])
+                    job = found["job"]["id"]
+                    plan = data(await session.call_tool("akb_plan_queue", {"job_id": job}))
+                    self.assertEqual(plan["ready"][0]["decision"], "ready_local")
+                    paused = data(await session.call_tool("akb_pause_job", {"job_id": job}))
+                    self.assertEqual(paused["job"]["state"], "paused")
+                    self.assertEqual(
+                        self.json("queue", "get", job)["state"], paused["job"]["state"]
+                    )
+
+                    for name, arguments in (
+                        ("akb_cancel_job", {}),
+                        ("akb_cancel_job", {"job_id": "job-1"}),
+                        ("akb_cancel_job", {"job_id": job, "confirmed": True}),
+                        ("akb_submit_inbox", {"text": text, "path": "C:/note.txt"}),
+                        ("akb_list_jobs", {"state": "unknown"}),
+                        ("akb_plan_queue", {"limit": 1000}),
+                    ):
+                        with self.subTest(name, arguments=arguments):
+                            result = await session.call_tool(name, arguments)
+                            self.assertTrue(result.is_error)
+                            self.assertNotIn("Traceback", str(result.content))
+                            self.assertNotIn(self.root.name, str(result.content))
+                    for name in ("akb_run_queue", "akb_reconcile_job", "queue.execute"):
+                        result = await session.call_tool(name, {"job_id": job})
+                        self.assertEqual(error(result)["code"], "unknown_operation")
+
+                    # Requests in flight together share the one server session safely.
+                    results = await asyncio.gather(
+                        *(session.call_tool("akb_submit_inbox", {"text": text}) for _ in range(5))
+                    )
+                    self.assertEqual({data(item)["job"]["id"] for item in results}, {job})
+
+                    self.json("permissions", "revoke", "queue.cancel")
+                    stale = await session.call_tool("akb_cancel_job", {"job_id": job})
+                    self.assertEqual(error(stale)["code"], "permission_denied")
+                    self.assertEqual(self.json("queue", "get", job)["state"], "paused")
+
+        asyncio.run(scenario())
+
+        async def reconnect():
+            params = self._server_params(["akb.mcp_server", "--config", str(self.settings)])
+            async with stdio_client(params) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    return data(await session.call_tool("akb_list_jobs", {"state": "paused"}))
+
+        # The job is durable. It does not depend on the session that created it.
+        self.assertEqual(asyncio.run(reconnect())["page"]["total"], 1)

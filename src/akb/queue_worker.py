@@ -205,6 +205,29 @@ def list_checkpoints(conn: sqlite3.Connection | None, job_id: str) -> dict[str, 
     }
 
 
+def inspect_checkpoints(
+    conn: sqlite3.Connection | None, config: Config, job_id: str
+) -> dict[str, Any]:
+    """List checkpoints with the reuse decision that the next attempt would make now."""
+    db = require_checkpoint_schema(conn)
+    found = list_checkpoints(db, job_id)
+    row = db.execute("SELECT payload FROM sources WHERE id = ?", (found["source_id"],)).fetchone()
+    digest = _sha256_text(json_text(json.loads(row["payload"]))) if row is not None else ""
+    for item in found["checkpoints"]:
+        stage = item["stage"]
+        valid, reason = validate_checkpoint(
+            config,
+            item,
+            expected_input_digest=digest,
+            # Published knowledge remains reusable when only provider routing changed.
+            expected_config_fingerprint=None
+            if stage == "knowledge_published"
+            else _stage_config_fingerprint(config, stage),
+        )
+        item.update(valid=valid, reason=reason, reusable=valid and stage == "knowledge_published")
+    return found
+
+
 def validate_checkpoint(
     config: Config,
     checkpoint: dict[str, Any] | None,

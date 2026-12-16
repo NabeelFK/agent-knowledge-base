@@ -39,6 +39,19 @@ PERMISSIONS = MappingProxyType(
         "intelligence.external": "Send bounded evidence to an explicitly authorized external intelligence provider.",
         "processing.inspect": "Inspect the state of processing.",
         "processing.execute": "Run media processing or extraction.",
+        "inbox.read": "Inspect durable inbox metadata.",
+        "inbox.submit": "Register a durable inbox submission without acquisition.",
+        "queue.read": "Inspect queue jobs, scheduling and recovery metadata.",
+        "queue.prioritize": "Change job priority.",
+        "queue.pause": "Pause waiting jobs.",
+        "queue.resume": "Resume paused jobs.",
+        "queue.cancel": "Cancel waiting jobs or request active cancellation.",
+        "queue.retry": "Retry eligible jobs within their existing limits.",
+        "queue.reprocess": "Submit an explicit reprocessing job.",
+        "queue.reassess": "Submit an explicit queued reassessment job.",
+        "monitor.read": "Probe whether the owner monitor is active.",
+        "resources.inspect": "Measure bounded local resource availability.",
+        "providers.runtime.read": "Inspect cached provider scheduling observations.",
         "sources.register": "Register one public source URL offline without downloading.",
         "sources.acquire": "Resolve short URLs or acquire public metadata from external sources.",
         "index.manage": "Synchronize or rebuild derived indexes.",
@@ -56,6 +69,10 @@ READ_ONLY = frozenset(
         "collections.read",
         "relevance.read",
         "processing.inspect",
+        "inbox.read",
+        "queue.read",
+        "monitor.read",
+        "providers.runtime.read",
     }
 )
 PROFILES = MappingProxyType(
@@ -72,6 +89,19 @@ PROFILES = MappingProxyType(
         "custom": frozenset(),
     }
 )
+# Built-in profiles gained these read permissions after policies were already in use. A policy
+# saved earlier stays valid and keeps exactly its recorded grants until the owner selects the
+# profile again, so an upgrade never widens access.
+ADDED_TO_PROFILES = frozenset(
+    {"inbox.read", "queue.read", "monitor.read", "providers.runtime.read"}
+)
+
+
+def recorded_profile(profile: str, granted: frozenset[str]) -> bool:
+    current = PROFILES[profile]
+    return profile == "custom" or granted in (current, current - ADDED_TO_PROFILES)
+
+
 # (default, absolute maximum); the gateway also respects existing service limits.
 LIMITS = MappingProxyType(
     {
@@ -161,9 +191,7 @@ def decode_policy(contents: bytes, workspace: Path) -> Policy:
         ):
             raise ValueError
         granted = frozenset(permissions)
-        if len(granted) != len(permissions) or (
-            profile != "custom" and granted != PROFILES[profile]
-        ):
+        if len(granted) != len(permissions) or not recorded_profile(profile, granted):
             raise ValueError
         if not isinstance(raw["imports"], list) or len(raw["imports"]) > MAX_IMPORT_BOUNDARIES:
             raise ValueError

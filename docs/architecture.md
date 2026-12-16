@@ -81,6 +81,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `config_edit.py`, `config_file.py` | Verified TOML edits and local file persistence |
 | `permissions.py`, `permissions_cli.py`, `operations.py` | Owner policy, profiles, resource limits and operation inventory |
 | `authorization.py`, `agent_operations.py`, `access_paths.py` | Trusted setup, centralized dispatch, approvals and filesystem boundaries |
+| `queue_contracts.py`, `agent_queue.py` | One definition of each agent inbox and queue operation, and the adapters that call the owner's queue services |
 | `mcp_tools.py`, `mcp_server.py` | Optional local stdio MCP server, tool schemas, and gateway dispatch |
 | `skill_assets.py`, `skills/akb/` | Packaged portable agent skill (`SKILL.md`) and progressive reference guides |
 | `agents.py`, `agents_cli.py` | Owner-controlled client integration planning, materialization, MCP registration, and rollback |
@@ -115,4 +116,8 @@ Reassessment planning, collection inspection, collection edits, deletion, and re
 
 ## Agent authorization
 
-Trusted host setup holds a workspace-bound policy and gives the optional local stdio MCP server (`akb mcp` / `akb-mcp`) only `AgentGateway`. Each call checks the operation inventory, policy, argument allowlist, resource limits and applicable approval before service dispatch. The separate in-process approval issuer and administrative commands stay outside MCP tool dispatch, and approval-dependent operations remain omitted until a trusted client approval workflow is verified. [Permissions and verification boundaries](permissions.md) | [Local MCP server](mcp.md) | [Portable agent skills](agent-skills.md) | [Agent integrations](agent-integrations.md)
+Trusted host setup holds a workspace-bound policy and gives the optional local stdio MCP server (`akb mcp` / `akb-mcp`) only `AgentGateway`. Each call checks the operation inventory, policy, argument allowlist, resource limits and applicable approval before service dispatch. The separate in-process approval issuer and administrative commands stay outside MCP tool dispatch, and approval-dependent operations remain omitted until a trusted client approval workflow is verified.
+
+Inbox and queue operations are defined once in `queue_contracts.py`. That definition produces the operation inventory entry, the MCP tool and the argument validation that the gateway applies to every caller. The adapters use the same services as the CLI. Conditions that an agent cannot override run as a guard inside the transaction that makes the change. Running jobs is deliberately not among these operations, because a synchronous tool call would hold the policy lock for the whole run.
+
+[Permissions and verification boundaries](permissions.md) | [Local MCP server](mcp.md) | [Portable agent skills](agent-skills.md) | [Agent integrations](agent-integrations.md)

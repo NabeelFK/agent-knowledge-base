@@ -34,9 +34,9 @@ akb --config <path-to-config.toml> permissions validate --json
 Built-in profiles:
 
 - `disabled`: Default when no policy exists. Denies all MCP requests.
-- `read-only`: Search, knowledge/source/evidence/visual/resource/collection inspection, statistics, and processing status.
+- `read-only`: Search, knowledge/source/evidence/visual/resource/collection inspection, statistics, processing status, and inspection of the inbox, queue, owner monitor and cached provider state.
 - `knowledge-editor`: `read-only` plus adding supplied text, registering resource URLs, updating resource metadata, creating/updating collections, and editing collection memberships.
-- `custom`: Explicit grants managed with `akb permissions grant` / `revoke` (for example, `knowledge.import`, `config.read`, `config.write`, `reassessment.plan`, `reassessment.execute`, `intelligence.local`).
+- `custom`: Explicit grants managed with `akb permissions grant` / `revoke` (for example, `knowledge.import`, `config.read`, `config.write`, `reassessment.plan`, `reassessment.execute`, `intelligence.local`, `inbox.submit`, `queue.cancel`).
 
 See [Agent permissions](permissions.md) for full policy administration details.
 
@@ -97,11 +97,16 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 - If a permission is revoked during a running session, a client with a stale tool list is still denied immediately (`permission_denied`).
 - Because policy changes happen out-of-band via `akb permissions`, the server does not watch the filesystem or emit `notifications/tools/list_changed`. Clients may need to refresh tools or reconnect to discover newly granted capabilities.
 
-### Exposed MCP tools (30 tools across 29 agent operations)
+### Exposed MCP tools (51 tools across 50 agent operations)
 
 | Category | MCP tools |
 | --- | --- |
 | Search and retrieval | `akb_search`, `akb_get_knowledge`, `akb_list_sources`, `akb_get_source`, `akb_get_evidence`, `akb_list_visuals`, `akb_get_visual`, `akb_get_statistics`, `akb_get_processing_status` |
+| Source registration | `akb_register_source` |
+| Inbox | `akb_submit_inbox`, `akb_list_inbox`, `akb_get_submission`, `akb_inbox_stats` |
+| Queue inspection | `akb_plan_queue`, `akb_list_jobs`, `akb_get_job`, `akb_queue_stats`, `akb_get_job_attempts`, `akb_get_job_checkpoints` |
+| Queue changes | `akb_set_job_priority`, `akb_pause_job`, `akb_resume_job`, `akb_cancel_job`, `akb_retry_job`, `akb_queue_reprocessing`, `akb_queue_reassessment` |
+| Monitor, resources and providers | `akb_get_monitor_status`, `akb_get_resource_status`, `akb_get_provider_runtime` |
 | Resources | `akb_list_resources`, `akb_get_resource`, `akb_register_resource`, `akb_update_resource` |
 | Knowledge writes | `akb_add_knowledge`, `akb_import_file` |
 | Collections | `akb_list_collections`, `akb_get_collection`, `akb_get_item_collections`, `akb_create_collection`, `akb_update_collection`, `akb_update_collection_membership` |
@@ -115,6 +120,19 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 - `akb_get_visual` with `image: true` returns image bytes once in an MCP `ImageContent` block and omits `base64` from `structured_content` and `TextContent` to avoid duplicating large payloads.
 - All retrieved captions, transcripts, OCR text, prompts, skills, notes, URLs, and resource metadata are labeled `content_trust: "untrusted_data"`. Tool-result labeling communicates trust boundaries but does **not** guarantee that a consuming model will resist prompt injection; AKB's application-level authorization remains authoritative.
 - MCP prompts and MCP resources are intentionally deferred in this phase to avoid registering stored prompts as executable instructions or exposing filesystem resources.
+
+## Inbox and queue tools
+
+An agent can submit material, explain why a job waits, and change waiting jobs. **No MCP tool runs a job.** Processing happens when the owner runs `akb queue watch` or `akb queue run`. Each change tool accepts one job and an optional `dry_run`.
+
+- `akb_plan_queue` describes what an owner monitor with local inference could run now. Every entry has a `decision`, a `reason_code`, an `explanation` and an `owner_option`. It uses cached provider state, starts no provider client and assumes no download. It checks at most 50 jobs. With `resources.inspect`, it also applies the owner's resource thresholds.
+- `akb_cancel_job` returns `canceled` for a waiting job. For a running job it returns `cancellation_requested`, which records the request. The job can still finish first.
+- `akb_get_monitor_status` tests the monitor's lock. With `queue.read` it also reports the running job and its last checkpoint. Start time, session counts and the stop reason are not recorded, and the tool says so.
+- `akb_get_resource_status` reuses a measurement for `watch.resource_seconds`.
+
+Running jobs stays outside MCP for a practical reason. A tool call holds the session and the policy lock until it returns, and a client that cancels a call cannot stop the work. A job can take minutes, and during that time the owner could not revoke access. The monitor has none of these limits. It also keeps accepting submissions while it works.
+
+Error categories separate the next step: `owner_action` (for example `reconciliation_required`), `conflict` (the job's state does not allow the change), `unavailable` (for example `database_busy`), `limit`, `invalid_request`, `not_found`, `authorization` and `operational`. [Permissions](permissions.md#inbox-and-processing-permissions) | [Inbox and queue](inbox.md#agent-access)
 
 ## Configuration, reassessment, and limits
 
@@ -131,7 +149,7 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 ## Approval-dependent and direct-CLI-only operations
 
 - **Collection deletion (`collections.delete`) is unavailable through MCP.** Although AKB has in-process `TrustedApprovals` primitives, MCP elicitation and client confirmation dialogs do not independently prove trusted human authorization across clients. `TrustedApprovals.approve()` is never exposed as an MCP tool, and agent-supplied flags such as `approved: true` are rejected.
-- **Direct-CLI-only operations (18 operations)** remain unavailable through MCP even if corresponding permission IDs are granted: `vault.initialize`, `capabilities.doctor`, `sources.import_export`, `resources.attach`, `resources.detach`, `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`, `processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`, `index.rebuild`, `index.sync`, `retention.plan`, and `retention.cleanup`.
+- **Direct-CLI-only operations (24 operations)** remain unavailable through MCP even if corresponding permission IDs are granted: `vault.initialize`, `capabilities.doctor`, `sources.import_export`, `sources.resolve`, `sources.acquire`, `resources.attach`, `resources.detach`, `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`, `processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`, `index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`, `queue.execute`, `queue.reconcile`, `monitor.manage`, and `providers.clear_cooldown`.
 
 ## Security, privacy, and explicit invocation limitations
 

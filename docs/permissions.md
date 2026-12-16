@@ -31,11 +31,13 @@ akb permissions reset --yes
 | Profile | Capabilities |
 | --- | --- |
 | Disabled | The default when no policy exists. Agent requests are denied. |
-| Read-only | Search, source discovery, stored knowledge and evidence, visual references, resource and collection inspection, and processing status. |
+| Read-only | Search, source discovery, stored knowledge and evidence, visual references, resource and collection inspection, processing status, and inspection of the inbox, queue, owner monitor and cached provider state. |
 | Knowledge editor | Read-only access plus supplied text and resource URLs, collection metadata, and membership changes. |
 | Custom | An explicit set of supported grants. Selecting the profile starts with no grants, and grant/revoke operations retain the selected set. |
 
 The policy is a versioned JSON file named `<config-file>.permissions.json`. It binds to the effective workspace directory and its filesystem identity. The administrative writer uses the same atomic replacement and revision checks as configuration editing. Unknown versions, unsupported capabilities, malformed files and a missing or disabled policy fail closed. A reset can deliberately recover from malformed policy. A changed policy invalidates earlier approvals. Ordinary TOML edits leave policy unchanged.
+
+A built-in profile can gain read permissions in a later version. A policy that was saved earlier stays valid and keeps exactly its recorded grants. `permissions show` then reports `profile_outdated`. Select the profile again to accept the new permissions. A custom policy never changes by itself.
 
 The gateway and policy administration share a lock. An operation that has already started runs against its authorized snapshot. If an active request holds the lock, retry the administrative change after it finishes.
 
@@ -72,6 +74,31 @@ The gateway raises structured errors such as `agent_disabled`, `permission_denie
 The last 256 request events are held in memory per gateway. Trusted host code can inspect them with `audit_events()`. They record the known operation, time, channel, required capabilities, policy revision and outcome. They omit paths, arguments, target content, credentials and approval tokens. Events expire by capacity or process restart. The gateway provides no persistent or tamper-resistant audit ledger.
 
 Future MCP work must validate schemas and negotiate a trusted approval path for each client before enabling approval-dependent tools. It must route discovery and execution through this gateway, bound transport requests, and keep imported content separate from tool and authorization metadata. Client-specific testing must confirm those boundaries before claiming support.
+
+## Inbox and processing permissions
+
+| Permission | Allows | In built-in profiles |
+| --- | --- | --- |
+| `inbox.read` | Inspect submissions and counts | Read-only, knowledge editor |
+| `queue.read` | Inspect jobs, attempts, checkpoints and plans | Read-only, knowledge editor |
+| `monitor.read` | Check whether the owner's monitor runs | Read-only, knowledge editor |
+| `providers.runtime.read` | Inspect cached provider cooldowns and failures | Read-only, knowledge editor |
+| `resources.inspect` | Measure available memory, disk and configured GPU memory | No |
+| `inbox.submit` | Register a submission and queue its job | No |
+| `queue.prioritize`, `queue.pause`, `queue.resume`, `queue.cancel`, `queue.retry` | Make that one change to one job | No |
+| `queue.reprocess`, `queue.reassess` | Queue that work for an existing source, together with `inbox.submit` | No |
+
+`inbox.submit` alone accepts supplied text. A URL also needs `sources.register`, a file also needs `knowledge.import` and an approved import path, an existing source also needs `knowledge.read`, and a collection also needs `collections.membership`. All permissions are checked before anything is stored. The collection must exist.
+
+These boundaries hold for every agent request:
+
+- A submission never downloads or processes material. No agent operation runs a job.
+- AKB records the `agent` channel itself. A request cannot set its own provenance. Submitting the same material again cannot raise the priority of a waiting job or replace a job that has used all of its attempts.
+- A job with an uncertain earlier outcome stays unchanged until the owner reconciles it. Every agent change is refused, including priority, reprocessing and reassessment. Submitting the same material can add a submission record that points to the job. It creates no new job. A direct `reassessment.execute` or `reassessment.resume` skips the source and reports `reconciliation_required`.
+- Retry and resume respect the attempt limit, a pending backoff, a provider cooldown and a block that still applies.
+- Results leave out paths, stored error text, worker and lease identities, fingerprints and provider scope names.
+
+These operations are registered as owner-only and have no agent adapter, whatever the policy grants: `queue.execute` (including any authorization for external providers), `queue.reconcile`, `monitor.manage` and `providers.clear_cooldown`. Use `akb queue run`, `akb queue reconcile`, `akb queue watch` and `akb providers clear-cooldown`. [Inbox and queue](inbox.md#agent-access)
 
 ## External intelligence authorization
 

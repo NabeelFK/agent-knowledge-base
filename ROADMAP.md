@@ -48,6 +48,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Permission-filtered tool discovery, bounded structured results, and visual retrieval
 - Default-deny policy with sensitive configuration, external access, and destructive operations withheld
 - Portable, provider-neutral agent skill (`SKILL.md` with progressive reference guides) for explicit invocation and permission-aware MCP workflows
+- Permission-controlled inbox submission and queue management for agents: queue plans with reasons and owner options, priorities, pause, resume, cancel, retry, reprocessing and reassessment requests, and monitor, resource and provider status. Only the owner runs jobs, authorizes external providers and settles uncertain outcomes
 - Owner-controlled client integration management (`akb agents`) for Claude Code, Codex, Gemini CLI, and Antigravity with shared workspace persistence
 
 ## Planned for v0.1.0
@@ -58,7 +59,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 
 **Agent integration**
 - Trusted user approval workflows for destructive and high-impact operations, distinguishing verified human authorization from model-generated confirmation and keeping approval-dependent tools unavailable until verified per client
-- Expanded authorized agent management (bounded URL and export ingestion, resource attachment and verification, visual review, queue inspection and bounded processing/reprocessing, retention planning, and index maintenance) with full permission, boundary, and approval controls
+- Expanded authorized agent management (bounded local processing on your explicit request, export ingestion, separately authorized media downloads, resource attachment and verification, visual review, retention planning, and index maintenance) with full permission, boundary, and approval controls
 
 **Knowledge that fits your interests**
 - Expanded collection views and organization in Obsidian
@@ -69,7 +70,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Additional regional TikTok export verification and expanded source adapters as needed
 
 **Continuous capture**
-- A persistent inbox with manual or automatic processing
+- Optional background processing with the existing queue monitor, started manually or at user login. You choose it during setup, it needs no administrator rights, and you can inspect, stop or remove it at any time without losing knowledge
 - Sharing from iPhone and Android, and capture from a desktop browser
 - Capture while your computer is offline, with processing when it returns
 

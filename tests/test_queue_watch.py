@@ -505,8 +505,11 @@ class WatchTests(unittest.TestCase):
         ready = self.root / "descendant-ready"
         descendant_done = self.root / "descendant-finished"
         pid_text = self.root / "descendant-pid"
+        # A Windows venv python.exe is a launcher. Terminating it can leave its child running for a
+        # moment, which still holds the temporary folder. Start the real interpreter instead.
+        interpreter = getattr(sys, "_base_executable", None) or sys.executable
         sibling = subprocess.Popen(
-            [sys.executable, "-B", "-c", "import time; time.sleep(20)"],
+            [interpreter, "-B", "-c", "import time; time.sleep(20)"],
             cwd=self.root,
             stdin=subprocess.DEVNULL,
         )
