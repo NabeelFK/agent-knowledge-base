@@ -295,8 +295,13 @@ class QueueLifecycleAndConcurrencyTests(unittest.TestCase):
                     )
                 self.assertEqual(lctx.exception.code, "job_ownership_mismatch")
 
-                # Explicit operator retry after reconciliation re-queues & allows attempt #2
-                queue_service.retry_job(conn, jid)
+                # Ordinary retry_job MUST refuse reconciliation-required jobs
+                with self.assertRaises(RequestError) as recon_ctx:
+                    queue_service.retry_job(conn, jid)
+                self.assertEqual(recon_ctx.exception.code, "reconciliation_required")
+
+                # Explicit owner-confirmed reconciliation re-queues & allows attempt #2
+                queue_service.reconcile_job(conn, jid, resolution="requeue", confirm_stopped=True)
                 c3 = queue_service.claim_next_job(
                     conn, "worker-alive", lease_seconds=60, now_iso="2030-01-01T12:07:00+00:00"
                 )

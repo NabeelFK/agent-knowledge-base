@@ -279,7 +279,9 @@ class Timings:
 
     def request(self, stage: str, client: Ollama | ProviderRouter, *args, **kwargs) -> dict:
         op = kwargs.pop("operation", None)
-        if op is not None and isinstance(client, ProviderRouter):
+        if op is not None and (
+            isinstance(client, ProviderRouter) or getattr(client, "supports_operation", False)
+        ):
             kwargs["operation"] = op
         try:
             return self.measure(stage, lambda: client.chat(*args, **kwargs))
@@ -303,7 +305,7 @@ class Timings:
 def _check_provider(
     client, model: str, *, vision: bool = False, operation: str = "default"
 ) -> dict:
-    if isinstance(client, ProviderRouter):
+    if isinstance(client, ProviderRouter) or getattr(client, "supports_operation", False):
         return client.check(model, vision=vision, operation=operation)
     return client.check(model, vision=vision)
 
@@ -834,6 +836,7 @@ def run_source(
     progress: Callable[[str], None],
     reprocess: bool = False,
     fresh: bool = False,
+    fence: Callable[[], None] | None = None,
 ) -> dict:
     key = post["id"]
     platform = post.get("platform", "instagram")
@@ -875,13 +878,24 @@ def run_source(
             override=decision,
             prior=previous,
             reassessed=reassessed,
+            fence=fence,
         )
     finally:
         timings.save()
 
 
 def extract_source(
-    conn, config, post, client, timings, *, offline, override=None, prior=None, reassessed=None
+    conn,
+    config,
+    post,
+    client,
+    timings,
+    *,
+    offline,
+    override=None,
+    prior=None,
+    reassessed=None,
+    fence: Callable[[], None] | None = None,
 ):
     manual = post.get("platform") == "manual"
     confirmed = override is not None and override["decision"] == "relevant"
@@ -925,6 +939,8 @@ def extract_source(
         flags.add("routing_backend_failed")
     media, stored = None, None
     transcript, frames, index, ocr = (None, [], [], None)
+    if fence is not None:
+        fence()
     if manual and post["kind"] == "image":
         picture = Frame("image-1", 0.0, managed_file(config.workspace, post["file"]["path"]))
         frames, index, ocr = frame_evidence(config, client, timings, [picture], evidence, flags)
@@ -970,6 +986,8 @@ def extract_source(
     knowledge["category"] = "other"
     status = "irrelevant" if decision == "irrelevant" else "needs_review"
     if decision not in {"uncertain", "irrelevant"}:
+        if fence is not None:
+            fence()
         if (
             config.intelligence.vision
             and frames
@@ -985,6 +1003,8 @@ def extract_source(
             observations = prior.get("visual_observations", [])
             visuals = prior.get("visual_references", [])
             flags.update(f for f in prior["review_flags"] if f.startswith(("ocr_", "visual_")))
+        if fence is not None:
+            fence()
         knowledge = synthesis(config, client, timings, metadata, evidence, flags)
         meaningful = complete_knowledge(knowledge, evidence, candidates, flags)
         if (
@@ -1056,6 +1076,8 @@ def extract_source(
                 "scope_fingerprint": scope,
                 "assessed_ns": time.time_ns(),
             }
+    if fence is not None:
+        fence()
     store_record(timings.job, record)
     return record
 

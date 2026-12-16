@@ -34,10 +34,11 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 5
+VERSION = 6
 KNOWLEDGE_VERSION = 2
 ORGANIZATION_VERSION = 4
 QUEUE_VERSION = 5
+CHECKPOINT_VERSION = 6
 # Versions 2 and 3 only add tables and triggers. Existing rows stay untouched, and every statement
 # can be repeated, so two processes that upgrade at the same moment do not conflict.
 KNOWLEDGE_SCHEMA = """
@@ -358,6 +359,47 @@ CREATE INDEX IF NOT EXISTS attempts_job
 PRAGMA user_version = 5;
 COMMIT;
 """
+CHECKPOINT_TABLES = {"job_checkpoints", "job_dispatch_markers"}
+CHECKPOINT_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS job_checkpoints (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES processing_jobs(id) ON DELETE CASCADE,
+    attempt_id TEXT NOT NULL DEFAULT '',
+    source_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('completed', 'reused', 'skipped', 'failed', 'invalidated')),
+    input_digest TEXT NOT NULL DEFAULT '',
+    artifact_path TEXT NOT NULL DEFAULT '',
+    artifact_sha256 TEXT NOT NULL DEFAULT '',
+    config_fingerprint TEXT NOT NULL DEFAULT '',
+    provider_id TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    pipeline_version INTEGER NOT NULL DEFAULT 2,
+    error_code TEXT NOT NULL DEFAULT '',
+    error_summary TEXT NOT NULL DEFAULT '',
+    completed_at TEXT NOT NULL,
+    UNIQUE (job_id, stage)
+);
+CREATE INDEX IF NOT EXISTS checkpoints_job ON job_checkpoints(job_id, completed_at DESC);
+CREATE INDEX IF NOT EXISTS checkpoints_source ON job_checkpoints(source_id, stage);
+CREATE TABLE IF NOT EXISTS job_dispatch_markers (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES processing_jobs(id) ON DELETE CASCADE,
+    attempt_id TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    provider_id TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL
+        CHECK (status IN ('dispatched', 'response_received', 'validated', 'persisted', 'uncertain', 'failed')),
+    quota_uncertain INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dispatch_job ON job_dispatch_markers(job_id, created_at DESC);
+PRAGMA user_version = 6;
+COMMIT;
+"""
 
 
 def now() -> str:
@@ -379,6 +421,13 @@ def queued(connection: sqlite3.Connection | None) -> bool:
     """Report whether the v5 inbox and durable queue tables exist."""
     return connection is not None and (
         connection.execute("PRAGMA user_version").fetchone()[0] >= QUEUE_VERSION
+    )
+
+
+def checkpointed(connection: sqlite3.Connection | None) -> bool:
+    """Report whether the v6 checkpoint and dispatch-marker tables exist."""
+    return connection is not None and (
+        connection.execute("PRAGMA user_version").fetchone()[0] >= CHECKPOINT_VERSION
     )
 
 
@@ -432,7 +481,12 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
         tables = {row["name"] for row in schema if row["type"] == "table"}
         if version == 0 and schema[0]["name"] is None and not readonly:
             connection.executescript(
-                SCHEMA + KNOWLEDGE_SCHEMA + SEARCH_SCHEMA + ORGANIZATION_SCHEMA + QUEUE_SCHEMA
+                SCHEMA
+                + KNOWLEDGE_SCHEMA
+                + SEARCH_SCHEMA
+                + ORGANIZATION_SCHEMA
+                + QUEUE_SCHEMA
+                + CHECKPOINT_SCHEMA
             )
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
@@ -441,6 +495,7 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
             or (version >= 3 and not SEARCH_TABLES.issubset(tables))
             or (version >= 4 and not ORGANIZATION_TABLES.issubset(tables))
             or (version >= 5 and not QUEUE_TABLES.issubset(tables))
+            or (version >= 6 and not CHECKPOINT_TABLES.issubset(tables))
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
@@ -448,7 +503,8 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
                 (KNOWLEDGE_SCHEMA if version == 1 else "")
                 + (SEARCH_SCHEMA if version < 3 else "")
                 + (ORGANIZATION_SCHEMA if version < 4 else "")
-                + QUEUE_SCHEMA
+                + (QUEUE_SCHEMA if version < 5 else "")
+                + CHECKPOINT_SCHEMA
             )
         yield connection
     finally:

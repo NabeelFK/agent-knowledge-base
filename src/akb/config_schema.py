@@ -552,6 +552,19 @@ SETTINGS = MappingProxyType(
             3600,
             sensitive=True,
         ),
+        "inbox.default_run_limit": number(
+            "Default conservative maximum jobs executed by a manual queue run.",
+            _inbox.default_run_limit,
+            1,
+            20,
+        ),
+        "inbox.lease_renew_seconds": number(
+            "Background heartbeat interval in seconds for renewing active worker leases.",
+            _inbox.lease_renew_seconds,
+            5,
+            600,
+            sensitive=True,
+        ),
         **{
             f"retention.{name}": string(
                 f"Retention period for {name}.",
@@ -819,6 +832,18 @@ def resolve_settings(raw: dict, folder: Path, *, environ=None, overrides=None) -
             {
                 "key": "ollama.output_tokens",
                 "message": "ollama.output_tokens must be smaller than ollama.context.",
+            }
+        )
+    if {"inbox.lease_renew_seconds", "inbox.lease_seconds"} <= values.keys() and (
+        values["inbox.lease_renew_seconds"] * 2 > values["inbox.lease_seconds"]
+    ):
+        resolved.errors.append(
+            {
+                "key": "inbox.lease_renew_seconds",
+                "message": (
+                    "inbox.lease_renew_seconds must be at most half of inbox.lease_seconds "
+                    "to provide a safe renewal margin."
+                ),
             }
         )
     if {"whisper.multilingual", "whisper.language"} <= values.keys() and (

@@ -12,7 +12,7 @@ from typing import Any
 from akb.config import Config
 from akb.errors import RequestError
 from akb.intelligence.providers import intelligence_mode
-from akb.storage import json_text, now, queued
+from akb.storage import checkpointed, json_text, now, queued
 
 JOB_STATES = (
     "queued",
@@ -30,6 +30,13 @@ CLAIMABLE_STATES = frozenset({"queued", "deferred", "retry_wait"})
 RETRYABLE_STATES = frozenset({"failed", "canceled", "retry_wait", "blocked"})
 TERMINAL_STATES = frozenset({"completed"})
 JOB_TYPES = frozenset({"extract", "reprocess", "ingest_file", "reassess"})
+RECONCILIATION_REASONS = frozenset(
+    {
+        "lease_expired_reconciliation_required",
+        "external_outcome_uncertain",
+        "cancellation_unconfirmed",
+    }
+)
 
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "queued": frozenset({"running", "paused", "deferred", "blocked", "canceled"}),
@@ -431,11 +438,21 @@ def queue_status(conn: sqlite3.Connection | None) -> dict[str, Any]:
         WHERE state = 'running' AND lease_expires_at != '' AND lease_expires_at <= ?""",
         (now_iso,),
     ).fetchone()[0]
+    reconciliation_required = db.execute(
+        """SELECT COUNT(*) FROM processing_jobs
+        WHERE state = 'blocked'
+          AND blocked_reason IN (
+              'lease_expired_reconciliation_required',
+              'external_outcome_uncertain',
+              'cancellation_unconfirmed'
+          )"""
+    ).fetchone()[0]
     return {
         "total": total,
         "active": active,
         "eligible_now": eligible_now,
         "expired_leases": expired_leases,
+        "reconciliation_required": reconciliation_required,
         "by_state": counts,
     }
 
@@ -569,12 +586,249 @@ def retry_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = F
     """Explicitly re-queue a failed, canceled, retry_wait, or blocked job (never grants new auth)."""
     db = require_queue_schema(conn)
     job = get_job(db, job_id)
+    if job["state"] == "blocked" and job["blocked_reason"] in RECONCILIATION_REASONS:
+        raise RequestError(
+            f"Job '{job_id}' requires explicit reconciliation ({job['blocked_reason']}) "
+            "before retry. Run 'akb queue reconcile <job-id>' first.",
+            "reconciliation_required",
+        )
     if job["state"] not in RETRYABLE_STATES:
         raise RequestError(
             f"Retry is not permitted for job '{job_id}' in state '{job['state']}'.",
             "retry_not_permitted",
         )
     return _transition(db, job_id, "queued", dry_run=dry_run, clear_error=True, reset_eligible=True)
+
+
+def reconcile_job(
+    conn: sqlite3.Connection | None,
+    job_id: str,
+    *,
+    resolution: str = "requeue",
+    confirm_stopped: bool = False,
+    note: str = "",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Inspect and explicitly reconcile a blocked/uncertain job after verifying prior execution."""
+    db = require_queue_schema(conn)
+    if resolution not in {"requeue", "fail", "cancel"}:
+        raise RequestError("Resolution must be one of: requeue, fail, cancel.", "invalid_request")
+    job = get_job(db, job_id)
+    needs_recon = (
+        job["state"] == "blocked" and job["blocked_reason"] in RECONCILIATION_REASONS
+    ) or (
+        job["state"] == "running"
+        and bool(job["lease_expires_at"])
+        and job["lease_expires_at"] <= now()
+    )
+    if not needs_recon:
+        raise RequestError(
+            f"Job '{job_id}' (state='{job['state']}', blocked_reason='{job['blocked_reason']}') "
+            "does not require lease/execution reconciliation.",
+            "reconciliation_not_required",
+        )
+    uncertain_dispatches: list[dict[str, Any]] = []
+    checkpoints: list[dict[str, Any]] = []
+    if checkpointed(db):
+        uncertain_dispatches = [
+            dict(r)
+            for r in db.execute(
+                """SELECT id, attempt_id, operation, provider_id, model_id, status, quota_uncertain, created_at
+                FROM job_dispatch_markers
+                WHERE job_id = ? AND (status IN ('dispatched', 'uncertain') OR quota_uncertain = 1)
+                ORDER BY created_at DESC""",
+                (job_id,),
+            ).fetchall()
+        ]
+        checkpoints = [
+            dict(r)
+            for r in db.execute(
+                """SELECT stage, status, artifact_path, completed_at, error_code
+                FROM job_checkpoints WHERE job_id = ? ORDER BY completed_at ASC""",
+                (job_id,),
+            ).fetchall()
+        ]
+    warnings: list[str] = [
+        "AKB cannot programmatically prove an external process or remote request stopped."
+    ]
+    if uncertain_dispatches:
+        warnings.append(
+            f"{len(uncertain_dispatches)} external operation dispatch marker(s) have uncertain "
+            "completion or quota consumption."
+        )
+    diagnosis = {
+        "job_id": job_id,
+        "source_id": job["source_id"],
+        "previous_state": job["state"],
+        "blocked_reason": job["blocked_reason"],
+        "execution_status": "unknown_external_process",
+        "proposed_resolution": resolution,
+        "uncertain_external_dispatches": uncertain_dispatches,
+        "checkpoints": checkpoints,
+        "warnings": warnings,
+    }
+    if dry_run:
+        return {"dry_run": True, **diagnosis}
+    if not confirm_stopped:
+        raise RequestError(
+            "Explicit owner confirmation (--confirm-stopped) is required to reconcile a job "
+            "whose previous execution cannot be programmatically proven stopped.",
+            "reconciliation_confirmation_required",
+        )
+    target_state = {"requeue": "queued", "fail": "failed", "cancel": "canceled"}[resolution]
+    stamp = now()
+    summary = sanitize_error(f"Reconciled ({resolution})" + (f": {note}" if note.strip() else ""))
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        if job["state"] == "running":
+            reclaim_expired_leases(db, now_iso=stamp)
+        if checkpointed(db):
+            db.execute(
+                """UPDATE job_dispatch_markers
+                SET status = 'uncertain', quota_uncertain = 1, updated_at = ?
+                WHERE job_id = ? AND status = 'dispatched'""",
+                (stamp, job_id),
+            )
+        db.execute(
+            """UPDATE processing_jobs
+            SET state = ?, updated_at = ?, eligible_at = ?,
+                owner_id = '', lease_token = '', lease_expires_at = '',
+                cancel_requested = 0, blocked_reason = '',
+                last_error_code = ?, last_error_summary = ?
+            WHERE id = ?""",
+            (
+                target_state,
+                stamp,
+                stamp,
+                "" if target_state == "queued" else "reconciled",
+                "" if target_state == "queued" else summary,
+                job_id,
+            ),
+        )
+        db.execute("COMMIT")
+    except sqlite3.IntegrityError:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise RequestError(
+            f"Another active job already exists for source '{job['source_id']}' ({job['job_type']}).",
+            "duplicate_active_job",
+        ) from None
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    return {"dry_run": False, **diagnosis, "job": get_job(db, job_id)}
+
+
+def verify_active_ownership(
+    conn: sqlite3.Connection | None,
+    job_id: str,
+    owner_id: str,
+    lease_token: str,
+    *,
+    now_iso: str | None = None,
+    check_cancel: bool = True,
+) -> dict[str, Any]:
+    """Fencing check verifying this worker still holds a valid non-expired lease (and no cancel)."""
+    db = require_queue_schema(conn)
+    stamp = now_iso or now()
+    row = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+    if row is None:
+        raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
+    if (
+        row["state"] != "running"
+        or row["owner_id"] != owner_id
+        or row["lease_token"] != lease_token
+    ):
+        raise RequestError(
+            f"Ownership lost for job '{job_id}'; publication fenced.", "job_ownership_mismatch"
+        )
+    if row["lease_expires_at"] and row["lease_expires_at"] <= stamp:
+        raise RequestError(
+            f"Worker lease expired for job '{job_id}'; publication fenced.",
+            "job_ownership_mismatch",
+        )
+    if check_cancel and bool(row["cancel_requested"]):
+        raise RequestError(
+            f"Cancellation requested for job '{job_id}'; halting before publication.",
+            "cancellation_requested",
+        )
+    return _row_to_job(row)
+
+
+def claim_job_by_id(
+    conn: sqlite3.Connection | None,
+    job_id: str,
+    owner_id: str,
+    *,
+    lease_seconds: int = 300,
+    now_iso: str | None = None,
+) -> dict[str, Any]:
+    """Atomically claim one explicitly targeted eligible job without bypassing state guards."""
+    db = require_queue_schema(conn)
+    if not owner_id.strip():
+        raise RequestError("owner_id must be nonempty.", "invalid_request")
+    stamp = now_iso or now()
+    lease_expires = _utc_after(lease_seconds, base=stamp)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        reclaim_expired_leases(db, now_iso=stamp)
+        row = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            db.execute("ROLLBACK")
+            raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
+        if row["state"] == "blocked" and row["blocked_reason"] in RECONCILIATION_REASONS:
+            db.execute("ROLLBACK")
+            raise RequestError(
+                f"Job '{job_id}' requires reconciliation ({row['blocked_reason']}) before execution.",
+                "reconciliation_required",
+            )
+        if row["state"] == "running":
+            db.execute("ROLLBACK")
+            raise RequestError(
+                f"Job '{job_id}' is already claimed and running.", "job_already_claimed"
+            )
+        if row["state"] not in CLAIMABLE_STATES or row["eligible_at"] > stamp:
+            db.execute("ROLLBACK")
+            raise RequestError(
+                f"Job '{job_id}' is not eligible for execution (state='{row['state']}').",
+                "job_not_eligible",
+            )
+        lease_token = uuid.uuid4().hex
+        attempt_num = row["attempts"] + 1
+        attempt_id = f"att-{uuid.uuid4().hex[:24]}"
+        db.execute(
+            """UPDATE processing_jobs
+            SET state = 'running', updated_at = ?, attempts = ?,
+                owner_id = ?, lease_token = ?, lease_expires_at = ?, cancel_requested = 0
+            WHERE id = ? AND state IN ('queued','deferred','retry_wait')""",
+            (stamp, attempt_num, owner_id, lease_token, lease_expires, job_id),
+        )
+        db.execute(
+            """INSERT INTO processing_attempts (
+                id, job_id, attempt_number, owner_id, lease_token, started_at, outcome
+            ) VALUES (?, ?, ?, ?, ?, ?, 'running')""",
+            (attempt_id, job_id, attempt_num, owner_id, lease_token, stamp),
+        )
+        updated = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+        db.execute("COMMIT")
+        return {
+            "job": _row_to_job(updated),
+            "attempt_id": attempt_id,
+            "attempt_number": attempt_num,
+            "lease_token": lease_token,
+            "lease_expires_at": lease_expires,
+        }
+    except sqlite3.OperationalError as exc:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            raise RequestError("Database is busy; retry shortly.", "database_busy") from None
+        raise
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
 
 
 def reclaim_expired_leases(conn: sqlite3.Connection, *, now_iso: str | None = None) -> list[str]:

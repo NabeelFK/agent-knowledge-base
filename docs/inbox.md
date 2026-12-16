@@ -2,7 +2,7 @@
 
 AKB includes a local SQLite-backed persistent inbox (`akb inbox`) and durable processing job queue (`akb queue`) built directly into `state.sqlite3` (schema version 5) with zero external queue dependencies.
 
-> **Current scope (Phase 8.1)**: This layer provides durable submission, immutable local file staging, deduplication, job persistence, priority/pause/resume/cancel/retry management, and atomic worker claim/lease contracts. Automatic worker execution (`queue run`), pipeline checkpointing, provider-aware scheduling, continuous background monitoring, and MCP queue exposure belong to later Phase 8 stages (8.2–8.5).
+> **Current scope (Phase 8.1–8.2)**: AKB provides durable submission, immutable local file staging, deduplication, job persistence, priority/pause/resume/cancel/retry management, atomic worker leases with background heartbeat renewal, stale-worker publication fencing, durable stage checkpoints (`schema_version = 6`), external dispatch-intent markers, explicit expired-lease reconciliation, and bounded manual queue execution (`akb queue run`). Provider-aware scheduling/cooldowns, continuous background monitoring (`queue watch`), MCP queue mutations, and mobile capture belong to later Phase 8–9 stages (8.3–8.5, 9).
 
 ## Relationship to existing AKB state
 
@@ -25,8 +25,17 @@ Supported states: `queued`, `deferred`, `running`, `paused`, `retry_wait`, `bloc
 - **Worker ownership & expired lease reconciliation contract**:
   - An expired lease does **not** prove the previous worker or external subprocess has stopped.
   - `reclaim_expired_leases(...)` (also invoked inside `claim_next_job(...)` under `BEGIN IMMEDIATE`) transitions expired `running` jobs to `blocked` (`blocked_reason = "lease_expired_reconciliation_required"`), clears `owner_id`/`lease_token`/`lease_expires_at`, and marks the interrupted attempt `lease_expired`.
-  - Expired jobs are **never** automatically redispatched; Phase 8.2 workers must verify prior execution stopped and reconcile any partial side effects before an explicit `akb queue retry <job-id>` transitions the job from `blocked` to `queued`.
-  - `renew_lease(...)` and `complete_attempt(...)` verify exact `(owner_id, lease_token)` **and** reject calls once `lease_expires_at` has passed (`job_ownership_mismatch`), preventing late mutations by a stale worker even before reclamation runs.
+  - Expired jobs are **never** automatically redispatched, and ordinary `akb queue retry <job-id>` refuses reconciliation-required jobs (`reconciliation_required`).
+  - Run `akb queue reconcile <job-id> --dry-run` to inspect checkpoints and any uncertain external dispatch markers (`job_dispatch_markers`), then explicitly confirm prior execution stopped with `akb queue reconcile <job-id> --confirm-stopped --resolution requeue|fail|cancel`. Live reconciliation acquires `processor_lock(config.workspace)` so it cannot unblock a job while an active worker holds the workspace lock.
+  - During `akb queue run`, a background heartbeat thread renews the active lease via its own SQLite connection (never holding a write lock across processing) and polls `cancel_requested`. `verify_active_ownership(...)` fences pipeline boundaries—including immediately before `store_record` (`knowledge.json`/`review.json`), before every external provider dispatch, and before derived SQLite/FTS/note publication—and `renew_lease(...)`/`complete_attempt(...)` reject stale or expired leases (`job_ownership_mismatch`).
+
+## Manual queue execution, checkpoints, and recovery (Phase 8.2)
+
+- **Bounded execution**: `akb queue run` executes at most `inbox.default_run_limit` (`3`) eligible jobs by default (override with `--limit N` or target one eligible job with `--job <job-id>`, which never bypasses pause, cancel, or reconciliation guards). Direct CLI concurrency is protected by `processor_lock(config.workspace)`. `reassess` jobs remain handled by `akb reassess` (`unsupported_operation` in Phase 8.2; deferred to Phase 8.3).
+- **Durable checkpoints (`job_checkpoints`)**: Records metadata and SHA-256 artifact references (never raw transcripts, OCR, images, or knowledge text) across `source_validated`, `staged_verified`, `provider_authorized` (historical readiness metadata only—never a reusable permission grant), `evidence_extracted`, `knowledge_published`, and `derived_finalized`.
+- **Validation & invalidation**: `validate_checkpoint(...)` verifies artifact existence, SHA-256 integrity, source payload digest, stage-specific config/provider/model fingerprint, pipeline schema version, and dependency validity. If `knowledge_published` is valid and `derived_finalized` previously failed (`finalization_failed`, distinguishable from extraction failure), recovery resumes directly at `derived_finalized` without repeating synthesis or inference.
+- **Per-operation external dispatch uncertainty (`job_dispatch_markers`)**: Records non-secret dispatch-intent markers per individual external provider request (`external_relevance`, `external_vision`, `external_synthesis`) and media acquisition (`media_acquisition`), while re-checking live authorization before every external call. Local `ollama` calls are never recorded as billable external dispatch markers. Interrupted or failed external calls mark `quota_uncertain = 1` and block the job (`external_outcome_uncertain`) for explicit reconciliation. AKB does not claim exactly-once external execution.
+- **Reprocessing**: Failed reprocessing never overwrites existing completed `knowledge.json`. Normal cached reprocessing reuses valid model/evidence caches; pass `--fresh` to repeat model inference.
 
 ## Local file staging and crash consistency
 
@@ -64,6 +73,12 @@ akb queue resume <job-id>
 akb queue cancel <job-id>
 akb queue retry <job-id>
 akb queue attempts <job-id> --json
+akb queue checkpoints <job-id> --json
+akb queue reconcile <job-id> --dry-run --json
+akb queue reconcile <job-id> --confirm-stopped --resolution requeue --json
+akb queue run --dry-run --json
+akb queue run --limit 1 --no-download --write-note --json
+akb queue run --job <job-id> --json
 ```
 
 - `--dry-run` and read-only inspection commands (`inbox list|get|stats`, `queue list|get|status|attempts`) never create or migrate a database, stage files, contact external networks, or initialize intelligence providers.
@@ -76,6 +91,8 @@ akb queue attempts <job-id> --json
 - `inbox.default_max_attempts` (`3`, `1–10`, sensitive)
 - `inbox.default_list_limit` (`50`, `1–500`)
 - `inbox.lease_seconds` (`300`, `10–3600`, sensitive)
+- `inbox.default_run_limit` (`3`, `1–20`)
+- `inbox.lease_renew_seconds` (`60`, `5–600`, sensitive; validated to satisfy `lease_renew_seconds * 2 <= lease_seconds`)
 
 ## Authorization boundaries and provider compatibility
 

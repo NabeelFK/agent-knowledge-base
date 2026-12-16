@@ -117,13 +117,15 @@ class RetentionConfig:
 
 @dataclass(frozen=True)
 class InboxConfig:
-    """Durable inbox and processing queue defaults (Phase 8.1)."""
+    """Durable inbox and processing queue defaults (Phase 8.1–8.2)."""
 
     default_priority: int = 50
     max_submission_bytes: int = 10 * 1024 * 1024
     default_max_attempts: int = 3
     default_list_limit: int = 50
     lease_seconds: int = 300
+    default_run_limit: int = 3
+    lease_renew_seconds: int = 60
 
 
 @dataclass(frozen=True)

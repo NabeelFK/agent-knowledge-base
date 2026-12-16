@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
-from akb import inbox, queue_service
+from akb import inbox, queue_service, queue_worker
 from akb.config import Config
 from akb.errors import RequestError
 from akb.queries import add_json, emit
-from akb.storage import database
+from akb.storage import database, processor_lock
 
 
 def add_inbox_parsers(commands) -> None:
@@ -82,7 +83,57 @@ def add_inbox_parsers(commands) -> None:
     q_att = q_actions.add_parser("attempts", help="Show processing attempt history for a job")
     q_att.add_argument("job_id", help="Stable job ID (job-...)")
 
-    add_json(q_list, q_get, q_status, q_prio, q_att)
+    q_chk = q_actions.add_parser(
+        "checkpoints", help="Show durable stage checkpoints and dispatch markers for a job"
+    )
+    q_chk.add_argument("job_id", help="Stable job ID (job-...)")
+
+    q_rec = q_actions.add_parser(
+        "reconcile",
+        help="Inspect and explicitly reconcile a blocked job with uncertain prior execution",
+    )
+    q_rec.add_argument("job_id", help="Stable job ID (job-...)")
+    q_rec.add_argument(
+        "--resolution",
+        choices=["requeue", "fail", "cancel"],
+        default="requeue",
+        help="Target resolution after confirming prior execution stopped",
+    )
+    q_rec.add_argument(
+        "--confirm-stopped",
+        action="store_true",
+        help="Explicitly confirm you verified prior execution stopped",
+    )
+    q_rec.add_argument("--note", default="", help="Optional reconciliation audit note")
+    q_rec.add_argument(
+        "--dry-run", action="store_true", help="Inspect reconciliation without changes"
+    )
+
+    q_run = q_actions.add_parser(
+        "run", help="Manually execute a bounded batch of eligible queue jobs"
+    )
+    q_run.add_argument(
+        "--limit", type=int, help="Maximum jobs to execute in this run (default from config, 1-50)"
+    )
+    q_run.add_argument("--job", dest="job_id", help="Execute one specific eligible job ID")
+    q_run.add_argument(
+        "--no-download",
+        action="store_true",
+        help="Use only existing cached media/evidence without network media downloads",
+    )
+    q_run.add_argument(
+        "--write-note", action="store_true", help="Generate or update Markdown notes in the vault"
+    )
+    q_run.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Repeat model inference instead of reusing model caches",
+    )
+    q_run.add_argument(
+        "--dry-run", action="store_true", help="Plan eligible jobs without claiming or executing"
+    )
+
+    add_json(q_list, q_get, q_status, q_prio, q_att, q_chk, q_rec, q_run)
 
 
 def inbox_command(config: Config, args: argparse.Namespace) -> int:
@@ -184,7 +235,52 @@ def inbox_command(config: Config, args: argparse.Namespace) -> int:
 
 def queue_command(config: Config, args: argparse.Namespace) -> int:
     action = args.queue_action
-    readonly = action in {"list", "get", "status", "attempts"} or bool(
+    if action == "run":
+
+        def _progress(event: dict) -> None:
+            if not args.json:
+                tag = "reused" if event.get("reused") else event.get("status", "")
+                print(
+                    f"[{event['job_id']}] {event['source_id']} :: {event['stage']} ({tag})",
+                    file=sys.stderr,
+                )
+
+        result = queue_worker.run_queue(
+            config,
+            limit=args.limit,
+            job_id=args.job_id,
+            no_download=args.no_download,
+            write_note=args.write_note,
+            fresh=args.fresh,
+            dry_run=args.dry_run,
+            on_progress=_progress,
+        )
+        if args.json:
+            emit(result)
+        elif args.dry_run:
+            print(
+                f"Dry-run queue plan: eligible={result['eligible_count']} "
+                f"selected={len(result['selected'])} mode={result['intelligence_mode']}"
+            )
+            for item in result["selected"]:
+                print(
+                    f"  {item['job_id']}  {item['job_type']}  source={item['source_id']}  "
+                    f"p={item['priority']}  blocked={item['blocked_conditions']}"
+                )
+        else:
+            print(
+                f"Queue run processed={result['processed']}/{result['limit']} "
+                f"in {result['elapsed_s']}s (worker={result['worker_id']})"
+            )
+            for item in result["results"]:
+                j = item["job"]
+                print(
+                    f"  {j['id']}  state={j['state']}  outcome={item['outcome']}  "
+                    f"source={j['source_id']}"
+                )
+        return 0
+
+    readonly = action in {"list", "get", "status", "attempts", "checkpoints"} or bool(
         getattr(args, "dry_run", False)
     )
     with database(config.database, readonly=readonly) as conn:
@@ -226,7 +322,8 @@ def queue_command(config: Config, args: argparse.Namespace) -> int:
             else:
                 print(
                     f"Queue total={result['total']} active={result['active']} "
-                    f"eligible_now={result['eligible_now']} expired_leases={result['expired_leases']}"
+                    f"eligible_now={result['eligible_now']} expired_leases={result['expired_leases']} "
+                    f"reconciliation_required={result['reconciliation_required']}"
                 )
                 for st, n in result["by_state"].items():
                     if n:
@@ -243,6 +340,60 @@ def queue_command(config: Config, args: argparse.Namespace) -> int:
                         f"  #{att['attempt_number']}  {att['outcome']}  owner={att['owner_id']}  "
                         f"started={att['started_at']}"
                     )
+            return 0
+        if action == "checkpoints":
+            result = queue_worker.list_checkpoints(conn, args.job_id)
+            if args.json:
+                emit(result)
+            else:
+                print(
+                    f"Checkpoints for {result['job_id']} (source={result['source_id']}): "
+                    f"{len(result['checkpoints'])}"
+                )
+                for chk in result["checkpoints"]:
+                    print(
+                        f"  {chk['stage']}  {chk['status']}  artifact={chk['artifact_path'] or '-'}"
+                    )
+                if result["dispatch_markers"]:
+                    print(f"Dispatch markers: {len(result['dispatch_markers'])}")
+                    for dsp in result["dispatch_markers"]:
+                        print(
+                            f"  {dsp['id']}  {dsp['operation']}  status={dsp['status']}  "
+                            f"quota_uncertain={bool(dsp['quota_uncertain'])}"
+                        )
+            return 0
+        if action == "reconcile":
+            if not args.dry_run:
+                with processor_lock(config.workspace):
+                    result = queue_service.reconcile_job(
+                        conn,
+                        args.job_id,
+                        resolution=args.resolution,
+                        confirm_stopped=args.confirm_stopped,
+                        note=args.note,
+                        dry_run=False,
+                    )
+            else:
+                result = queue_service.reconcile_job(
+                    conn,
+                    args.job_id,
+                    resolution=args.resolution,
+                    confirm_stopped=args.confirm_stopped,
+                    note=args.note,
+                    dry_run=True,
+                )
+            if args.json:
+                emit(result)
+            elif args.dry_run:
+                print(
+                    f"Dry-run reconcile {result['job_id']}: state={result['previous_state']} "
+                    f"reason={result['blocked_reason']} proposed={result['proposed_resolution']}"
+                )
+                for w in result["warnings"]:
+                    print(f"  WARNING: {w}")
+            else:
+                j = result["job"]
+                print(f"Reconciled {j['id']} -> state={j['state']}")
             return 0
         if action == "priority":
             result = queue_service.set_priority(
