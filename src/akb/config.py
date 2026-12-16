@@ -116,6 +116,17 @@ class RetentionConfig:
 
 
 @dataclass(frozen=True)
+class InboxConfig:
+    """Durable inbox and processing queue defaults (Phase 8.1)."""
+
+    default_priority: int = 50
+    max_submission_bytes: int = 10 * 1024 * 1024
+    default_max_attempts: int = 3
+    default_list_limit: int = 50
+    lease_seconds: int = 300
+
+
+@dataclass(frozen=True)
 class Config:
     workspace: Path
     vault: Path | None = None
@@ -135,6 +146,7 @@ class Config:
     intelligence: IntelligenceConfig = IntelligenceConfig()
     visual_references: int = 6
     retention: RetentionConfig = RetentionConfig()
+    inbox: InboxConfig = InboxConfig()
 
     @property
     def database(self) -> Path:
@@ -210,6 +222,7 @@ def config_from_settings(values: dict) -> Config:
         intelligence=IntelligenceConfig(**section("intelligence")),
         visual_references=values["visuals.max_per_source"],
         retention=retention,
+        inbox=InboxConfig(**section("inbox")),
     )
 
 

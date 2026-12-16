@@ -986,11 +986,13 @@ class MigrationTests(SearchCase):
         conn.close()
         self.akb("sync")
         conn = sqlite3.connect(self.config.database)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
-        self.assertEqual(
-            {name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in tables}, before
-        )
-        conn.close()
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(
+                {name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in tables}, before
+            )
+        finally:
+            conn.close()
         self.assertEqual(len(self.ids("menu")), 2)
 
     def test_failed_upgrade_leaves_the_database_as_it_was(self):

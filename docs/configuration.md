@@ -91,6 +91,7 @@ The optional download uses `ggml-small.en.bin` at revision `c521a4b02f422512d734
 
 ## Frames and storage
 
+- `[inbox]` configures Phase 8.1 durable inbox and queue defaults: `default_priority` (`50`, `0–100`), `max_submission_bytes` (`10 MiB`, sensitive), `default_max_attempts` (`3`, `1–10`), `default_list_limit` (`50`, `1–500`), and `lease_seconds` (`300`, sensitive). [Persistent inbox and queue](inbox.md)
 - `[visuals].max_per_source` limits the frames kept for notes. It accepts 0 to 24 and defaults to 6.
 - `[retention]` sets a period for `video`, `audio`, `frames`, `checkpoints`, `visuals`, `evidence` and `knowledge`. Use `"keep"` or a number of days such as `"30d"`. `video` also accepts `"discard"`, which is its default. The periods apply only when you run `akb clean --policy`. [What each category affects](knowledge.md#free-disk-space)
 

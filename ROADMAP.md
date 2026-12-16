@@ -7,6 +7,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 ## Available now
 
 **Importing and media**
+- Durable local inbox and SQLite processing queue (`akb inbox`, `akb queue`) with atomic file staging, deduplication, priority/pause/resume/cancel/retry management, and atomic worker leases (`docs/inbox.md`)
 - Shared source adapter and unified ingestion architecture (`akb sources adapters|detect|add|resolve|acquire|attach-images`) for Instagram, TikTok, GitHub, and public web references
 - Instagram saved posts and collections from an official export, plus individual Instagram URL ingestion with automatic deduplication
 - Official TikTok saved-content exports (JSON, TXT, safe ZIP; favorites separated from likes), individual TikTok URLs, short-URL reconciliation, and public TikTok video processing

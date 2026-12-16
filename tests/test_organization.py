@@ -396,4 +396,4 @@ class OrganizationMigrationTests(OrganizationCase):
             self.rows("SELECT identity FROM collections"), [{"identity": "platform-id"}]
         )
         with database(self.config.database, readonly=True) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)

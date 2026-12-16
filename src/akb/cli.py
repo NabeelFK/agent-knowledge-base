@@ -13,6 +13,7 @@ from akb.config import Config, load_config
 from akb.config_cli import add_config_parser, config_command
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import parse_export
+from akb.inbox_cli import add_inbox_parsers, inbox_command, queue_command
 from akb.intelligence.ocr import invoke
 from akb.intelligence.ollama import Ollama
 from akb.intelligence.pipeline import run_source, selected
@@ -150,6 +151,7 @@ def parser() -> argparse.ArgumentParser:
     add_permissions_parser(commands)
     add_agents_parser(commands)
     add_providers_parser(commands)
+    add_inbox_parsers(commands)
     commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
@@ -477,6 +479,10 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
         return permissions_command(config, args)
     elif args.command == "providers":
         return providers_command(config, args)
+    elif args.command == "inbox":
+        return inbox_command(config, args)
+    elif args.command == "queue":
+        return queue_command(config, args)
     elif args.command == "retry":
         with processor_lock(config.workspace), database(config.database) as connection, connection:
             cursor = connection.execute(

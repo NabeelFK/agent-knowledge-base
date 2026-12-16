@@ -1,0 +1,784 @@
+"""Durable SQLite-backed processing job queue, state machine, and atomic lease contract."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from akb.config import Config
+from akb.errors import RequestError
+from akb.intelligence.providers import intelligence_mode
+from akb.storage import json_text, now, queued
+
+JOB_STATES = (
+    "queued",
+    "deferred",
+    "running",
+    "paused",
+    "retry_wait",
+    "blocked",
+    "completed",
+    "failed",
+    "canceled",
+)
+ACTIVE_STATES = frozenset({"queued", "deferred", "running", "paused", "retry_wait", "blocked"})
+CLAIMABLE_STATES = frozenset({"queued", "deferred", "retry_wait"})
+RETRYABLE_STATES = frozenset({"failed", "canceled", "retry_wait", "blocked"})
+TERMINAL_STATES = frozenset({"completed"})
+JOB_TYPES = frozenset({"extract", "reprocess", "ingest_file", "reassess"})
+
+ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
+    "queued": frozenset({"running", "paused", "deferred", "blocked", "canceled"}),
+    "deferred": frozenset({"queued", "running", "paused", "blocked", "canceled"}),
+    "running": frozenset({"completed", "retry_wait", "blocked", "failed", "canceled"}),
+    "paused": frozenset({"queued", "canceled"}),
+    "retry_wait": frozenset({"queued", "running", "paused", "blocked", "canceled"}),
+    "blocked": frozenset({"queued", "paused", "canceled"}),
+    "failed": frozenset({"queued"}),
+    "canceled": frozenset({"queued"}),
+    "completed": frozenset(),
+}
+
+_SECRET_PATTERN = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|Bearer\s+[A-Za-z0-9._-]+|ghp_[A-Za-z0-9]{16,})",
+    re.I,
+)
+
+
+def sanitize_error(message: str, *, max_len: int = 240) -> str:
+    """Strip control characters, potential credential patterns, and bound persisted error text."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(message or "")).strip()
+    cleaned = _SECRET_PATTERN.sub("[redacted]", cleaned)
+    return cleaned[:max_len]
+
+
+def require_queue_schema(conn: sqlite3.Connection | None) -> sqlite3.Connection:
+    if conn is None:
+        raise RequestError(
+            "Workspace database does not exist yet. Submit an item or initialize the workspace first.",
+            "workspace_unavailable",
+        )
+    if not queued(conn):
+        raise RequestError(
+            "Workspace database requires schema migration (v5) for inbox and queue persistence. "
+            "Run a writable inbox or queue command to upgrade additively.",
+            "migration_required",
+        )
+    return conn
+
+
+def config_routing_fingerprint(config: Config) -> str:
+    """Non-secret fingerprint of effective intelligence mode and routing (zero credentials)."""
+    mode = intelligence_mode(config)
+    basis = json_text(
+        {
+            "mode": mode["mode"],
+            "operations": mode["operations"],
+            "fallback": mode["fallback"],
+            "vision": config.intelligence.vision,
+        }
+    )
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
+
+
+def _utc_after(seconds: int, *, base: str | None = None) -> str:
+    if base:
+        dt = datetime.fromisoformat(base.replace("Z", "+00:00")).astimezone(timezone.utc)
+    else:
+        dt = datetime.now(timezone.utc)
+    return (dt + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+
+
+def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "source_id": row["source_id"],
+        "submission_id": row["submission_id"],
+        "job_type": row["job_type"],
+        "requested_operation": row["requested_operation"],
+        "state": row["state"],
+        "priority": row["priority"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "eligible_at": row["eligible_at"],
+        "attempts": row["attempts"],
+        "max_attempts": row["max_attempts"],
+        "last_error_code": row["last_error_code"],
+        "last_error_summary": row["last_error_summary"],
+        "blocked_reason": row["blocked_reason"],
+        "cancel_requested": bool(row["cancel_requested"]),
+        "owner_id": row["owner_id"],
+        "lease_expires_at": row["lease_expires_at"],
+        "config_fingerprint": row["config_fingerprint"],
+        "outcome_summary": row["outcome_summary"],
+    }
+
+
+def _row_to_attempt(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "job_id": row["job_id"],
+        "attempt_number": row["attempt_number"],
+        "owner_id": row["owner_id"],
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "outcome": row["outcome"],
+        "error_code": row["error_code"],
+        "error_summary": row["error_summary"],
+    }
+
+
+def _validate_priority(priority: int) -> int:
+    if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 100:
+        raise RequestError("Priority must be an integer between 0 and 100.", "invalid_request")
+    return priority
+
+
+def _find_completed_source_job(
+    db: sqlite3.Connection, source_id: str, job_type: str
+) -> sqlite3.Row | None:
+    """Return a completed job row if this source already completed normal extraction/ingestion."""
+    if job_type == "reprocess":
+        return None
+    done_job = db.execute(
+        """SELECT * FROM processing_jobs
+        WHERE source_id = ? AND job_type = ? AND state = 'completed'
+        ORDER BY updated_at DESC, id DESC LIMIT 1""",
+        (source_id, job_type),
+    ).fetchone()
+    if done_job is not None:
+        return done_job
+    return None
+
+
+def _source_has_completed_knowledge(db: sqlite3.Connection, source_id: str) -> bool:
+    row = db.execute(
+        "SELECT 1 FROM records WHERE source_id = ? AND status = 'complete' LIMIT 1",
+        (source_id,),
+    ).fetchone()
+    return row is not None
+
+
+def _enqueue_job_in_tx(
+    db: sqlite3.Connection,
+    config: Config,
+    source_id: str,
+    *,
+    submission_id: str = "",
+    job_type: str = "extract",
+    requested_operation: str = "extract",
+    priority: int | None = None,
+    max_attempts: int | None = None,
+    eligible_at: str | None = None,
+) -> dict[str, Any]:
+    """Enqueue or reuse a durable job inside the caller's active SQLite transaction."""
+    if job_type not in JOB_TYPES:
+        raise RequestError(f"Unsupported job type '{job_type}'.", "invalid_request")
+    prio = _validate_priority(config.inbox.default_priority if priority is None else priority)
+    attempts_cap = config.inbox.default_max_attempts if max_attempts is None else max_attempts
+    if (
+        isinstance(attempts_cap, bool)
+        or not isinstance(attempts_cap, int)
+        or not 1 <= attempts_cap <= 10
+    ):
+        raise RequestError("max_attempts must be between 1 and 10.", "invalid_request")
+    stamp = now()
+    eligible = eligible_at or stamp
+    initial_state = "deferred" if eligible > stamp else "queued"
+    fp = config_routing_fingerprint(config)
+
+    existing = db.execute(
+        """SELECT * FROM processing_jobs
+        WHERE source_id = ? AND job_type = ?
+          AND state IN ('queued','deferred','running','paused','retry_wait','blocked')""",
+        (source_id, job_type),
+    ).fetchone()
+    if existing is not None:
+        if prio > existing["priority"]:
+            db.execute(
+                "UPDATE processing_jobs SET priority = ?, updated_at = ? WHERE id = ?",
+                (prio, stamp, existing["id"]),
+            )
+            existing = db.execute(
+                "SELECT * FROM processing_jobs WHERE id = ?", (existing["id"],)
+            ).fetchone()
+        return {"dry_run": False, "action": "reused_active_job", "job": _row_to_job(existing)}
+
+    if job_type != "reprocess":
+        completed_job = _find_completed_source_job(db, source_id, job_type)
+        if completed_job is not None or _source_has_completed_knowledge(db, source_id):
+            return {
+                "dry_run": False,
+                "action": "already_completed",
+                "job": _row_to_job(completed_job) if completed_job is not None else None,
+            }
+
+    job_id = f"job-{uuid.uuid4().hex[:24]}"
+    try:
+        db.execute(
+            """INSERT INTO processing_jobs (
+                id, source_id, submission_id, job_type, requested_operation,
+                state, priority, created_at, updated_at, eligible_at,
+                attempts, max_attempts, config_fingerprint
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+            (
+                job_id,
+                source_id,
+                submission_id,
+                job_type,
+                requested_operation,
+                initial_state,
+                prio,
+                stamp,
+                stamp,
+                eligible,
+                attempts_cap,
+                fp,
+            ),
+        )
+    except sqlite3.IntegrityError:
+        raise RequestError(
+            f"Another active job already exists for source '{source_id}' ({job_type}).",
+            "duplicate_active_job",
+        ) from None
+    row = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+    return {"dry_run": False, "action": "created_job", "job": _row_to_job(row)}
+
+
+def enqueue_job(
+    conn: sqlite3.Connection | None,
+    config: Config,
+    source_id: str,
+    *,
+    submission_id: str = "",
+    job_type: str = "extract",
+    requested_operation: str = "extract",
+    priority: int | None = None,
+    max_attempts: int | None = None,
+    eligible_at: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Atomically enqueue a durable job or reuse an existing active job for (source_id, job_type)."""
+    if job_type not in JOB_TYPES:
+        raise RequestError(f"Unsupported job type '{job_type}'.", "invalid_request")
+    prio = _validate_priority(config.inbox.default_priority if priority is None else priority)
+    attempts_cap = config.inbox.default_max_attempts if max_attempts is None else max_attempts
+    if (
+        isinstance(attempts_cap, bool)
+        or not isinstance(attempts_cap, int)
+        or not 1 <= attempts_cap <= 10
+    ):
+        raise RequestError("max_attempts must be between 1 and 10.", "invalid_request")
+    stamp = now()
+    eligible = eligible_at or stamp
+    initial_state = "deferred" if eligible > stamp else "queued"
+    fp = config_routing_fingerprint(config)
+
+    if dry_run:
+        existing = None
+        completed_job = None
+        has_completed = False
+        if conn is not None and queued(conn):
+            existing = conn.execute(
+                """SELECT * FROM processing_jobs
+                WHERE source_id = ? AND job_type = ?
+                  AND state IN ('queued','deferred','running','paused','retry_wait','blocked')""",
+                (source_id, job_type),
+            ).fetchone()
+            if existing is None and job_type != "reprocess":
+                completed_job = _find_completed_source_job(conn, source_id, job_type)
+                has_completed = completed_job is not None or _source_has_completed_knowledge(
+                    conn, source_id
+                )
+        if existing is not None:
+            return {
+                "dry_run": True,
+                "action": "would_reuse_active_job",
+                "job": _row_to_job(existing),
+            }
+        if has_completed:
+            return {
+                "dry_run": True,
+                "action": "already_completed",
+                "job": _row_to_job(completed_job) if completed_job is not None else None,
+            }
+        return {
+            "dry_run": True,
+            "action": "would_create_job",
+            "job": {
+                "id": None,
+                "source_id": source_id,
+                "submission_id": submission_id,
+                "job_type": job_type,
+                "requested_operation": requested_operation,
+                "state": initial_state,
+                "priority": prio,
+                "eligible_at": eligible,
+                "max_attempts": attempts_cap,
+                "config_fingerprint": fp,
+            },
+        }
+
+    db = require_queue_schema(conn)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        result = _enqueue_job_in_tx(
+            db,
+            config,
+            source_id,
+            submission_id=submission_id,
+            job_type=job_type,
+            requested_operation=requested_operation,
+            priority=prio,
+            max_attempts=attempts_cap,
+            eligible_at=eligible,
+        )
+        db.execute("COMMIT")
+        return result
+    except sqlite3.OperationalError as exc:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            raise RequestError("Database is busy; retry shortly.", "database_busy") from None
+        raise
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+
+
+def list_jobs(
+    conn: sqlite3.Connection | None,
+    *,
+    state: str | None = None,
+    source_id: str | None = None,
+    job_type: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    db = require_queue_schema(conn)
+    if state is not None and state not in JOB_STATES:
+        raise RequestError(f"Unknown job state '{state}'.", "invalid_request")
+    if job_type is not None and job_type not in JOB_TYPES:
+        raise RequestError(f"Unknown job type '{job_type}'.", "invalid_request")
+    if not 1 <= limit <= 500 or offset < 0:
+        raise RequestError("limit must be 1..500 and offset >= 0.", "invalid_request")
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if state:
+        clauses.append("state = ?")
+        params.append(state)
+    if source_id:
+        clauses.append("source_id = ?")
+        params.append(source_id)
+    if job_type:
+        clauses.append("job_type = ?")
+        params.append(job_type)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    total = db.execute(f"SELECT COUNT(*) FROM processing_jobs{where}", params).fetchone()[0]
+    rows = db.execute(
+        f"""SELECT * FROM processing_jobs{where}
+        ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
+        LIMIT ? OFFSET ?""",
+        [*params, limit, offset],
+    ).fetchall()
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "jobs": [_row_to_job(r) for r in rows],
+    }
+
+
+def get_job(conn: sqlite3.Connection | None, job_id: str) -> dict[str, Any]:
+    db = require_queue_schema(conn)
+    row = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+    if row is None:
+        raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
+    return _row_to_job(row)
+
+
+def job_attempts(conn: sqlite3.Connection | None, job_id: str) -> dict[str, Any]:
+    db = require_queue_schema(conn)
+    job = get_job(db, job_id)
+    rows = db.execute(
+        "SELECT * FROM processing_attempts WHERE job_id = ? ORDER BY attempt_number DESC",
+        (job_id,),
+    ).fetchall()
+    return {"job_id": job["id"], "attempts": [_row_to_attempt(r) for r in rows]}
+
+
+def queue_status(conn: sqlite3.Connection | None) -> dict[str, Any]:
+    db = require_queue_schema(conn)
+    counts = {s: 0 for s in JOB_STATES}
+    for row in db.execute("SELECT state, COUNT(*) AS n FROM processing_jobs GROUP BY state"):
+        counts[row["state"]] = row["n"]
+    total = sum(counts.values())
+    active = sum(counts[s] for s in ACTIVE_STATES)
+    now_iso = now()
+    eligible_now = db.execute(
+        """SELECT COUNT(*) FROM processing_jobs
+        WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?""",
+        (now_iso,),
+    ).fetchone()[0]
+    expired_leases = db.execute(
+        """SELECT COUNT(*) FROM processing_jobs
+        WHERE state = 'running' AND lease_expires_at != '' AND lease_expires_at <= ?""",
+        (now_iso,),
+    ).fetchone()[0]
+    return {
+        "total": total,
+        "active": active,
+        "eligible_now": eligible_now,
+        "expired_leases": expired_leases,
+        "by_state": counts,
+    }
+
+
+def set_priority(
+    conn: sqlite3.Connection | None, job_id: str, priority: int, *, dry_run: bool = False
+) -> dict[str, Any]:
+    db = require_queue_schema(conn)
+    prio = _validate_priority(priority)
+    job = get_job(db, job_id)
+    if job["state"] in TERMINAL_STATES:
+        raise RequestError(
+            f"Cannot change priority of terminal job '{job_id}' ({job['state']}).",
+            "invalid_state_transition",
+        )
+    if dry_run:
+        return {
+            "dry_run": True,
+            "job_id": job_id,
+            "previous_priority": job["priority"],
+            "new_priority": prio,
+        }
+    with db:
+        db.execute(
+            "UPDATE processing_jobs SET priority = ?, updated_at = ? WHERE id = ?",
+            (prio, now(), job_id),
+        )
+    return {"dry_run": False, "job": get_job(db, job_id)}
+
+
+def _transition(
+    conn: sqlite3.Connection | None,
+    job_id: str,
+    target_state: str,
+    *,
+    dry_run: bool = False,
+    clear_error: bool = False,
+    reset_eligible: bool = False,
+) -> dict[str, Any]:
+    db = require_queue_schema(conn)
+    job = get_job(db, job_id)
+    current = job["state"]
+    if target_state not in ALLOWED_TRANSITIONS.get(current, frozenset()):
+        raise RequestError(
+            f"Invalid state transition for job '{job_id}': '{current}' -> '{target_state}'.",
+            "invalid_state_transition",
+        )
+    if target_state in ACTIVE_STATES and current not in ACTIVE_STATES:
+        conflict = db.execute(
+            """SELECT id FROM processing_jobs
+            WHERE source_id = ? AND job_type = ? AND id != ?
+              AND state IN ('queued','deferred','running','paused','retry_wait','blocked')""",
+            (job["source_id"], job["job_type"], job_id),
+        ).fetchone()
+        if conflict is not None:
+            raise RequestError(
+                f"Another active job ('{conflict['id']}') already exists for source "
+                f"'{job['source_id']}' ({job['job_type']}).",
+                "duplicate_active_job",
+            )
+    if dry_run:
+        return {
+            "dry_run": True,
+            "job_id": job_id,
+            "previous_state": current,
+            "new_state": target_state,
+        }
+    stamp = now()
+    sets = ["state = ?", "updated_at = ?"]
+    params: list[Any] = [target_state, stamp]
+    if clear_error:
+        sets.extend(["last_error_code = ''", "last_error_summary = ''", "blocked_reason = ''"])
+    if reset_eligible:
+        sets.append("eligible_at = ?")
+        params.append(stamp)
+    if target_state in {"queued", "paused", "canceled"}:
+        sets.extend(["owner_id = ''", "lease_token = ''", "lease_expires_at = ''"])
+    params.append(job_id)
+    try:
+        with db:
+            db.execute(f"UPDATE processing_jobs SET {', '.join(sets)} WHERE id = ?", params)
+    except sqlite3.IntegrityError:
+        raise RequestError(
+            f"Another active job already exists for source '{job['source_id']}' ({job['job_type']}).",
+            "duplicate_active_job",
+        ) from None
+    return {"dry_run": False, "job": get_job(db, job_id)}
+
+
+def pause_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = False) -> dict:
+    return _transition(conn, job_id, "paused", dry_run=dry_run)
+
+
+def resume_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = False) -> dict:
+    db = require_queue_schema(conn)
+    job = get_job(db, job_id)
+    if job["state"] != "paused":
+        raise RequestError(
+            f"Only paused jobs can be resumed (job '{job_id}' is '{job['state']}').",
+            "invalid_state_transition",
+        )
+    return _transition(db, job_id, "queued", dry_run=dry_run, reset_eligible=True)
+
+
+def cancel_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = False) -> dict:
+    db = require_queue_schema(conn)
+    job = get_job(db, job_id)
+    if job["state"] in TERMINAL_STATES or job["state"] == "canceled":
+        raise RequestError(
+            f"Job '{job_id}' is already '{job['state']}' and cannot be canceled.",
+            "invalid_state_transition",
+        )
+    if job["state"] == "running":
+        if dry_run:
+            return {
+                "dry_run": True,
+                "job_id": job_id,
+                "previous_state": "running",
+                "action": "would_request_cancel",
+            }
+        with db:
+            db.execute(
+                "UPDATE processing_jobs SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+                (now(), job_id),
+            )
+        return {"dry_run": False, "action": "cancel_requested", "job": get_job(db, job_id)}
+    return _transition(db, job_id, "canceled", dry_run=dry_run)
+
+
+def retry_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = False) -> dict:
+    """Explicitly re-queue a failed, canceled, retry_wait, or blocked job (never grants new auth)."""
+    db = require_queue_schema(conn)
+    job = get_job(db, job_id)
+    if job["state"] not in RETRYABLE_STATES:
+        raise RequestError(
+            f"Retry is not permitted for job '{job_id}' in state '{job['state']}'.",
+            "retry_not_permitted",
+        )
+    return _transition(db, job_id, "queued", dry_run=dry_run, clear_error=True, reset_eligible=True)
+
+
+def reclaim_expired_leases(conn: sqlite3.Connection, *, now_iso: str | None = None) -> list[str]:
+    """Move expired running jobs to blocked for explicit reconciliation (never auto-redispatch)."""
+    stamp = now_iso or now()
+    expired = conn.execute(
+        """SELECT * FROM processing_jobs
+        WHERE state = 'running' AND lease_expires_at != '' AND lease_expires_at <= ?""",
+        (stamp,),
+    ).fetchall()
+    reclaimed: list[str] = []
+    for row in expired:
+        conn.execute(
+            """UPDATE processing_attempts
+            SET finished_at = ?, outcome = 'lease_expired',
+                error_code = 'lease_expired',
+                error_summary = 'Worker lease expired; previous execution state is uncertain and requires reconciliation.'
+            WHERE job_id = ? AND lease_token = ? AND outcome = 'running'""",
+            (stamp, row["id"], row["lease_token"]),
+        )
+        conn.execute(
+            """UPDATE processing_jobs
+            SET state = 'blocked', updated_at = ?, owner_id = '', lease_token = '', lease_expires_at = '',
+                blocked_reason = 'lease_expired_reconciliation_required',
+                last_error_code = 'lease_expired',
+                last_error_summary = 'Previous worker lease expired; verify prior execution stopped before retrying.'
+            WHERE id = ?""",
+            (stamp, row["id"]),
+        )
+        reclaimed.append(row["id"])
+    return reclaimed
+
+
+def claim_next_job(
+    conn: sqlite3.Connection | None,
+    owner_id: str,
+    *,
+    lease_seconds: int = 300,
+    now_iso: str | None = None,
+) -> dict[str, Any] | None:
+    """Atomically reclaim expired leases and claim the highest-priority eligible job."""
+    db = require_queue_schema(conn)
+    if not owner_id.strip():
+        raise RequestError("owner_id must be nonempty.", "invalid_request")
+    stamp = now_iso or now()
+    lease_expires = _utc_after(lease_seconds, base=stamp)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        reclaim_expired_leases(db, now_iso=stamp)
+        candidate = db.execute(
+            """SELECT * FROM processing_jobs
+            WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
+            ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
+            LIMIT 1""",
+            (stamp,),
+        ).fetchone()
+        if candidate is None:
+            db.execute("COMMIT")
+            return None
+        lease_token = uuid.uuid4().hex
+        attempt_num = candidate["attempts"] + 1
+        attempt_id = f"att-{uuid.uuid4().hex[:24]}"
+        db.execute(
+            """UPDATE processing_jobs
+            SET state = 'running', updated_at = ?, attempts = ?,
+                owner_id = ?, lease_token = ?, lease_expires_at = ?
+            WHERE id = ? AND state IN ('queued','deferred','retry_wait')""",
+            (stamp, attempt_num, owner_id, lease_token, lease_expires, candidate["id"]),
+        )
+        db.execute(
+            """INSERT INTO processing_attempts (
+                id, job_id, attempt_number, owner_id, lease_token, started_at, outcome
+            ) VALUES (?, ?, ?, ?, ?, ?, 'running')""",
+            (attempt_id, candidate["id"], attempt_num, owner_id, lease_token, stamp),
+        )
+        row = db.execute(
+            "SELECT * FROM processing_jobs WHERE id = ?", (candidate["id"],)
+        ).fetchone()
+        db.execute("COMMIT")
+        return {
+            "job": _row_to_job(row),
+            "attempt_id": attempt_id,
+            "attempt_number": attempt_num,
+            "lease_token": lease_token,
+            "lease_expires_at": lease_expires,
+        }
+    except sqlite3.OperationalError as exc:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            raise RequestError("Database is busy; retry shortly.", "database_busy") from None
+        raise
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+
+
+def renew_lease(
+    conn: sqlite3.Connection | None,
+    job_id: str,
+    owner_id: str,
+    lease_token: str,
+    *,
+    lease_seconds: int = 300,
+    now_iso: str | None = None,
+) -> dict[str, Any]:
+    """Extend an active worker lease after verifying exact ownership and lease token."""
+    db = require_queue_schema(conn)
+    stamp = now_iso or now()
+    new_expiry = _utc_after(lease_seconds, base=stamp)
+    with db:
+        row = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
+        if row["state"] != "running":
+            raise RequestError(
+                f"Job '{job_id}' is not currently running.", "job_ownership_mismatch"
+            )
+        if row["owner_id"] != owner_id or row["lease_token"] != lease_token:
+            raise RequestError(
+                f"Lease ownership mismatch for job '{job_id}'.", "job_ownership_mismatch"
+            )
+        if row["lease_expires_at"] and row["lease_expires_at"] <= stamp:
+            raise RequestError(
+                f"Worker lease for job '{job_id}' has already expired; ownership invalidated.",
+                "job_ownership_mismatch",
+            )
+        db.execute(
+            "UPDATE processing_jobs SET lease_expires_at = ?, updated_at = ? WHERE id = ?",
+            (new_expiry, stamp, job_id),
+        )
+    return {"job_id": job_id, "lease_expires_at": new_expiry}
+
+
+def complete_attempt(
+    conn: sqlite3.Connection | None,
+    job_id: str,
+    owner_id: str,
+    lease_token: str,
+    *,
+    outcome: str,
+    outcome_summary: str = "",
+    error_code: str = "",
+    error_summary: str = "",
+    blocked_reason: str = "",
+    retry_after_seconds: int = 0,
+    now_iso: str | None = None,
+) -> dict[str, Any]:
+    """Finalize a claimed attempt and transition the job atomically after verifying ownership."""
+    db = require_queue_schema(conn)
+    if outcome not in {"completed", "retry_wait", "blocked", "failed", "canceled"}:
+        raise RequestError(f"Unsupported attempt outcome '{outcome}'.", "invalid_request")
+    stamp = now_iso or now()
+    clean_err = sanitize_error(error_summary)
+    clean_code = sanitize_error(error_code, max_len=64)
+    clean_blocked = sanitize_error(blocked_reason)
+    clean_summary = sanitize_error(outcome_summary)
+    with db:
+        row = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
+        if row["state"] != "running":
+            raise RequestError(
+                f"Job '{job_id}' is not currently running.", "job_ownership_mismatch"
+            )
+        if row["owner_id"] != owner_id or row["lease_token"] != lease_token:
+            raise RequestError(
+                f"Lease ownership mismatch for job '{job_id}'.", "job_ownership_mismatch"
+            )
+        if row["lease_expires_at"] and row["lease_expires_at"] <= stamp:
+            raise RequestError(
+                f"Worker lease for job '{job_id}' has already expired; late completion rejected.",
+                "job_ownership_mismatch",
+            )
+        final_state = outcome
+        if outcome == "retry_wait" and row["attempts"] >= row["max_attempts"]:
+            final_state = "failed"
+        eligible = (
+            _utc_after(retry_after_seconds, base=stamp)
+            if final_state == "retry_wait" and retry_after_seconds > 0
+            else stamp
+        )
+        db.execute(
+            """UPDATE processing_attempts
+            SET finished_at = ?, outcome = ?, error_code = ?, error_summary = ?
+            WHERE job_id = ? AND lease_token = ? AND outcome = 'running'""",
+            (stamp, final_state, clean_code, clean_err, job_id, lease_token),
+        )
+        db.execute(
+            """UPDATE processing_jobs
+            SET state = ?, updated_at = ?, eligible_at = ?,
+                last_error_code = ?, last_error_summary = ?, blocked_reason = ?,
+                outcome_summary = ?, owner_id = '', lease_token = '', lease_expires_at = ''
+            WHERE id = ?""",
+            (
+                final_state,
+                stamp,
+                eligible,
+                clean_code,
+                clean_err,
+                clean_blocked,
+                clean_summary,
+                job_id,
+            ),
+        )
+    return {"job": get_job(db, job_id)}

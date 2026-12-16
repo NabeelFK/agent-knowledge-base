@@ -978,7 +978,7 @@ class MigrationAndConfigTests(KnowledgeCase):
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
         conn.close()
         with self.connect() as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(
                 tuple(conn.execute("SELECT id, payload, state FROM sources").fetchone()),
                 ("instagram-41", "{}", "pending"),

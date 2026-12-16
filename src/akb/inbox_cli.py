@@ -1,0 +1,266 @@
+"""Owner-controlled CLI for the persistent inbox and durable processing queue (Phase 8.1)."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from akb import inbox, queue_service
+from akb.config import Config
+from akb.errors import RequestError
+from akb.queries import add_json, emit
+from akb.storage import database
+
+
+def add_inbox_parsers(commands) -> None:
+    ib = commands.add_parser("inbox", help="Submit and inspect durable inbox items")
+    ib_actions = ib.add_subparsers(dest="inbox_action", required=True)
+
+    add = ib_actions.add_parser("add", help="Submit a URL, local file, text, or existing source ID")
+    add.add_argument("url", nargs="?", help="Public URL to register offline and queue")
+    add.add_argument("--file", type=Path, help="Supported local text, Markdown, or image file")
+    add.add_argument("--text", help="Inline UTF-8 text to submit")
+    add.add_argument("--source-id", help="Existing registered source ID to queue")
+    add.add_argument("--title", default="", help="Optional user-supplied title")
+    add.add_argument("--note", default="", help="Optional user-supplied note")
+    add.add_argument("--collection", default="", help="Optional collection name to associate")
+    add.add_argument("--priority", type=int, help="Job priority (0-100; default from config)")
+    add.add_argument("--reprocess", action="store_true", help="Queue an explicit reprocess job")
+    add.add_argument("--origin", default="cli", help="Descriptive submission origin label")
+    add.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview submission and job without writing to disk or migrating the database",
+    )
+
+    ib_list = ib_actions.add_parser("list", help="List recorded inbox submissions")
+    ib_list.add_argument(
+        "--status", help="Filter by status (accepted, deduplicated, rejected, staged_missing)"
+    )
+    ib_list.add_argument("--type", dest="submission_type", help="Filter by submission type")
+    ib_list.add_argument("--source-id", help="Filter by canonical source ID")
+    ib_list.add_argument("--limit", type=int, help="Maximum submissions to return (1-500)")
+    ib_list.add_argument("--offset", type=int, default=0, help="Pagination offset")
+
+    ib_get = ib_actions.add_parser("get", help="Inspect one inbox submission")
+    ib_get.add_argument("submission_id", help="Stable submission ID (sub-...)")
+
+    ib_stats = ib_actions.add_parser("stats", help="Show inbox submission counts and staged bytes")
+    add_json(add, ib_list, ib_get, ib_stats)
+
+    q = commands.add_parser("queue", help="Inspect and manage durable processing jobs")
+    q_actions = q.add_subparsers(dest="queue_action", required=True)
+
+    q_list = q_actions.add_parser("list", help="List processing jobs ordered by priority")
+    q_list.add_argument("--state", help="Filter by job state")
+    q_list.add_argument("--source-id", help="Filter by canonical source ID")
+    q_list.add_argument("--type", dest="job_type", help="Filter by job type")
+    q_list.add_argument("--limit", type=int, help="Maximum jobs to return (1-500)")
+    q_list.add_argument("--offset", type=int, default=0, help="Pagination offset")
+
+    q_get = q_actions.add_parser("get", help="Inspect one processing job")
+    q_get.add_argument("job_id", help="Stable job ID (job-...)")
+
+    q_status = q_actions.add_parser("status", help="Show durable queue summary counts")
+
+    q_prio = q_actions.add_parser("priority", help="Update priority of a non-terminal job")
+    q_prio.add_argument("job_id", help="Stable job ID (job-...)")
+    q_prio.add_argument("priority", type=int, help="New priority (0-100)")
+    q_prio.add_argument("--dry-run", action="store_true", help="Preview without modifying queue")
+
+    for name, help_text in (
+        ("pause", "Pause a queued, deferred, retry_wait, or blocked job"),
+        ("resume", "Resume a paused job back to queued"),
+        ("cancel", "Cancel a job (or request cancellation if running)"),
+        ("retry", "Re-queue a failed, canceled, retry_wait, or blocked job"),
+    ):
+        sub = q_actions.add_parser(name, help=help_text)
+        sub.add_argument("job_id", help="Stable job ID (job-...)")
+        sub.add_argument("--dry-run", action="store_true", help="Preview without modifying queue")
+        add_json(sub)
+
+    q_att = q_actions.add_parser("attempts", help="Show processing attempt history for a job")
+    q_att.add_argument("job_id", help="Stable job ID (job-...)")
+
+    add_json(q_list, q_get, q_status, q_prio, q_att)
+
+
+def inbox_command(config: Config, args: argparse.Namespace) -> int:
+    action = args.inbox_action
+    if action == "add":
+        supplied = sum(
+            bool(x)
+            for x in (args.url, args.file is not None, args.text is not None, args.source_id)
+        )
+        if supplied != 1:
+            raise RequestError(
+                "Supply exactly one of <url>, --file <path>, --text <text>, or --source-id <id>.",
+                "invalid_submission",
+            )
+        common = {
+            "title": args.title,
+            "note": args.note,
+            "collection_name": args.collection,
+            "priority": args.priority,
+            "reprocess": args.reprocess,
+            "origin": args.origin,
+            "runtime_channel": "cli",
+            "dry_run": args.dry_run,
+        }
+        with database(config.database, readonly=args.dry_run) as conn:
+            if args.url:
+                result = inbox.submit_url(conn, config, args.url, **common)
+            elif args.file is not None:
+                result = inbox.submit_file(conn, config, args.file, **common)
+            elif args.text is not None:
+                result = inbox.submit_text(conn, config, args.text, **common)
+            else:
+                result = inbox.submit_source(conn, config, args.source_id, **common)
+        if args.json:
+            emit(result)
+        elif args.dry_run:
+            print(f"Dry-run: source={result['source_id']} job={result['job']['action']}")
+        else:
+            sub = result["submission"]
+            job = result["job"]
+            if job is None:
+                print(
+                    f"{sub['id']}  {sub['status']}  source={sub['source_id']}  "
+                    f"job=none ({result['job_action']})"
+                )
+            else:
+                print(
+                    f"{sub['id']}  {sub['status']}  source={sub['source_id']}  "
+                    f"job={job['id']} ({result['job_action']}, priority={job['priority']})"
+                )
+        return 0
+
+    with database(config.database, readonly=True) as conn:
+        if action == "list":
+            limit = config.inbox.default_list_limit if args.limit is None else args.limit
+            result = inbox.list_submissions(
+                conn,
+                status=args.status,
+                submission_type=args.submission_type,
+                source_id=args.source_id,
+                limit=limit,
+                offset=args.offset,
+            )
+            if args.json:
+                emit(result)
+            else:
+                print(
+                    f"Inbox submissions: {result['total']} total (showing {len(result['submissions'])})"
+                )
+                for item in result["submissions"]:
+                    print(
+                        f"  {item['id']}  {item['status']}  {item['submission_type']}  "
+                        f"source={item['source_id']}  job={item['job_id']}"
+                    )
+            return 0
+        if action == "get":
+            result = inbox.get_submission(conn, args.submission_id)
+            if args.json:
+                emit(result)
+            else:
+                print(
+                    f"{result['id']}  status={result['status']}  type={result['submission_type']}"
+                )
+                print(f"  source={result['source_id']}  job={result['job_id']}")
+                if result["staged_path"]:
+                    print(f"  staged={result['staged_path']} ({result['staged_bytes']} bytes)")
+            return 0
+        # stats
+        result = inbox.inbox_stats(conn)
+        if args.json:
+            emit(result)
+        else:
+            print(f"Inbox total: {result['total']}  staged_bytes={result['staged_bytes']}")
+            for k, v in result["by_status"].items():
+                if v:
+                    print(f"  {k}: {v}")
+        return 0
+
+
+def queue_command(config: Config, args: argparse.Namespace) -> int:
+    action = args.queue_action
+    readonly = action in {"list", "get", "status", "attempts"} or bool(
+        getattr(args, "dry_run", False)
+    )
+    with database(config.database, readonly=readonly) as conn:
+        if action == "list":
+            limit = config.inbox.default_list_limit if args.limit is None else args.limit
+            result = queue_service.list_jobs(
+                conn,
+                state=args.state,
+                source_id=args.source_id,
+                job_type=args.job_type,
+                limit=limit,
+                offset=args.offset,
+            )
+            if args.json:
+                emit(result)
+            else:
+                print(f"Queue jobs: {result['total']} total (showing {len(result['jobs'])})")
+                for j in result["jobs"]:
+                    print(
+                        f"  {j['id']}  {j['state']}  p={j['priority']}  {j['job_type']}  "
+                        f"source={j['source_id']}  attempts={j['attempts']}/{j['max_attempts']}"
+                    )
+            return 0
+        if action == "get":
+            result = queue_service.get_job(conn, args.job_id)
+            if args.json:
+                emit(result)
+            else:
+                print(f"{result['id']}  state={result['state']}  priority={result['priority']}")
+                print(
+                    f"  source={result['source_id']}  type={result['job_type']}  "
+                    f"attempts={result['attempts']}/{result['max_attempts']}"
+                )
+            return 0
+        if action == "status":
+            result = queue_service.queue_status(conn)
+            if args.json:
+                emit(result)
+            else:
+                print(
+                    f"Queue total={result['total']} active={result['active']} "
+                    f"eligible_now={result['eligible_now']} expired_leases={result['expired_leases']}"
+                )
+                for st, n in result["by_state"].items():
+                    if n:
+                        print(f"  {st}: {n}")
+            return 0
+        if action == "attempts":
+            result = queue_service.job_attempts(conn, args.job_id)
+            if args.json:
+                emit(result)
+            else:
+                print(f"Attempts for {result['job_id']}: {len(result['attempts'])}")
+                for att in result["attempts"]:
+                    print(
+                        f"  #{att['attempt_number']}  {att['outcome']}  owner={att['owner_id']}  "
+                        f"started={att['started_at']}"
+                    )
+            return 0
+        if action == "priority":
+            result = queue_service.set_priority(
+                conn, args.job_id, args.priority, dry_run=args.dry_run
+            )
+        elif action == "pause":
+            result = queue_service.pause_job(conn, args.job_id, dry_run=args.dry_run)
+        elif action == "resume":
+            result = queue_service.resume_job(conn, args.job_id, dry_run=args.dry_run)
+        elif action == "cancel":
+            result = queue_service.cancel_job(conn, args.job_id, dry_run=args.dry_run)
+        else:
+            result = queue_service.retry_job(conn, args.job_id, dry_run=args.dry_run)
+    if args.json:
+        emit(result)
+    elif args.dry_run:
+        print(f"Dry-run: {result}")
+    else:
+        j = result["job"]
+        print(f"{j['id']}  state={j['state']}  priority={j['priority']}")
+    return 0

@@ -10,6 +10,7 @@ from akb.config import (
     RETENTION,
     SHA256,
     Config,
+    InboxConfig,
     IntelligenceConfig,
     OCRConfig,
     OllamaConfig,
@@ -154,6 +155,7 @@ _ollama = OllamaConfig()
 _providers = ProvidersConfig()
 _ocr = OCRConfig()
 _intelligence = IntelligenceConfig()
+_inbox = InboxConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
 _ocr_setup = "Configure local PaddleOCR and model files before enabling OCR."
 SETTINGS = MappingProxyType(
@@ -514,6 +516,41 @@ SETTINGS = MappingProxyType(
         ),
         "visuals.max_per_source": number(
             "Maximum selected visual references per source.", _core.visual_references, 0, 24
+        ),
+        "inbox.default_priority": number(
+            "Default priority for new queued processing jobs (0-100).",
+            _inbox.default_priority,
+            0,
+            100,
+        ),
+        "inbox.max_submission_bytes": number(
+            "Maximum accepted file or text size for durable inbox staging in bytes.",
+            _inbox.max_submission_bytes,
+            1024,
+            50 * 1024 * 1024,
+            sensitive=True,
+            filesystem=True,
+        ),
+        "inbox.default_max_attempts": number(
+            "Default maximum processing attempts per queued job.",
+            _inbox.default_max_attempts,
+            1,
+            10,
+            sensitive=True,
+            affects_processing=True,
+        ),
+        "inbox.default_list_limit": number(
+            "Default page size for inbox and queue listing commands.",
+            _inbox.default_list_limit,
+            1,
+            500,
+        ),
+        "inbox.lease_seconds": number(
+            "Default worker lease duration in seconds for claimed jobs.",
+            _inbox.lease_seconds,
+            10,
+            3600,
+            sensitive=True,
         ),
         **{
             f"retention.{name}": string(

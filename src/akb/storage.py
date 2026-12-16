@@ -34,9 +34,10 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 4
+VERSION = 5
 KNOWLEDGE_VERSION = 2
 ORGANIZATION_VERSION = 4
+QUEUE_VERSION = 5
 # Versions 2 and 3 only add tables and triggers. Existing rows stay untouched, and every statement
 # can be repeated, so two processes that upgrade at the same moment do not conflict.
 KNOWLEDGE_SCHEMA = """
@@ -266,6 +267,97 @@ CREATE INDEX IF NOT EXISTS reassessed_source
 PRAGMA user_version = 4;
 COMMIT;
 """
+QUEUE_TABLES = {"inbox_submissions", "processing_jobs", "processing_attempts"}
+QUEUE_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS inbox_submissions (
+    id TEXT PRIMARY KEY,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    submission_type TEXT NOT NULL
+        CHECK (submission_type IN ('url', 'file', 'text', 'source_ref')),
+    status TEXT NOT NULL
+        CHECK (status IN ('accepted', 'deduplicated', 'rejected', 'staged_missing')),
+    source_id TEXT NOT NULL DEFAULT '',
+    job_id TEXT NOT NULL DEFAULT '',
+    original_ref TEXT NOT NULL DEFAULT '',
+    normalized_ref TEXT NOT NULL DEFAULT '',
+    content_sha256 TEXT NOT NULL DEFAULT '',
+    staged_path TEXT NOT NULL DEFAULT '',
+    staged_bytes INTEGER NOT NULL DEFAULT 0,
+    origin TEXT NOT NULL DEFAULT 'cli',
+    runtime_channel TEXT NOT NULL DEFAULT 'cli',
+    title TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    collection_name TEXT NOT NULL DEFAULT '',
+    requested_operation TEXT NOT NULL DEFAULT 'extract',
+    registration_outcome TEXT NOT NULL DEFAULT '',
+    error_code TEXT NOT NULL DEFAULT '',
+    error_summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_source
+    ON inbox_submissions(source_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS inbox_hash
+    ON inbox_submissions(content_sha256) WHERE content_sha256 != '';
+CREATE INDEX IF NOT EXISTS inbox_created
+    ON inbox_submissions(created_at DESC, id);
+CREATE TABLE IF NOT EXISTS processing_jobs (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    submission_id TEXT NOT NULL DEFAULT '',
+    job_type TEXT NOT NULL DEFAULT 'extract'
+        CHECK (job_type IN ('extract', 'reprocess', 'ingest_file', 'reassess')),
+    requested_operation TEXT NOT NULL DEFAULT 'extract',
+    state TEXT NOT NULL DEFAULT 'queued'
+        CHECK (state IN (
+            'queued', 'deferred', 'running', 'paused',
+            'retry_wait', 'blocked', 'completed', 'failed', 'canceled'
+        )),
+    priority INTEGER NOT NULL DEFAULT 50 CHECK (priority BETWEEN 0 AND 100),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    eligible_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    last_error_code TEXT NOT NULL DEFAULT '',
+    last_error_summary TEXT NOT NULL DEFAULT '',
+    blocked_reason TEXT NOT NULL DEFAULT '',
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    owner_id TEXT NOT NULL DEFAULT '',
+    lease_token TEXT NOT NULL DEFAULT '',
+    lease_expires_at TEXT NOT NULL DEFAULT '',
+    config_fingerprint TEXT NOT NULL DEFAULT '',
+    outcome_summary TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS jobs_queue_order
+    ON processing_jobs(state, priority DESC, eligible_at ASC, created_at ASC, id);
+CREATE INDEX IF NOT EXISTS jobs_source
+    ON processing_jobs(source_id, state);
+CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_unique
+    ON processing_jobs(source_id, job_type)
+    WHERE state IN ('queued', 'deferred', 'running', 'paused', 'retry_wait', 'blocked');
+CREATE TABLE IF NOT EXISTS processing_attempts (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES processing_jobs(id) ON DELETE CASCADE,
+    attempt_number INTEGER NOT NULL,
+    owner_id TEXT NOT NULL,
+    lease_token TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT 'running'
+        CHECK (outcome IN (
+            'running', 'completed', 'retry_wait', 'blocked',
+            'failed', 'canceled', 'lease_expired'
+        )),
+    error_code TEXT NOT NULL DEFAULT '',
+    error_summary TEXT NOT NULL DEFAULT '',
+    UNIQUE (job_id, attempt_number)
+);
+CREATE INDEX IF NOT EXISTS attempts_job
+    ON processing_attempts(job_id, attempt_number DESC);
+PRAGMA user_version = 5;
+COMMIT;
+"""
 
 
 def now() -> str:
@@ -280,6 +372,13 @@ def upgraded(connection: sqlite3.Connection) -> bool:
 def organized(connection: sqlite3.Connection | None) -> bool:
     return connection is not None and (
         connection.execute("PRAGMA user_version").fetchone()[0] >= ORGANIZATION_VERSION
+    )
+
+
+def queued(connection: sqlite3.Connection | None) -> bool:
+    """Report whether the v5 inbox and durable queue tables exist."""
+    return connection is not None and (
+        connection.execute("PRAGMA user_version").fetchone()[0] >= QUEUE_VERSION
     )
 
 
@@ -333,7 +432,7 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
         tables = {row["name"] for row in schema if row["type"] == "table"}
         if version == 0 and schema[0]["name"] is None and not readonly:
             connection.executescript(
-                SCHEMA + KNOWLEDGE_SCHEMA + SEARCH_SCHEMA + ORGANIZATION_SCHEMA
+                SCHEMA + KNOWLEDGE_SCHEMA + SEARCH_SCHEMA + ORGANIZATION_SCHEMA + QUEUE_SCHEMA
             )
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
@@ -341,13 +440,15 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
             (version >= 2 and not KNOWLEDGE_TABLES.issubset(tables))
             or (version >= 3 and not SEARCH_TABLES.issubset(tables))
             or (version >= 4 and not ORGANIZATION_TABLES.issubset(tables))
+            or (version >= 5 and not QUEUE_TABLES.issubset(tables))
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
             connection.executescript(
                 (KNOWLEDGE_SCHEMA if version == 1 else "")
                 + (SEARCH_SCHEMA if version < 3 else "")
-                + ORGANIZATION_SCHEMA
+                + (ORGANIZATION_SCHEMA if version < 4 else "")
+                + QUEUE_SCHEMA
             )
         yield connection
     finally:
