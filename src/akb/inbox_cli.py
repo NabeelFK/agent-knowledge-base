@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from akb import inbox, queue_service, queue_worker
-from akb.config import Config
+from akb.config import Config, config_path
 from akb.errors import RequestError
+from akb.intelligence.providers import (
+    PROVIDER_SPECS,
+    WorkloadAuthorization,
+    detect_installed_version,
+)
 from akb.queries import add_json, emit
 from akb.storage import database, processor_lock
 
@@ -27,6 +33,11 @@ def add_inbox_parsers(commands) -> None:
     add.add_argument("--collection", default="", help="Optional collection name to associate")
     add.add_argument("--priority", type=int, help="Job priority (0-100; default from config)")
     add.add_argument("--reprocess", action="store_true", help="Queue an explicit reprocess job")
+    add.add_argument(
+        "--reassess",
+        action="store_true",
+        help="Queue a bounded reassessment job for an existing --source-id",
+    )
     add.add_argument("--origin", default="cli", help="Descriptive submission origin label")
     add.add_argument(
         "--dry-run",
@@ -132,8 +143,46 @@ def add_inbox_parsers(commands) -> None:
     q_run.add_argument(
         "--dry-run", action="store_true", help="Plan eligible jobs without claiming or executing"
     )
+    q_run.add_argument(
+        "--authorize-external",
+        metavar="PROVIDER",
+        help="Explicitly authorize ONE named external provider for this invocation only (never persisted)",
+    )
+    q_run.add_argument(
+        "--max-requests",
+        type=int,
+        help="Required with --authorize-external: maximum external provider requests for this invocation (1-100)",
+    )
+    q_run.add_argument(
+        "--auth-ttl-seconds",
+        type=int,
+        default=300,
+        help="Invocation-scoped authorization TTL in seconds (10-3600, default 300)",
+    )
+    q_run.add_argument(
+        "--allow-images",
+        action="store_true",
+        help="Explicitly permit external image transmission within this invocation-scoped authorization",
+    )
+    q_run.add_argument(
+        "--auth-model",
+        default="",
+        help="Optional model restriction for invocation-scoped external authorization",
+    )
 
-    add_json(q_list, q_get, q_status, q_prio, q_att, q_chk, q_rec, q_run)
+    q_plan = q_actions.add_parser(
+        "plan",
+        help="Show provider-aware scheduling plan, cooldowns, and authorization disclosure (read-only)",
+    )
+    q_plan.add_argument("--limit", type=int, help="Maximum jobs to select in plan (1-50)")
+    q_plan.add_argument("--job", dest="job_id", help="Inspect one specific job ID")
+    q_plan.add_argument(
+        "--no-download",
+        action="store_true",
+        help="Plan without network media downloads",
+    )
+
+    add_json(q_list, q_get, q_status, q_prio, q_att, q_chk, q_rec, q_run, q_plan)
 
 
 def inbox_command(config: Config, args: argparse.Namespace) -> int:
@@ -166,7 +215,9 @@ def inbox_command(config: Config, args: argparse.Namespace) -> int:
             elif args.text is not None:
                 result = inbox.submit_text(conn, config, args.text, **common)
             else:
-                result = inbox.submit_source(conn, config, args.source_id, **common)
+                result = inbox.submit_source(
+                    conn, config, args.source_id, reassess=args.reassess, **common
+                )
         if args.json:
             emit(result)
         elif args.dry_run:
@@ -235,7 +286,82 @@ def inbox_command(config: Config, args: argparse.Namespace) -> int:
 
 def queue_command(config: Config, args: argparse.Namespace) -> int:
     action = args.queue_action
+    if action == "plan":
+        with database(config.database, readonly=True) as conn:
+            result = queue_worker.plan_queue_run(
+                conn, config, limit=args.limit, job_id=args.job_id, no_download=args.no_download
+            )
+        if args.json:
+            emit(result)
+        else:
+            print(
+                f"Queue plan: ready={result['ready_count']} deferred={result['deferred_count']} "
+                f"blocked={result['blocked_count']} mode={result['intelligence_mode']}"
+            )
+            for item in result["selected"]:
+                print(
+                    f"  [READY] {item['job_id']}  {item['decision']}  {item['job_type']}  "
+                    f"source={item['source_id']}  providers={item['required_providers']}"
+                )
+            for item in result["skipped"]:
+                print(
+                    f"  [SKIP]  {item['job_id']}  {item['decision']} ({item['reason_code']})  "
+                    f"source={item['source_id']}"
+                )
+        return 0
+
     if action == "run":
+        cfg_file = config_path(getattr(args, "config", None))
+        workload_auth: WorkloadAuthorization | None = None
+        if args.authorize_external:
+            prov = args.authorize_external.strip()
+            spec = PROVIDER_SPECS.get(prov)
+            if spec is None or spec.locality != "external":
+                raise RequestError(
+                    f"'{prov}' is not a supported external intelligence provider.",
+                    "invalid_request",
+                )
+            if (
+                args.max_requests is None
+                or isinstance(args.max_requests, bool)
+                or not 1 <= args.max_requests <= 100
+            ):
+                raise RequestError(
+                    "--authorize-external requires --max-requests between 1 and 100.",
+                    "invalid_request",
+                )
+            if not 10 <= args.auth_ttl_seconds <= 3600:
+                raise RequestError(
+                    "--auth-ttl-seconds must be between 10 and 3600.", "invalid_request"
+                )
+            ack_token = ""
+            if spec.support_tier == "experimental_cli":
+                ver = detect_installed_version(prov)
+                if ver:
+                    ack_token = spec.acknowledgement_token(installed_version=ver, mode="supervised")
+            expires_at = (
+                datetime.now(timezone.utc) + timedelta(seconds=args.auth_ttl_seconds)
+            ).isoformat(timespec="seconds")
+            src_scope: tuple[str, ...] = ()
+            if args.job_id:
+                with database(config.database, readonly=True) as rconn:
+                    src_scope = (queue_service.get_job(rconn, args.job_id)["source_id"],)
+            ev_cats = ("text", "image") if args.allow_images else ("text",)
+            workload_auth = WorkloadAuthorization(
+                provider=prov,
+                model=args.auth_model or "",
+                operations=("relevance", "synthesis", "reassessment", "vision")
+                if args.allow_images
+                else ("relevance", "synthesis", "reassessment"),
+                evidence_categories=ev_cats,
+                source_ids=src_scope,
+                max_sources=1 if args.job_id else (args.limit or config.inbox.default_run_limit),
+                max_requests=args.max_requests,
+                expires_at=expires_at,
+                acknowledgement_token=ack_token,
+                allow_images=bool(args.allow_images),
+                supervised=True,
+            )
 
         def _progress(event: dict) -> None:
             if not args.json:
@@ -253,6 +379,8 @@ def queue_command(config: Config, args: argparse.Namespace) -> int:
             write_note=args.write_note,
             fresh=args.fresh,
             dry_run=args.dry_run,
+            workload_auth=workload_auth,
+            config_file=cfg_file if cfg_file.is_file() else None,
             on_progress=_progress,
         )
         if args.json:

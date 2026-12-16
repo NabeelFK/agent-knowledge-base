@@ -1,5 +1,6 @@
 """Owner-controlled CLI for inspecting, validating, and testing intelligence providers."""
 
+from akb import scheduler
 from akb.config import Config, config_path
 from akb.config_service import ConfigurationService
 from akb.errors import RequestError
@@ -18,6 +19,7 @@ from akb.intelligence.providers import (
     resolve_spec,
 )
 from akb.queries import add_json, emit
+from akb.storage import database
 
 
 def add_providers_parser(commands):
@@ -80,8 +82,59 @@ def add_providers_parser(commands):
     )
     add_json(exp_status, exp_enable, exp_disable)
 
+    rt = actions.add_parser(
+        "runtime", help="Inspect cached provider runtime state and cooldowns (zero quota)"
+    )
+    rt.add_argument("provider", nargs="?", help="Optional provider ID filter")
+    clr = actions.add_parser(
+        "clear-cooldown",
+        help="Explicitly clear a cached provider cooldown (preserves diagnostics, never grants auth)",
+    )
+    clr.add_argument("provider", help="Provider ID")
+    clr.add_argument("--scope", default="default", help="Runtime scope key (default: default)")
+    clr.add_argument("--note", default="", help="Optional audit note")
+    clr.add_argument(
+        "--dry-run", action="store_true", help="Preview without modifying runtime state"
+    )
+    add_json(rt, clr)
+
 
 def providers_command(config: Config, args) -> int:
+    if args.action == "runtime":
+        with database(config.database, readonly=True) as conn:
+            output = scheduler.get_provider_runtime(conn, args.provider)
+        if args.json:
+            emit(output)
+        else:
+            print(
+                f"Provider runtime observations (origin={output['observation_origin']}, "
+                f"live_probed={output['live_probed']}): {len(output['states'])}"
+            )
+            for st in output["states"]:
+                print(
+                    f"  {st['provider_id']}[{st['scope_key']}]  {st['availability']}  "
+                    f"cooldown_active={st['cooldown_active']}  until={st['cooldown_until'] or '-'}  "
+                    f"source={st['cooldown_source'] or '-'}  owner_action={st['owner_action_required']}"
+                )
+        return 0
+
+    if args.action == "clear-cooldown":
+        with database(config.database, readonly=args.dry_run) as conn:
+            output = scheduler.clear_provider_cooldown(
+                conn, args.provider, scope_key=args.scope, note=args.note, dry_run=args.dry_run
+            )
+        if args.json:
+            emit(output)
+        elif args.dry_run:
+            print(
+                f"Dry-run clear cooldown for {output['provider_id']}: "
+                f"previous_until={output['previous_cooldown_until'] or '-'} "
+                "(grants_authorization=False)"
+            )
+        else:
+            print(f"Cleared cooldown for {output['provider_id']} (diagnostic history preserved).")
+        return 0
+
     if args.action == "list":
         output = {"providers": [spec.public() for spec in PROVIDER_SPECS.values()]}
         if args.json:

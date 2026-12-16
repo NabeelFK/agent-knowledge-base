@@ -17,7 +17,7 @@ Switching between modes never deletes existing knowledge, collections, resources
 | Provider ID | Support Tier | Execution Assurance | Locality | Text | Vision | Structured JSON | Supported Modes | Verification Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ollama` | `standard_local` | `local_loopback` | `local` | Yes | Yes (model-dependent) | Native (`format`) | `supervised`, `unattended` | Live-verified locally (`qwen3.5:4b`) |
-| `claude-cli` | `standard_external` | `tool_disabled_restricted` | `external` | Yes | Yes (`--input-format stream-json --output-format stream-json --verbose` base64 stdin, `--tools ""`) | Native (`--json-schema`) | `supervised`, `unattended` | Individual text inference live-verified (2 turns); vision deterministically verified (live stream-json exited 0 in `3.74s` before `StructuredOutput` audit exemption; full live vision confirmation scheduled for Phase 13) |
+| `claude-cli` | `standard_external` | `tool_disabled_restricted` | `external` | Yes | Yes (`--input-format stream-json --output-format stream-json --verbose` base64 stdin, `--tools ""`) | Native (`--json-schema`) | `supervised`, `unattended` | Text inference live-verified. Vision transport returned successfully during one live request. The structured-output audit rejected its response. Transport, parsing and the audit correction passed deterministic tests. Live visual interpretation is deferred to Phase 13. |
 | `codex-cli` | `experimental_cli` | `experimental_residual_tools` | `external` | Yes | Yes (`-i <tmp_img>`, all 11 `--disable` flags preserved) | Native (`--output-schema`) | `supervised` only | Individual text (2 turns) and vision (1 turn) live-verified (`codex-cli 0.177.4`, ChatGPT subscription, `0` unexpected tool events) |
 | `antigravity-cli` | `experimental_cli` | `experimental_residual_tools` | `external` | Yes | **No** (no official CLI image flag / undocumented stream-json image schema) | Native (`--json-schema`) | `supervised` only | Individual text inference live-verified (`agy 1.5.31`, 2 Stage 3 turns; 24 KiB `-p` cap) |
 | `openai-api` | `optional_api` | `stateless_api` | `external` | Yes | Yes (model-dependent) | Native (`json_schema`) | `supervised`, `unattended` | Deterministically verified (mocked HTTP only) |
@@ -105,6 +105,10 @@ Every experimental CLI execution requires:
 - **Process-tree cleanup**: On timeout or output overflow, AKB performs best-effort tree termination (`taskkill /F /T /PID` + `proc.kill()` on Windows; `start_new_session=True` + `os.killpg` on POSIX). This improves cleanup, not filesystem/network isolation.
 
 ## Authentication and billing safety
+
+An external fallback requires owner authorization for its provider and applicable model and operation. Configuring `explicit_external` and listing an allowed provider do not grant workload authority. Queue invocations currently cover a single external provider, so automatic failover between external providers is unavailable.
+
+Mocked REST tests cover HTTP 429 and numeric or HTTP-date `Retry-After` parsing. The scheduler can record subscription and quota categories with an unknown reset time. Provider-specific CLI subscription-limit detection awaits live verification.
 
 - Authenticated CLIs strip conflicting API-key and cloud-billing environment variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI`).
 - Traditional APIs read keys strictly from environment variables and use pinned HTTPS endpoints with proxies and redirects disabled (`NoRedirect`).

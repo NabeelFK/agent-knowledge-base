@@ -327,17 +327,12 @@ def classify(
 ) -> dict:
     """Use only bounded caption text and already stored text evidence."""
     _, captions = caption_input(raw, key)
-    backend = (
-        client.selected_for("reassessment") if isinstance(client, ProviderRouter) else "ollama"
-    )
-    model = (
-        client.model_for("reassessment")
-        if isinstance(client, ProviderRouter)
-        else config.ollama.model
-    )
+    routed = isinstance(client, ProviderRouter) or getattr(client, "supports_operation", False)
+    backend = client.selected_for("reassessment") if routed else "ollama"
+    model = client.model_for("reassessment") if routed else config.ollama.model
 
     def _check():
-        if isinstance(client, ProviderRouter):
+        if routed:
             return client.check(model, operation="reassessment")
         return client.check(model)
 
@@ -418,10 +413,12 @@ def _current(conn, item):
     return row, raw, changed
 
 
-def _persist(conn, item, options, state, result) -> None:
+def _persist(conn, item, options, state, result, *, fence=None) -> None:
     key = item["source_id"]
     with conn:
         conn.execute("BEGIN IMMEDIATE")
+        if fence is not None:
+            fence()
         row, _, changed = _current(conn, item)
         manual = decision_for(conn, key)
         if changed:
@@ -458,7 +455,7 @@ def _persist(conn, item, options, state, result) -> None:
         )
 
 
-def _work(conn, config, run_id: str) -> dict:
+def _work(conn, config, run_id: str, *, client=None, fence=None) -> dict:
     run = run_row(conn, run_id)
     if (
         relevance_scope_fingerprint(config) != run["scope_fingerprint"]
@@ -472,14 +469,13 @@ def _work(conn, config, run_id: str) -> dict:
         "SELECT * FROM reassessment_items WHERE run_id = ? AND state = 'pending' ORDER BY ordinal",
         (run_id,),
     ).fetchall()
-    client = None
     index_errors = []
     try:
         for item in pending:
             key = item["source_id"]
             row, raw, changed = _current(conn, item)
             if changed or (decision_for(conn, key) and not options["include_overridden"]):
-                _persist(conn, item, options, "skipped", {})
+                _persist(conn, item, options, "skipped", {}, fence=fence)
                 continue
             try:
                 # Validated configuration supplies the router. Its constructor does not contact any provider.
@@ -497,6 +493,7 @@ def _work(conn, config, run_id: str) -> dict:
                     options,
                     "failed",
                     {"rule": "backend_unavailable" if unavailable else "backend_failure"},
+                    fence=fence,
                 )
                 # A failed availability probe indicates an outage for all remaining sources.
                 if unavailable:
@@ -504,7 +501,7 @@ def _work(conn, config, run_id: str) -> dict:
                 continue
             except (KeyError, ValueError, TypeError, OSError, RecursionError):
                 state, result = "failed", {"rule": "source_read_failed"}
-            _persist(conn, item, options, state, result)
+            _persist(conn, item, options, state, result, fence=fence)
     finally:
         if (
             search.created(conn)
@@ -515,6 +512,40 @@ def _work(conn, config, run_id: str) -> dict:
         ):
             index_errors = search.update(conn, config)
     return {**status(conn, run_id), "index_errors": len(index_errors)}
+
+
+def execute_source_in_tx(
+    conn: sqlite3.Connection,
+    config: Config,
+    source_id: str,
+    *,
+    client=None,
+    fence=None,
+) -> dict:
+    """Run queued reassessment with short transactions around preparation and publication."""
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if fence is not None:
+            fence()
+        planned = plan(conn, config, Selection(source_id=source_id, include_current=True), limit=1)
+        if not planned["selected"]:
+            manual = decision_for(conn, source_id)
+            return {
+                "run_id": None,
+                "outcome": "skipped_manual_override" if manual else "no_eligible_source",
+                "manual_override": manual,
+                "counts": planned["counts"],
+            }
+        run_id = _start(conn, config, {**planned, "queued": True})
+    work = _work(conn, config, run_id, client=client, fence=fence)
+    item = work["outcomes"][0]
+    return {
+        "run_id": run_id,
+        "outcome": item["state"],
+        "decision": item.get("decision"),
+        "result": {key: value for key, value in item.items() if key not in {"source_id", "state"}},
+        "index_errors": work.get("index_errors", 0),
+    }
 
 
 def execute(config: Config, selection: Selection, limit: int) -> dict:
@@ -532,7 +563,11 @@ def execute(config: Config, selection: Selection, limit: int) -> dict:
 def resume(config: Config, run_id: str) -> dict:
     """Use the same scope and settings. Process the pending items in the original worklist."""
     with database(config.database, readonly=True) as conn:
-        run_row(conn, run_id)
+        if json.loads(run_row(conn, run_id)["plan"]).get("queued"):
+            raise RequestError(
+                "Queued reassessment must be recovered through the queue.",
+                "queued_reassessment",
+            )
     with processor_lock(config.workspace), database(config.database) as conn:
         return _work(conn, config, run_id)
 

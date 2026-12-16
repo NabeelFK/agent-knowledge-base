@@ -34,11 +34,12 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 6
+VERSION = 7
 KNOWLEDGE_VERSION = 2
 ORGANIZATION_VERSION = 4
 QUEUE_VERSION = 5
 CHECKPOINT_VERSION = 6
+SCHEDULER_VERSION = 7
 # Versions 2 and 3 only add tables and triggers. Existing rows stay untouched, and every statement
 # can be repeated, so two processes that upgrade at the same moment do not conflict.
 KNOWLEDGE_SCHEMA = """
@@ -400,6 +401,35 @@ CREATE INDEX IF NOT EXISTS dispatch_job ON job_dispatch_markers(job_id, created_
 PRAGMA user_version = 6;
 COMMIT;
 """
+SCHEDULER_TABLES = {"provider_runtime_state"}
+SCHEDULER_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS provider_runtime_state (
+    provider_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL DEFAULT 'default',
+    availability TEXT NOT NULL DEFAULT 'unknown'
+        CHECK (availability IN (
+            'unknown', 'available', 'rate_limited', 'quota_exhausted',
+            'auth_required', 'billing_required', 'unavailable'
+        )),
+    last_error_code TEXT NOT NULL DEFAULT '',
+    last_error_summary TEXT NOT NULL DEFAULT '',
+    last_success_at TEXT NOT NULL DEFAULT '',
+    last_failure_at TEXT NOT NULL DEFAULT '',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    cooldown_until TEXT NOT NULL DEFAULT '',
+    cooldown_reason TEXT NOT NULL DEFAULT '',
+    cooldown_source TEXT NOT NULL DEFAULT '',
+    retry_time_known INTEGER NOT NULL DEFAULT 0,
+    owner_action_required INTEGER NOT NULL DEFAULT 0,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (provider_id, scope_key)
+);
+CREATE INDEX IF NOT EXISTS provider_runtime_cooldown
+    ON provider_runtime_state(cooldown_until) WHERE cooldown_until != '';
+PRAGMA user_version = 7;
+COMMIT;
+"""
 
 
 def now() -> str:
@@ -428,6 +458,13 @@ def checkpointed(connection: sqlite3.Connection | None) -> bool:
     """Report whether the v6 checkpoint and dispatch-marker tables exist."""
     return connection is not None and (
         connection.execute("PRAGMA user_version").fetchone()[0] >= CHECKPOINT_VERSION
+    )
+
+
+def scheduled(connection: sqlite3.Connection | None) -> bool:
+    """Report whether the v7 provider runtime state table exists."""
+    return connection is not None and (
+        connection.execute("PRAGMA user_version").fetchone()[0] >= SCHEDULER_VERSION
     )
 
 
@@ -487,6 +524,7 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
                 + ORGANIZATION_SCHEMA
                 + QUEUE_SCHEMA
                 + CHECKPOINT_SCHEMA
+                + SCHEDULER_SCHEMA
             )
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
@@ -496,6 +534,7 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
             or (version >= 4 and not ORGANIZATION_TABLES.issubset(tables))
             or (version >= 5 and not QUEUE_TABLES.issubset(tables))
             or (version >= 6 and not CHECKPOINT_TABLES.issubset(tables))
+            or (version >= 7 and not SCHEDULER_TABLES.issubset(tables))
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
@@ -504,7 +543,8 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
                 + (SEARCH_SCHEMA if version < 3 else "")
                 + (ORGANIZATION_SCHEMA if version < 4 else "")
                 + (QUEUE_SCHEMA if version < 5 else "")
-                + CHECKPOINT_SCHEMA
+                + (CHECKPOINT_SCHEMA if version < 6 else "")
+                + SCHEDULER_SCHEMA
             )
         yield connection
     finally:

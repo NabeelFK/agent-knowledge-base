@@ -43,6 +43,7 @@ class _FakeClient:
         self.calls = 0
         self.checked: dict[str, dict] = {"fake": {"model": "fake-model", "digest": "sha256:fake"}}
         self.provenance_history: list[dict] = [{"provider": "ollama", "model": "fake-model"}]
+        self.last_provenance = self.provenance_history[-1]
         self.last_metrics: dict = {"tokens_in": 10, "tokens_out": 20}
 
     def check(self, model: str, *, vision: bool = False, operation: str = "default") -> dict:
@@ -418,8 +419,8 @@ class AuthorizationReconciliationAndCLITests(unittest.TestCase):
             with (
                 patch("akb.intelligence.providers.Ollama", side_effect=AssertionError("no ollama")),
                 patch(
-                    "akb.queue_worker.provider_readiness",
-                    return_value={"state": "ready", "provider": "claude-cli"},
+                    "akb.scheduler.provider_readiness",
+                    return_value={"available": True, "provider": "claude-cli"},
                 ),
             ):
                 blocked = queue_worker.run_queue(cfg, job_id=jid, no_download=True)
@@ -444,8 +445,8 @@ class AuthorizationReconciliationAndCLITests(unittest.TestCase):
             with (
                 patch("akb.intelligence.providers.Ollama", side_effect=AssertionError("no ollama")),
                 patch(
-                    "akb.queue_worker.provider_readiness",
-                    return_value={"state": "ready", "provider": "claude-cli"},
+                    "akb.scheduler.provider_readiness",
+                    return_value={"available": True, "provider": "claude-cli"},
                 ),
             ):
                 rev_res = queue_worker.run_queue(
@@ -485,8 +486,8 @@ class AuthorizationReconciliationAndCLITests(unittest.TestCase):
             )
             with (
                 patch(
-                    "akb.queue_worker.provider_readiness",
-                    return_value={"state": "ready", "provider": "claude-cli"},
+                    "akb.scheduler.provider_readiness",
+                    return_value={"available": True, "provider": "claude-cli"},
                 ),
                 self.assertRaises(KeyboardInterrupt),
             ):
@@ -676,8 +677,8 @@ class AuthorizationReconciliationAndCLITests(unittest.TestCase):
                     raise AssertionError("synthesis must not be dispatched after revocation")
 
             with patch(
-                "akb.queue_worker.provider_readiness",
-                return_value={"state": "ready", "provider": "claude-cli"},
+                "akb.scheduler.provider_readiness",
+                return_value={"available": True, "provider": "claude-cli"},
             ):
                 res = queue_worker.run_queue(
                     ext_cfg,
@@ -719,7 +720,10 @@ class AuthorizationReconciliationAndCLITests(unittest.TestCase):
                 "    print('LOCKED', flush=True)\n"
                 "    sys.stdin.readline()\n"
             )
-            env = {**dict(__import__("os").environ), "PYTHONPATH": str(Path("src").resolve())}
+            env = {
+                **dict(__import__("os").environ),
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            }
             with subprocess.Popen(
                 [sys.executable, "-c", holder_code, str(cfg.workspace)],
                 stdin=subprocess.PIPE,
@@ -778,19 +782,6 @@ class AuthorizationReconciliationAndCLITests(unittest.TestCase):
             with database(cfg.database) as conn:
                 rw = inbox.submit_url(conn, cfg, "https://example.com/design-guide")
                 web_jid = rw["job"]["id"]
-                reassess_job = queue_service.enqueue_job(
-                    conn, cfg, rw["submission"]["source_id"], job_type="reassess"
-                )["job"]["id"]
-
-            # Reassessment job explicitly rejected as unsupported_operation
-            res_r = queue_worker.run_queue(
-                cfg,
-                job_id=reassess_job,
-                no_download=True,
-                client_factory=lambda _c, _w: _FakeClient([]),
-            )
-            self.assertEqual(res_r["results"][0]["outcome"], "unsupported_operation")
-            self.assertEqual(res_r["results"][0]["job"]["state"], "failed")
 
             # Generic web reference with no captions -> needs_review (NOT falsely knowledge_extracted)
             res_w = queue_worker.run_queue(

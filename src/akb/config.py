@@ -117,7 +117,7 @@ class RetentionConfig:
 
 @dataclass(frozen=True)
 class InboxConfig:
-    """Durable inbox and processing queue defaults (Phase 8.1–8.2)."""
+    """Durable inbox, processing queue, and scheduler defaults (Phase 8.1–8.3)."""
 
     default_priority: int = 50
     max_submission_bytes: int = 10 * 1024 * 1024
@@ -126,6 +126,10 @@ class InboxConfig:
     lease_seconds: int = 300
     default_run_limit: int = 3
     lease_renew_seconds: int = 60
+    retry_backoff_seconds: int = 60
+    max_retry_backoff_seconds: int = 1800
+    unknown_reset_defer_seconds: int = 900
+    max_schedule_inspect: int = 50
 
 
 @dataclass(frozen=True)

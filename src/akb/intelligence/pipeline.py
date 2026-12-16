@@ -445,7 +445,7 @@ def review_topic(config, client, timings, captions, info, *, operation: str = "r
 
     def build():
         if timings is None:
-            if isinstance(client, ProviderRouter):
+            if isinstance(client, ProviderRouter) or getattr(client, "supports_operation", False):
                 response = client.chat(
                     TOPIC_PROMPT, payload, schema, output_tokens=192, operation=operation
                 )

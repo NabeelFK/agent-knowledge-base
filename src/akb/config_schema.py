@@ -565,6 +565,33 @@ SETTINGS = MappingProxyType(
             600,
             sensitive=True,
         ),
+        "inbox.retry_backoff_seconds": number(
+            "Initial local retry backoff in seconds for retryable provider failures.",
+            _inbox.retry_backoff_seconds,
+            5,
+            3600,
+            sensitive=True,
+        ),
+        "inbox.max_retry_backoff_seconds": number(
+            "Maximum local retry backoff cap in seconds.",
+            _inbox.max_retry_backoff_seconds,
+            10,
+            86400,
+            sensitive=True,
+        ),
+        "inbox.unknown_reset_defer_seconds": number(
+            "Conservative deferral in seconds when a provider reports a limit with an unknown reset time.",
+            _inbox.unknown_reset_defer_seconds,
+            60,
+            86400,
+            sensitive=True,
+        ),
+        "inbox.max_schedule_inspect": number(
+            "Maximum eligible jobs inspected per manual scheduling pass.",
+            _inbox.max_schedule_inspect,
+            1,
+            200,
+        ),
         **{
             f"retention.{name}": string(
                 f"Retention period for {name}.",
@@ -843,6 +870,17 @@ def resolve_settings(raw: dict, folder: Path, *, environ=None, overrides=None) -
                 "message": (
                     "inbox.lease_renew_seconds must be at most half of inbox.lease_seconds "
                     "to provide a safe renewal margin."
+                ),
+            }
+        )
+    if {"inbox.retry_backoff_seconds", "inbox.max_retry_backoff_seconds"} <= values.keys() and (
+        values["inbox.retry_backoff_seconds"] > values["inbox.max_retry_backoff_seconds"]
+    ):
+        resolved.errors.append(
+            {
+                "key": "inbox.retry_backoff_seconds",
+                "message": (
+                    "inbox.retry_backoff_seconds must not exceed inbox.max_retry_backoff_seconds."
                 ),
             }
         )

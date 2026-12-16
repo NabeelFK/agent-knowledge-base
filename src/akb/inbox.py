@@ -689,17 +689,20 @@ def submit_source(
     collection_name: str = "",
     priority: int | None = None,
     reprocess: bool = False,
+    reassess: bool = False,
     origin: str = "cli",
     runtime_channel: str = "cli",
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Queue an existing registered source_id for processing or explicit reprocessing."""
+    """Queue an existing registered source_id for processing, reprocessing, or reassessment."""
+    if reprocess and reassess:
+        raise RequestError("Specify either reprocess or reassess, not both.", "invalid_request")
     if conn is None:
         raise RequestError("Workspace database does not exist yet.", "workspace_unavailable")
     row = conn.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone()
     if row is None:
         raise RequestError(f"Source '{source_id}' was not found.", "missing_source")
-    job_type = "reprocess" if reprocess else "extract"
+    job_type = "reassess" if reassess else ("reprocess" if reprocess else "extract")
     if dry_run:
         job_preview = enqueue_job(
             conn, config, source_id, job_type=job_type, priority=priority, dry_run=True

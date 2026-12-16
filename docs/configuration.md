@@ -91,7 +91,7 @@ The optional download uses `ggml-small.en.bin` at revision `c521a4b02f422512d734
 
 ## Frames and storage
 
-- `[inbox]` configures durable inbox and queue defaults: `default_priority` (`50`, `0–100`), `max_submission_bytes` (`10 MiB`, sensitive), `default_max_attempts` (`3`, `1–10`, sensitive), `default_list_limit` (`50`, `1–500`), `lease_seconds` (`300`, sensitive), `default_run_limit` (`3`, `1–20`), and `lease_renew_seconds` (`60`, `5–600`, sensitive). [Persistent inbox and queue](inbox.md)
+- `[inbox]` configures durable inbox, queue, and scheduling defaults: `default_priority` (`50`, `0–100`), `max_submission_bytes` (`10 MiB`, sensitive), `default_max_attempts` (`3`, `1–10`, sensitive), `default_list_limit` (`50`, `1–500`), `lease_seconds` (`300`, sensitive), `default_run_limit` (`3`, `1–20`), `lease_renew_seconds` (`60`, `5–600`, sensitive), `retry_backoff_seconds` (`60`, sensitive), `max_retry_backoff_seconds` (`1800`, sensitive), `unknown_reset_defer_seconds` (`900`, sensitive), and `max_schedule_inspect` (`50`, `1–200`). [Persistent inbox and queue](inbox.md)
 - `[visuals].max_per_source` limits the frames kept for notes. It accepts 0 to 24 and defaults to 6.
 - `[retention]` sets a period for `video`, `audio`, `frames`, `checkpoints`, `visuals`, `evidence` and `knowledge`. Use `"keep"` or a number of days such as `"30d"`. `video` also accepts `"discard"`, which is its default. The periods apply only when you run `akb clean --policy`. [What each category affects](knowledge.md#free-disk-space)
 

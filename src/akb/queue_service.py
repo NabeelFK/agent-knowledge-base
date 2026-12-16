@@ -586,7 +586,9 @@ def retry_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = F
     """Explicitly re-queue a failed, canceled, retry_wait, or blocked job (never grants new auth)."""
     db = require_queue_schema(conn)
     job = get_job(db, job_id)
-    if job["state"] == "blocked" and job["blocked_reason"] in RECONCILIATION_REASONS:
+    if (
+        job["state"] == "blocked" and job["blocked_reason"] in RECONCILIATION_REASONS
+    ) or has_unresolved_dispatch(db, job_id):
         raise RequestError(
             f"Job '{job_id}' requires explicit reconciliation ({job['blocked_reason']}) "
             "before retry. Run 'akb queue reconcile <job-id>' first.",
@@ -598,6 +600,21 @@ def retry_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = F
             "retry_not_permitted",
         )
     return _transition(db, job_id, "queued", dry_run=dry_run, clear_error=True, reset_eligible=True)
+
+
+_UNRESOLVED_DISPATCH = "(status = 'dispatched' OR quota_uncertain = 1)"
+
+
+def has_unresolved_dispatch(conn: sqlite3.Connection | None, job_id: str) -> bool:
+    if not checkpointed(conn):
+        return False
+    return (
+        conn.execute(
+            f"SELECT 1 FROM job_dispatch_markers WHERE job_id = ? AND {_UNRESOLVED_DISPATCH}",
+            (job_id,),
+        ).fetchone()
+        is not None
+    )
 
 
 def reconcile_job(
@@ -615,11 +632,13 @@ def reconcile_job(
         raise RequestError("Resolution must be one of: requeue, fail, cancel.", "invalid_request")
     job = get_job(db, job_id)
     needs_recon = (
-        job["state"] == "blocked" and job["blocked_reason"] in RECONCILIATION_REASONS
-    ) or (
-        job["state"] == "running"
-        and bool(job["lease_expires_at"])
-        and job["lease_expires_at"] <= now()
+        (job["state"] == "blocked" and job["blocked_reason"] in RECONCILIATION_REASONS)
+        or (
+            job["state"] == "running"
+            and bool(job["lease_expires_at"])
+            and job["lease_expires_at"] <= now()
+        )
+        or (job["state"] != "running" and has_unresolved_dispatch(db, job_id))
     )
     if not needs_recon:
         raise RequestError(
@@ -633,9 +652,9 @@ def reconcile_job(
         uncertain_dispatches = [
             dict(r)
             for r in db.execute(
-                """SELECT id, attempt_id, operation, provider_id, model_id, status, quota_uncertain, created_at
+                f"""SELECT id, attempt_id, operation, provider_id, model_id, status, quota_uncertain, created_at
                 FROM job_dispatch_markers
-                WHERE job_id = ? AND (status IN ('dispatched', 'uncertain') OR quota_uncertain = 1)
+                WHERE job_id = ? AND {_UNRESOLVED_DISPATCH}
                 ORDER BY created_at DESC""",
                 (job_id,),
             ).fetchall()
@@ -680,13 +699,16 @@ def reconcile_job(
     summary = sanitize_error(f"Reconciled ({resolution})" + (f": {note}" if note.strip() else ""))
     try:
         db.execute("BEGIN IMMEDIATE")
+        current = get_job(db, job_id)
+        if current != job:
+            raise RequestError("Job changed during reconciliation.", "reconciliation_conflict")
         if job["state"] == "running":
             reclaim_expired_leases(db, now_iso=stamp)
         if checkpointed(db):
             db.execute(
-                """UPDATE job_dispatch_markers
-                SET status = 'uncertain', quota_uncertain = 1, updated_at = ?
-                WHERE job_id = ? AND status = 'dispatched'""",
+                f"""UPDATE job_dispatch_markers
+                SET status = 'uncertain', quota_uncertain = 0, updated_at = ?
+                WHERE job_id = ? AND {_UNRESOLVED_DISPATCH}""",
                 (stamp, job_id),
             )
         db.execute(
@@ -777,7 +799,9 @@ def claim_job_by_id(
         if row is None:
             db.execute("ROLLBACK")
             raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
-        if row["state"] == "blocked" and row["blocked_reason"] in RECONCILIATION_REASONS:
+        if (row["state"] == "blocked" and row["blocked_reason"] in RECONCILIATION_REASONS) or (
+            row["state"] != "running" and has_unresolved_dispatch(db, job_id)
+        ):
             db.execute("ROLLBACK")
             raise RequestError(
                 f"Job '{job_id}' requires reconciliation ({row['blocked_reason']}) before execution.",
@@ -878,9 +902,16 @@ def claim_next_job(
     try:
         db.execute("BEGIN IMMEDIATE")
         reclaim_expired_leases(db, now_iso=stamp)
+        pending_dispatch = (
+            f"""AND NOT EXISTS (SELECT 1 FROM job_dispatch_markers
+                 WHERE job_id = processing_jobs.id AND {_UNRESOLVED_DISPATCH})"""
+            if checkpointed(db)
+            else ""
+        )
         candidate = db.execute(
-            """SELECT * FROM processing_jobs
+            f"""SELECT * FROM processing_jobs
             WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
+            {pending_dispatch}
             ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
             LIMIT 1""",
             (stamp,),
@@ -976,6 +1007,7 @@ def complete_attempt(
     error_summary: str = "",
     blocked_reason: str = "",
     retry_after_seconds: int = 0,
+    eligible_at: str | None = None,
     now_iso: str | None = None,
 ) -> dict[str, Any]:
     """Finalize a claimed attempt and transition the job atomically after verifying ownership."""
@@ -988,6 +1020,7 @@ def complete_attempt(
     clean_blocked = sanitize_error(blocked_reason)
     clean_summary = sanitize_error(outcome_summary)
     with db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
             raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
@@ -1005,13 +1038,15 @@ def complete_attempt(
                 "job_ownership_mismatch",
             )
         final_state = outcome
-        if outcome == "retry_wait" and row["attempts"] >= row["max_attempts"]:
+        if has_unresolved_dispatch(db, job_id):
+            final_state = "blocked"
+            if clean_blocked not in RECONCILIATION_REASONS:
+                clean_blocked = "external_outcome_uncertain"
+        if final_state == "retry_wait" and row["attempts"] >= row["max_attempts"]:
             final_state = "failed"
-        eligible = (
-            _utc_after(retry_after_seconds, base=stamp)
-            if final_state == "retry_wait" and retry_after_seconds > 0
-            else stamp
-        )
+        eligible = stamp
+        if final_state == "retry_wait":
+            eligible = eligible_at or _utc_after(max(0, retry_after_seconds), base=stamp)
         db.execute(
             """UPDATE processing_attempts
             SET finished_at = ?, outcome = ?, error_code = ?, error_summary = ?

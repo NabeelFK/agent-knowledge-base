@@ -279,9 +279,39 @@ def _run_bounded_subprocess(
 class ProviderError(RequestError):
     """Normalized intelligence provider error with stable machine-readable code."""
 
-    def __init__(self, message: str, code: str = "provider_error", *, provider: str = "") -> None:
+    def __init__(
+        self,
+        message: str,
+        code: str = "provider_error",
+        *,
+        provider: str = "",
+        retry_after_seconds: int | None = None,
+        reset_at: str | None = None,
+    ) -> None:
         super().__init__(message, code)
         self.provider = provider
+        self.retry_after_seconds = retry_after_seconds
+        self.reset_at = reset_at
+
+
+def _parse_retry_after(header_value: str | None) -> int | None:
+    """Parse HTTP Retry-After header (integer seconds or HTTP-date) conservatively."""
+    if not header_value:
+        return None
+    raw = header_value.strip()
+    if raw.isdigit():
+        val = int(raw)
+        return val if val > 0 else None
+    try:
+        from email.utils import parsedate_to_datetime
+
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = int((dt - datetime.now(timezone.utc)).total_seconds())
+        return delta if delta > 0 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -1298,6 +1328,8 @@ def _encode_image(image: Path, *, provider_id: str = "") -> tuple[str, str]:
 
 
 class BaseProvider:
+    bounded_dispatch = False
+
     spec: ProviderSpec
 
     def __init__(self, config: Config) -> None:
@@ -1522,7 +1554,7 @@ class ClaudeCLIProvider(BaseProvider):
             detail = f" ({first_err[:160]})" if first_err else ""
             raise ProviderError(
                 f"Claude Code CLI exited with code {returncode}.{detail}",
-                "provider_error",
+                "ambiguous_transport" if self.bounded_dispatch else "provider_error",
                 provider=self.spec.id,
             )
         envelope = None
@@ -1727,7 +1759,7 @@ class CodexCLIProvider(BaseProvider):
                 )
             raise ProviderError(
                 f"Codex CLI exited with code {returncode}.",
-                "provider_error",
+                "ambiguous_transport" if self.bounded_dispatch else "provider_error",
                 provider=self.spec.id,
             )
         final_text = ""
@@ -1934,7 +1966,7 @@ class AntigravityCLIProvider(BaseProvider):
                 )
             raise ProviderError(
                 f"Antigravity CLI exited with code {returncode}.",
-                "provider_error",
+                "ambiguous_transport" if self.bounded_dispatch else "provider_error",
                 provider=self.spec.id,
             )
         try:
@@ -2082,7 +2114,7 @@ class _HTTPAPIProvider(BaseProvider):
         request = Request(
             url, data=raw_body, headers={"Content-Type": "application/json", **headers}
         )
-        retries = self.config.providers.retries
+        retries = 0 if self.bounded_dispatch else self.config.providers.retries
         for attempt in range(retries + 1):
             try:
                 with opener.open(request, timeout=self.config.providers.timeout) as resp:
@@ -2109,16 +2141,25 @@ class _HTTPAPIProvider(BaseProvider):
                         provider=self.spec.id,
                     ) from None
                 if error.code == 429:
+                    retry_after = _parse_retry_after(
+                        error.headers.get("Retry-After") if error.headers else None
+                    )
                     raise ProviderError(
-                        "API quota or rate limit exceeded.",
-                        "quota_exhausted",
+                        "API rate limit or quota exceeded.",
+                        "rate_limited" if retry_after is not None else "quota_exhausted",
                         provider=self.spec.id,
+                        retry_after_seconds=retry_after,
                     ) from None
                 if error.code in {500, 502, 503, 504} and attempt < retries:
                     time.sleep(min(2**attempt, 4))
                     continue
+                code = (
+                    "ambiguous_transport"
+                    if self.bounded_dispatch and error.code >= 500
+                    else "provider_error"
+                )
                 raise ProviderError(
-                    f"API returned HTTP {error.code}.", "provider_error", provider=self.spec.id
+                    f"API returned HTTP {error.code}.", code, provider=self.spec.id
                 ) from None
             except (URLError, TimeoutError, OSError):
                 if attempt < retries:
@@ -2437,10 +2478,15 @@ class ProviderRouter:
         *,
         ollama_client: Ollama | None = None,
         workload_authorization: WorkloadAuthorization | None = None,
+        before_dispatch=None,
+        after_dispatch=None,
     ) -> None:
         self.config = config
         self._ollama_client = ollama_client
         self.workload_authorization = workload_authorization
+        self._before_dispatch = before_dispatch
+        self._after_dispatch = after_dispatch
+        self._dispatch_managed = False
         self._workload_requests_used = 0
         self._workload_failures_seen = 0
         self._workload_halted_reason: str | None = None
@@ -2491,6 +2537,11 @@ class ProviderRouter:
             for candidate in self.config.providers.allowed_external:
                 if candidate == failed_id:
                     continue
+                if (
+                    not self.workload_authorization
+                    or self.workload_authorization.provider != candidate
+                ):
+                    continue
                 spec = PROVIDER_SPECS[candidate]
                 if spec.support_tier == "experimental_cli":
                     if not self.config.providers.allow_experimental_fallback:
@@ -2520,43 +2571,88 @@ class ProviderRouter:
     ) -> dict:
         op = "vision" if image is not None else operation
         pid = self.selected_for(op)
-        if self.workload_authorization is not None:
-            if self._workload_halted_reason:
-                raise ProviderError(
-                    f"Bounded workload halted: {self._workload_halted_reason}",
-                    "owner_intervention_required",
-                    provider=pid,
+        tracked = self._before_dispatch is not None
+
+        def dispatch(provider_id: str, *, fallback_from: str | None = None) -> dict:
+            external = PROVIDER_SPECS[provider_id].locality == "external"
+            bounded = external and (
+                self.workload_authorization is not None or fallback_from is not None
+            )
+            if (
+                external
+                and fallback_from is not None
+                and (
+                    self.workload_authorization is None
+                    or self.workload_authorization.provider != provider_id
                 )
-            authorize_bounded_workload(
-                self.config,
-                self.workload_authorization,
-                provider_id=pid,
-                source_id=source_id or "",
-                operation=op,
-                evidence_categories=evidence_categories or ["caption"],
-                requests_used=self._workload_requests_used,
-                failures_seen=self._workload_failures_seen,
-                includes_images=image is not None,
+            ):
+                raise ProviderError(
+                    "External fallback requires owner authorization for the fallback provider.",
+                    "batch_authorization_required",
+                    provider=provider_id,
+                )
+            if bounded and not self._dispatch_managed:
+                if self._workload_halted_reason:
+                    raise ProviderError(
+                        f"Bounded workload halted: {self._workload_halted_reason}",
+                        "owner_intervention_required",
+                        provider=provider_id,
+                    )
+                authorize_bounded_workload(
+                    self.config,
+                    self.workload_authorization,
+                    provider_id=provider_id,
+                    source_id=source_id or "",
+                    operation=op,
+                    evidence_categories=evidence_categories or ["caption"],
+                    requests_used=self._workload_requests_used,
+                    failures_seen=self._workload_failures_seen,
+                    includes_images=image is not None,
+                )
+            provider = self._get(provider_id)
+            if isinstance(provider, BaseProvider):
+                # A bounded call gets one transport attempt. Queue retries re-enter the fence.
+                provider.bounded_dispatch = tracked or bounded
+            model = model_for_provider(
+                self.config, provider_id, vision=image is not None, operation=op
             )
-        provider = self._get(pid)
-        try:
-            result = provider.chat(
-                system, data, schema, image=image, output_tokens=output_tokens, operation=op
-            )
-            if self.workload_authorization is not None:
+            if self._before_dispatch is not None:
+                self._before_dispatch(provider_id, op, model, image is not None)
+            if bounded and not self._dispatch_managed:
                 self._workload_requests_used += 1
+            try:
+                result = provider.chat(
+                    system, data, schema, image=image, output_tokens=output_tokens, operation=op
+                )
+            except BaseException as error:
+                if bounded and not self._dispatch_managed:
+                    self._workload_failures_seen += 1
+                    code = getattr(error, "code", "")
+                    if not isinstance(error, Exception) or code in {
+                        "unexpected_tool_event",
+                        "timeout",
+                        "external_outcome_uncertain",
+                        "ambiguous_transport",
+                    }:
+                        self._workload_halted_reason = code or "interrupted dispatch"
+                if self._after_dispatch is not None:
+                    self._after_dispatch(provider_id, op, model, image is not None, error)
+                raise
+            if self._after_dispatch is not None:
+                self._after_dispatch(provider_id, op, model, image is not None, None)
             self.last_metrics = dict(provider.last_metrics)
             self.last_provenance = dict(provider.last_provenance)
+            if fallback_from is not None:
+                self.last_provenance["fallback_from"] = fallback_from
             if self.last_provenance:
                 self.provenance_history.append(self.last_provenance)
             return result
-        except (ProviderError, AKBError) as error:
-            if self.workload_authorization is not None:
-                self._workload_failures_seen += 1
-                if isinstance(error, ProviderError) and error.code == "unexpected_tool_event":
-                    self._workload_halted_reason = "unexpected tool event detected"
-            # Never silently fall back on authorization denial or quota exhaustion without explicit policy.
-            if isinstance(error, ProviderError) and error.code in {
+
+        try:
+            return dispatch(pid)
+        except AKBError as error:
+            code = getattr(error, "code", "")
+            if code in {
                 "external_access_denied",
                 "experimental_activation_required",
                 "risk_acknowledgement_required",
@@ -2568,20 +2664,24 @@ class ProviderRouter:
                 "owner_intervention_required",
                 "unexpected_tool_event",
                 "unsupported_capability",
+                "external_outcome_uncertain",
+                "ambiguous_transport",
+                "authentication_required",
+                "billing_required",
             }:
                 raise
             fallback_id = self._fallback_target(pid, vision=image is not None)
             if fallback_id is None:
                 raise
-            fb = self._get(fallback_id)
-            result = fb.chat(
-                system, data, schema, image=image, output_tokens=output_tokens, operation=op
-            )
-            self.last_metrics = dict(fb.last_metrics)
-            self.last_provenance = {**fb.last_provenance, "fallback_from": pid}
-            if self.last_provenance:
-                self.provenance_history.append(self.last_provenance)
-            return result
+            if code == "timeout" and (
+                tracked
+                or self.workload_authorization is not None
+                or PROVIDER_SPECS[fallback_id].locality == "external"
+            ):
+                raise
+            if not isinstance(error, ProviderError) and PROVIDER_SPECS[pid].locality == "external":
+                raise
+            return dispatch(fallback_id, fallback_from=pid)
 
     def unload(self, model: str) -> None:
         if "ollama" in self._instances:

@@ -1,8 +1,8 @@
 # Persistent Inbox and Durable Processing Queue
 
-AKB includes a local SQLite-backed persistent inbox (`akb inbox`) and durable processing job queue (`akb queue`) built directly into `state.sqlite3` (schema version 5) with zero external queue dependencies.
+AKB includes a local SQLite-backed persistent inbox (`akb inbox`) and durable processing job queue (`akb queue`) built directly into `state.sqlite3` (schema version 7) with zero external queue dependencies.
 
-> **Current scope (Phase 8.1–8.2)**: AKB provides durable submission, immutable local file staging, deduplication, job persistence, priority/pause/resume/cancel/retry management, atomic worker leases with background heartbeat renewal, stale-worker publication fencing, durable stage checkpoints (`schema_version = 6`), external dispatch-intent markers, explicit expired-lease reconciliation, and bounded manual queue execution (`akb queue run`). Provider-aware scheduling/cooldowns, continuous background monitoring (`queue watch`), MCP queue mutations, and mobile capture belong to later Phase 8–9 stages (8.3–8.5, 9).
+> **Current scope (Phase 8.1–8.3)**: AKB provides durable submission, immutable local file staging, deduplication, job persistence, atomic worker leases with background heartbeat renewal, stale-worker publication fencing, durable stage checkpoints, per-operation external dispatch markers, explicit expired-lease reconciliation, bounded manual queue execution (`akb queue run`), **provider-aware scheduling & workload disclosure (`akb queue plan`)**, **cached provider runtime state & cooldowns (`akb providers runtime`, `akb providers clear-cooldown`)**, live per-dispatch authorization & request-budget accounting, and **queued reassessment (`job_type = "reassess"`)** (`schema_version = 7`). Continuous background monitoring (`queue watch`), SQLite WAL tuning, MCP queue mutations, and mobile capture belong to later Phase 8–9 stages (8.4–8.5, 9).
 
 ## Relationship to existing AKB state
 
@@ -31,10 +31,17 @@ Supported states: `queued`, `deferred`, `running`, `paused`, `retry_wait`, `bloc
 
 ## Manual queue execution, checkpoints, and recovery (Phase 8.2)
 
-- **Bounded execution**: `akb queue run` executes at most `inbox.default_run_limit` (`3`) eligible jobs by default (override with `--limit N` or target one eligible job with `--job <job-id>`, which never bypasses pause, cancel, or reconciliation guards). Direct CLI concurrency is protected by `processor_lock(config.workspace)`. `reassess` jobs remain handled by `akb reassess` (`unsupported_operation` in Phase 8.2; deferred to Phase 8.3).
+- **Bounded execution**: `akb queue run` executes at most `inbox.default_run_limit` (`3`) eligible jobs by default (override with `--limit N` or target one eligible job with `--job <job-id>`, which never bypasses pause, cancel, cooldown, authorization, or reconciliation guards). Direct CLI concurrency is protected by `processor_lock(config.workspace)`.
+- **Provider-aware scheduling & fairness (Phase 8.3)**:
+  - `akb queue plan` (and `akb queue run --dry-run`) evaluates up to `inbox.max_schedule_inspect` (`50`) jobs in priority order without claiming jobs, migrating the database, or contacting providers, returning explicit scheduling decisions (`ready`, `ready_local`, `deferred_cooldown`, `deferred_eligible_at`, `blocked_authorization`, `blocked_authentication`, `blocked_billing`, `blocked_configuration`, `blocked_experimental_supervision`, `blocked_reconciliation`, `blocked_provider_unavailable`).
+  - During `akb queue run`, the scheduler can look past jobs blocked by cooldown, authorization or billing and run eligible local or finalization-only work. It inspects at most `4 * inbox.max_schedule_inspect` candidates per selection and consumes no attempts on skipped jobs. A blocked prefix longer than this window may still hide eligible work.
+  - **Cached provider runtime state (`provider_runtime_state`)**: stores non-secret runtime observations (`availability`, `cooldown_until`, `cooldown_source` [`retry_after` | `provider_reset` | `local_backoff` | `unknown_reset` | `manual_clear`], `retry_time_known`, `owner_action_required`, `observed_at`). Inspect via `akb providers runtime [provider] --json` and clear explicitly via `akb providers clear-cooldown <provider>` (preserves diagnostic history and never grants authorization). AKB never uses inference calls as health probes, never fabricates upstream quota or reset times, and keeps `owner_action_required` jobs blocked (`blocked_provider_unavailable`) even after the conservative `unknown_reset` deferral expires until the owner clears or resolves the condition.
+  - **Live per-dispatch authorization, owner CLI workflow & fallback safety**: `authorize_dispatch(...)` reloads the selected configuration file before every external dispatch (failing closed on unreadable or invalid config) so cross-process consent revocations take effect immediately. It re-checks current consents (`allow_external`, `allow_external_images`, `allow_external_reassessment`), experimental supervised-only restrictions (`unattended_execution_denied`), and ephemeral invocation-scoped `WorkloadAuthorization` (expiry, revocation, source/operation/provider/model/evidence-category bounds, and per-request budget consumed before dispatch and never restored on uncertain outcomes). Owners authorize bounded external queue execution via explicit flags on `akb queue run` (`--authorize-external <provider> --max-requests <N> [--auth-ttl-seconds 300] [--allow-images] [--auth-model <model>]`); authorizations are never persisted or exposed through MCP. `ProviderRouter` refuses automatic fallback on uncertain/timeout/auth/billing errors and runs the same live authorization and dispatch hooks on both primary and fallback paths.
+  - An invocation authorizes one external provider. A configured external fallback needs explicit authorization for that provider, so external-to-external failover is unavailable under the current single-provider authorization. The request and failure limits apply across jobs in the invocation. Bounded REST dispatch makes one transport attempt per marker, with any allowed queue retry passing through authorization again.
+  - Submit queued reassessment with `akb inbox add --source-id <id> --reassess`. It uses captions and cached evidence and preserves manual overrides, scope provenance and completed knowledge. Inference runs outside the write transaction. The publication transaction checks lease ownership and cancellation before writing the decision. Recover an interrupted queued reassessment through the queue. Direct reassessment runs continue to use `akb reassess resume`.
 - **Durable checkpoints (`job_checkpoints`)**: Records metadata and SHA-256 artifact references (never raw transcripts, OCR, images, or knowledge text) across `source_validated`, `staged_verified`, `provider_authorized` (historical readiness metadata only—never a reusable permission grant), `evidence_extracted`, `knowledge_published`, and `derived_finalized`.
 - **Validation & invalidation**: `validate_checkpoint(...)` verifies artifact existence, SHA-256 integrity, source payload digest, stage-specific config/provider/model fingerprint, pipeline schema version, and dependency validity. If `knowledge_published` is valid and `derived_finalized` previously failed (`finalization_failed`, distinguishable from extraction failure), recovery resumes directly at `derived_finalized` without repeating synthesis or inference.
-- **Per-operation external dispatch uncertainty (`job_dispatch_markers`)**: Records non-secret dispatch-intent markers per individual external provider request (`external_relevance`, `external_vision`, `external_synthesis`) and media acquisition (`media_acquisition`), while re-checking live authorization before every external call. Local `ollama` calls are never recorded as billable external dispatch markers. Interrupted or failed external calls mark `quota_uncertain = 1` and block the job (`external_outcome_uncertain`) for explicit reconciliation. AKB does not claim exactly-once external execution.
+- Each external inference request has its own dispatch marker with the operation, provider and model. `dispatched` records intent before the request, `failed` can record a known rejection, and `response_received` records the provider response. A completed pipeline cannot establish which individual responses were durably accepted, so these responses retain `response_received`. If a run stops before the response window closes, unresolved markers block claims and ordinary retry even after provider cooldown expires. Owner reconciliation clears the execution block while preserving an `uncertain` history entry. A confirmed requeue may execute a remote request again. Local Ollama calls omit external markers, and media acquisition retains a separate job-level marker.
 - **Reprocessing**: Failed reprocessing never overwrites existing completed `knowledge.json`. Normal cached reprocessing reuses valid model/evidence caches; pass `--fresh` to repeat model inference.
 
 ## Local file staging and crash consistency
@@ -60,6 +67,7 @@ akb inbox add https://github.com/owner/repo --priority 75 --collection "Refs" --
 akb inbox add --file notes.md --dry-run --json
 akb inbox add --text "Spring duration 280ms" --title "Spring timing"
 akb inbox add --source-id instagram-abc123 --reprocess
+akb inbox add --source-id instagram-abc123 --reassess
 akb inbox list --status accepted --limit 25 --json
 akb inbox get <submission-id> --json
 akb inbox stats --json
@@ -76,13 +84,17 @@ akb queue attempts <job-id> --json
 akb queue checkpoints <job-id> --json
 akb queue reconcile <job-id> --dry-run --json
 akb queue reconcile <job-id> --confirm-stopped --resolution requeue --json
+akb queue plan --limit 10 --json
 akb queue run --dry-run --json
 akb queue run --limit 1 --no-download --write-note --json
 akb queue run --job <job-id> --json
+akb queue run --job <job-id> --authorize-external claude-cli --max-requests 2 --auth-ttl-seconds 300 --json
+akb providers runtime --json
+akb providers clear-cooldown claude-cli --dry-run --json
 ```
 
 - `--dry-run` and read-only inspection commands (`inbox list|get|stats`, `queue list|get|status|attempts`) never create or migrate a database, stage files, contact external networks, or initialize intelligence providers.
-- Opening an older v1–v4 database read-only returns `migration_required`; any writable inbox/queue command upgrades additively to schema v5 while preserving all existing sources, knowledge, collections, resources, decisions, reassessment history, and FTS5 indexes.
+- Opening an older v1–v6 database read-only returns `migration_required`; any writable inbox/queue command upgrades additively to schema v7 while preserving all existing sources, knowledge, collections, resources, decisions, reassessment history, checkpoints, and FTS5 indexes.
 
 ## Configuration (`[inbox]`)
 
@@ -93,6 +105,10 @@ akb queue run --job <job-id> --json
 - `inbox.lease_seconds` (`300`, `10–3600`, sensitive)
 - `inbox.default_run_limit` (`3`, `1–20`)
 - `inbox.lease_renew_seconds` (`60`, `5–600`, sensitive; validated to satisfy `lease_renew_seconds * 2 <= lease_seconds`)
+- `inbox.retry_backoff_seconds` (`60`, `5–3600`, sensitive; validated `<= max_retry_backoff_seconds`)
+- `inbox.max_retry_backoff_seconds` (`1800`, `10–86400`, sensitive)
+- `inbox.unknown_reset_defer_seconds` (`900`, `60–86400`, sensitive)
+- `inbox.max_schedule_inspect` (`50`, `1–200`)
 
 ## Authorization boundaries and provider compatibility
 

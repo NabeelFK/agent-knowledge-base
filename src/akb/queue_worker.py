@@ -10,31 +10,29 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from akb import inbox, library, notes, queries, records
-from akb.config import Config
+from akb import inbox, library, notes, queries, reassessment, records, scheduler
+from akb.config import Config, load_config
 from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, ProcessingError, RequestError
 from akb.intelligence import pipeline
 from akb.intelligence.providers import (
+    PROVIDER_SPECS,
     ProviderError,
     ProviderRouter,
     WorkloadAuthorization,
     intelligence_mode,
-    provider_readiness,
 )
 from akb.paths import managed_child
 from akb.queue_service import (
-    CLAIMABLE_STATES,
-    RECONCILIATION_REASONS,
     claim_job_by_id,
-    claim_next_job,
     complete_attempt,
     config_routing_fingerprint,
     get_job,
+    reclaim_expired_leases,
     renew_lease,
     require_queue_schema,
     sanitize_error,
@@ -210,7 +208,7 @@ def validate_checkpoint(
     checkpoint: dict[str, Any] | None,
     *,
     expected_input_digest: str,
-    expected_config_fingerprint: str,
+    expected_config_fingerprint: str | None = None,
     dependency_valid: bool = True,
 ) -> tuple[bool, str]:
     """Validate whether a stored checkpoint may be safely reused."""
@@ -224,7 +222,10 @@ def validate_checkpoint(
         return False, "pipeline_version_changed"
     if checkpoint.get("input_digest") != expected_input_digest:
         return False, "input_changed"
-    if checkpoint.get("config_fingerprint") != expected_config_fingerprint:
+    if (
+        expected_config_fingerprint is not None
+        and checkpoint.get("config_fingerprint") != expected_config_fingerprint
+    ):
         return False, "config_changed"
     rel = checkpoint.get("artifact_path") or ""
     if rel:
@@ -412,14 +413,30 @@ def _ensure_manual_source_ready(
 class _WorkerAbort(Exception):
     """Internal control-flow abort that bypasses pipeline AKBError handlers."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        defer_until: str = "",
+        retryable: bool = False,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.defer_until = defer_until
+        self.retryable = retryable
+
+
+@dataclass
+class _RequestBudget:
+    requests_used: int = 0
+    failures_seen: int = 0
+    sources: set[str] = field(default_factory=set)
 
 
 class _FencedTrackingClient:
-    """Proxy enforcing live fencing, per-operation authorization, and per-call dispatch markers."""
+    """Proxy enforcing live fencing, per-operation authorization, request accounting, and dispatch markers."""
 
     supports_operation = True
 
@@ -431,18 +448,180 @@ class _FencedTrackingClient:
         config: Config,
         job_id: str,
         attempt_id: str,
+        source_id: str,
         fence: Callable[[], None],
         workload_auth: WorkloadAuthorization | None,
+        unattended: bool = False,
+        now_iso: str | None = None,
+        config_file: Path | None = None,
+        budget: _RequestBudget | None = None,
     ) -> None:
         self._inner = inner
         self._conn = conn
         self._config = config
+        self._config_file = config_file
         self._job_id = job_id
         self._attempt_id = attempt_id
+        self._source_id = source_id
         self._fence = fence
         self._workload_auth = workload_auth
+        self._unattended = unattended
+        self._now_iso = now_iso
+        self.budget = budget if budget is not None else _RequestBudget()
         self.active_dispatch_ids: list[str] = []
         self.completed_dispatch_ids: list[str] = []
+        self._dispatch_stack: list[tuple[str | None, str, str]] = []
+        self._last_failure: tuple[ProviderError, dict[str, Any]] | None = None
+        self._uses_router_hooks = isinstance(inner, ProviderRouter)
+        if self._uses_router_hooks:
+            inner.workload_authorization = workload_auth
+            inner._dispatch_managed = True
+            inner._before_dispatch = self._hook_before_dispatch
+            inner._after_dispatch = self._hook_after_dispatch
+
+    def _hook_before_dispatch(self, prov_id: str, op: str, model_id: str, has_images: bool) -> None:
+        self._fence()
+        marker_id: str | None = None
+        if prov_id != "ollama":
+            live_cfg = self._live_config()
+            configured = intelligence_mode(self._config)["operations"].get(op)
+            if prov_id != configured and (
+                live_cfg.providers.fallback != "explicit_external"
+                or (
+                    PROVIDER_SPECS[prov_id].support_tier == "experimental_cli"
+                    and not live_cfg.providers.allow_experimental_fallback
+                )
+            ):
+                raise _WorkerAbort(
+                    "authorization_required", "External fallback consent is unavailable."
+                )
+            ok_auth, auth_code, auth_msg = scheduler.authorize_dispatch(
+                live_cfg,
+                prov_id,
+                op,
+                source_id=self._source_id,
+                model_id=model_id,
+                has_images=has_images,
+                workload_auth=self._workload_auth,
+                requests_used=self.budget.requests_used,
+                failures_seen=self.budget.failures_seen,
+                unattended=self._unattended,
+                now_iso=self._now_iso,
+            )
+            if not ok_auth:
+                raise _WorkerAbort(auth_code, auth_msg)
+            if (
+                self._workload_auth is not None
+                and self._source_id not in self.budget.sources
+                and len(self.budget.sources) >= self._workload_auth.max_sources
+            ):
+                raise _WorkerAbort(
+                    "authorization_budget_exhausted", "Workload source budget exhausted."
+                )
+            # Consume request budget BEFORE dispatch (never restored on uncertain outcome).
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._fence()
+                marker_id = record_dispatch_intent(
+                    self._conn,
+                    job_id=self._job_id,
+                    attempt_id=self._attempt_id,
+                    operation=f"external_{op}",
+                    provider_id=prov_id,
+                    model_id=model_id,
+                )
+            self.budget.requests_used += 1
+            self.budget.sources.add(self._source_id)
+            self.active_dispatch_ids.append(marker_id)
+        self._dispatch_stack.append((marker_id, prov_id, f"external_{op}"))
+
+    def _hook_after_dispatch(
+        self,
+        prov_id: str,
+        op: str,
+        model_id: str,
+        has_images: bool,
+        error: BaseException | None,
+    ) -> None:
+        marker_id, rec_prov, _ = (
+            self._dispatch_stack.pop()
+            if self._dispatch_stack
+            else (None, prov_id, f"external_{op}")
+        )
+        if error is None:
+            if rec_prov != "ollama":
+                scheduler.record_provider_success(self._conn, rec_prov, now_iso=self._now_iso)
+            if marker_id is not None:
+                update_dispatch_marker(
+                    self._conn, marker_id, status="response_received", quota_uncertain=True
+                )
+                if marker_id in self.active_dispatch_ids:
+                    self.active_dispatch_ids.remove(marker_id)
+                self.completed_dispatch_ids.append(marker_id)
+            return
+        if marker_id is not None:
+            self.budget.failures_seen += 1
+        if isinstance(error, ProviderError):
+            retry_after = getattr(error, "retry_after_seconds", None)
+            reset_at = getattr(error, "reset_at", None)
+            obs = scheduler.record_provider_failure(
+                self._conn,
+                self._config,
+                error.provider or rec_prov,
+                error_code=error.code,
+                error_summary=str(error),
+                retry_after_seconds=retry_after,
+                reset_at=reset_at,
+                now_iso=self._now_iso,
+            )
+            self._last_failure = (error, obs)
+            cls = obs["classification"]
+            if marker_id is not None:
+                is_uncertain = cls["category"] == "uncertain_external"
+                update_dispatch_marker(
+                    self._conn,
+                    marker_id,
+                    status="uncertain" if is_uncertain else "failed",
+                    quota_uncertain=is_uncertain,
+                )
+                if not is_uncertain and marker_id in self.active_dispatch_ids:
+                    self.active_dispatch_ids.remove(marker_id)
+            return
+        if marker_id is not None:
+            update_dispatch_marker(self._conn, marker_id, status="uncertain", quota_uncertain=True)
+
+    def settle_received(self) -> None:
+        """Close a finished response window without asserting individual acceptance."""
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._fence()
+            self._conn.executemany(
+                """UPDATE job_dispatch_markers SET quota_uncertain = 0, updated_at = ?
+                   WHERE id = ? AND status = 'response_received'""",
+                [(now(), mid) for mid in self.completed_dispatch_ids],
+            )
+        self.completed_dispatch_ids.clear()
+
+    def mark_unpersisted_uncertain(self) -> str | None:
+        """Preserve uncertainty if a crash/abort occurs after response receipt before durable persistence."""
+        last_id: str | None = None
+        for mid in self.completed_dispatch_ids + self.active_dispatch_ids:
+            update_dispatch_marker(self._conn, mid, status="uncertain", quota_uncertain=True)
+            last_id = mid
+        self.completed_dispatch_ids.clear()
+        self.active_dispatch_ids.clear()
+        return last_id
+
+    def _live_config(self) -> Config:
+        if self._config_file is None:
+            return self._config
+        try:
+            return load_config(self._config_file, environ={})
+        except Exception as exc:
+            raise _WorkerAbort(
+                "invalid_configuration",
+                f"Live security-sensitive configuration reload failed (fail closed): {exc}",
+            ) from None
 
     @property
     def checked(self) -> dict:
@@ -455,6 +634,10 @@ class _FencedTrackingClient:
     @property
     def last_metrics(self) -> dict:
         return getattr(self._inner, "last_metrics", {})
+
+    @property
+    def last_provenance(self) -> dict:
+        return getattr(self._inner, "last_provenance", {})
 
     def selected_for(self, operation: str = "default") -> str:
         if hasattr(self._inner, "selected_for"):
@@ -472,44 +655,49 @@ class _FencedTrackingClient:
 
     def chat(self, *args, **kwargs) -> dict:
         self._fence()
-        op = kwargs.get("operation") or ("vision" if kwargs.get("images") else "synthesis")
+        op = kwargs.get("operation") or ("vision" if kwargs.get("image") else "synthesis")
         mode = intelligence_mode(self._config)
         prov_id = mode["operations"].get(op, self.selected_for(op))
-        marker_id: str | None = None
-        if prov_id != "ollama":
-            # Re-check live authorization before EVERY external dispatch (never rely on past checkpoint).
-            ok_auth, auth_code, auth_msg, _ = _check_execution_authorization(
-                self._config,
-                needs_vision=(op == "vision" or bool(kwargs.get("images"))),
-                workload_auth=self._workload_auth,
-                operations=(op,),
-            )
-            if not ok_auth:
-                raise _WorkerAbort(auth_code, auth_msg)
-            model_id = self.model_for(op, vision=(op == "vision"))
-            marker_id = record_dispatch_intent(
-                self._conn,
-                job_id=self._job_id,
-                attempt_id=self._attempt_id,
-                operation=f"external_{op}",
-                provider_id=prov_id,
-                model_id=model_id,
-            )
-            self.active_dispatch_ids.append(marker_id)
+        model_id = self.model_for(op, vision=(op == "vision"))
+        has_images = op == "vision" or bool(kwargs.get("image"))
+        self._last_failure = None
+        if not self._uses_router_hooks:
+            self._hook_before_dispatch(prov_id, op, model_id, has_images)
         try:
             response = self._inner.chat(*args, **kwargs)
-        except BaseException:
-            if marker_id is not None:
-                update_dispatch_marker(
-                    self._conn, marker_id, status="uncertain", quota_uncertain=True
-                )
-            raise
-        if marker_id is not None:
-            update_dispatch_marker(
-                self._conn, marker_id, status="response_received", quota_uncertain=False
+        except ProviderError as exc:
+            if not self._uses_router_hooks:
+                self._hook_after_dispatch(prov_id, op, model_id, has_images, exc)
+            obs = (
+                self._last_failure[1] if self._last_failure and self._last_failure[0] is exc else {}
             )
-            self.active_dispatch_ids.remove(marker_id)
-            self.completed_dispatch_ids.append(marker_id)
+            cls = obs.get("classification") or scheduler.classify_provider_error(
+                exc.code,
+                str(exc),
+                retry_after_seconds=getattr(exc, "retry_after_seconds", None),
+                reset_at=getattr(exc, "reset_at", None),
+            )
+            cooldown_until = obs.get("cooldown_until") or ""
+            if cls["retryable"] and cooldown_until:
+                raise _WorkerAbort(
+                    exc.code, str(exc), defer_until=cooldown_until, retryable=True
+                ) from None
+            if cls["category"] in {
+                "auth_required",
+                "billing_required",
+                "config_invalid",
+                "authorization_required",
+                "security_violation",
+                "uncertain_external",
+            }:
+                raise _WorkerAbort(exc.code, str(exc)) from None
+            raise
+        except BaseException as exc:
+            if not self._uses_router_hooks:
+                self._hook_after_dispatch(prov_id, op, model_id, has_images, exc)
+            raise
+        if not self._uses_router_hooks:
+            self._hook_after_dispatch(prov_id, op, model_id, has_images, None)
         return response
 
 
@@ -519,8 +707,11 @@ def _check_execution_authorization(
     needs_vision: bool,
     workload_auth: WorkloadAuthorization | None,
     operations: tuple[str, ...] | None = None,
+    source_id: str = "",
+    unattended: bool = False,
+    now_iso: str | None = None,
 ) -> tuple[bool, str, str, list[dict[str, Any]]]:
-    """Check Phase 6.1 provider readiness & authorization without initializing unused Ollama."""
+    """Delegate execution authorization to scheduler.authorize_dispatch (single source of truth)."""
     mode = intelligence_mode(config)
     if operations is not None:
         ops = list(operations)
@@ -528,65 +719,21 @@ def _check_execution_authorization(
         ops = ["relevance", "synthesis"]
         if needs_vision and config.intelligence.vision:
             ops.append("vision")
-    readiness_list: list[dict[str, Any]] = []
     for op in ops:
         prov_id = mode["operations"].get(op, "ollama")
-        r = provider_readiness(config, prov_id, operation=op)
-        readiness_list.append(r)
-        if prov_id == "ollama":
-            continue
-        state = r.get("state", "unknown")
-        if state in {"ready", "available_supervised"}:
-            if workload_auth is None:
-                return (
-                    False,
-                    "authorization_required",
-                    f"External provider '{prov_id}' for '{op}' requires explicit supervised WorkloadAuthorization.",
-                    readiness_list,
-                )
-            if workload_auth.revoked:
-                return (
-                    False,
-                    "authorization_revoked",
-                    "WorkloadAuthorization has been revoked.",
-                    readiness_list,
-                )
-            if workload_auth.expires_at and workload_auth.expires_at <= now():
-                return (
-                    False,
-                    "authorization_expired",
-                    "WorkloadAuthorization has expired.",
-                    readiness_list,
-                )
-            if op == "vision" and not workload_auth.allow_images:
-                return (
-                    False,
-                    "external_image_consent_required",
-                    f"External vision on '{prov_id}' requires WorkloadAuthorization(allow_images=True).",
-                    readiness_list,
-                )
-        elif state in {
-            "disabled",
-            "consent_required",
-            "experimental_disabled",
-            "acknowledgement_required",
-            "acknowledgement_stale",
-            "unattended_denied",
-        }:
-            return (
-                False,
-                "authorization_required",
-                r.get("reason") or f"Provider '{prov_id}' is blocked ({state}).",
-                readiness_list,
-            )
-        else:
-            return (
-                False,
-                "provider_unavailable",
-                r.get("reason") or f"Provider '{prov_id}' is not ready ({state}).",
-                readiness_list,
-            )
-    return True, "", "", readiness_list
+        ok, code, msg = scheduler.authorize_dispatch(
+            config,
+            prov_id,
+            op,
+            source_id=source_id,
+            has_images=(op == "vision"),
+            workload_auth=workload_auth,
+            unattended=unattended,
+            now_iso=now_iso,
+        )
+        if not ok:
+            return False, code, msg, []
+    return True, "", "", []
 
 
 def plan_queue_run(
@@ -595,122 +742,22 @@ def plan_queue_run(
     *,
     limit: int | None = None,
     job_id: str | None = None,
+    workload_auth: WorkloadAuthorization | None = None,
     no_download: bool = False,
+    unattended: bool = False,
+    now_iso: str | None = None,
 ) -> dict[str, Any]:
-    """Read-only, zero-side-effect dry-run execution plan for pending queue jobs."""
-    eff_limit = config.inbox.default_run_limit if limit is None else limit
-    if isinstance(eff_limit, bool) or not isinstance(eff_limit, int) or not 1 <= eff_limit <= 50:
-        raise RequestError(
-            "Execution limit must be an integer between 1 and 50.", "invalid_request"
-        )
-    mode = intelligence_mode(config)
-    if conn is None:
-        return {
-            "dry_run": True,
-            "limit": eff_limit,
-            "intelligence_mode": mode["mode"],
-            "eligible_count": 0,
-            "selected": [],
-            "live_provider_verified": False,
-        }
-    db = require_queue_schema(conn)
-    stamp = now()
-    if job_id:
-        row = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
-        if row is None:
-            raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
-        rows = [row]
-        eligible_count = (
-            1 if row["state"] in CLAIMABLE_STATES and row["eligible_at"] <= stamp else 0
-        )
-    else:
-        eligible_count = db.execute(
-            """SELECT COUNT(*) FROM processing_jobs
-            WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?""",
-            (stamp,),
-        ).fetchone()[0]
-        rows = db.execute(
-            """SELECT * FROM processing_jobs
-            WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
-            ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
-            LIMIT ?""",
-            (stamp, eff_limit),
-        ).fetchall()
-
-    selected: list[dict[str, Any]] = []
-    has_chk = checkpointed(db)
-    for row in rows:
-        sid = row["source_id"]
-        src = db.execute("SELECT payload FROM sources WHERE id = ?", (sid,)).fetchone()
-        post = json.loads(src["payload"]) if src is not None else None
-        blocked_conditions: list[str] = []
-        missing_artifacts: list[str] = []
-        if row["state"] == "blocked" and row["blocked_reason"] in RECONCILIATION_REASONS:
-            blocked_conditions.append(f"reconciliation_required:{row['blocked_reason']}")
-        elif row["state"] not in CLAIMABLE_STATES:
-            blocked_conditions.append(f"not_eligible:{row['state']}")
-        if post is None:
-            missing_artifacts.append(f"source:{sid}")
-        else:
-            sub = db.execute(
-                "SELECT * FROM inbox_submissions WHERE source_id = ? AND staged_path != '' ORDER BY created_at DESC LIMIT 1",
-                (sid,),
-            ).fetchone()
-            if sub is not None:
-                try:
-                    inbox.verify_staged_file(config, dict(sub))
-                except RequestError as exc:
-                    missing_artifacts.append(f"{exc.code}:{sub['staged_path']}")
-        chks = (
-            [
-                dict(r)
-                for r in db.execute(
-                    "SELECT stage, status, artifact_path FROM job_checkpoints WHERE job_id = ?",
-                    (row["id"],),
-                ).fetchall()
-            ]
-            if has_chk
-            else []
-        )
-        needs_vision = bool(post and (post.get("kind") == "image" or post.get("attached_images")))
-        auth_reqs = [
-            f"{op}:{prov}"
-            for op, prov in mode["operations"].items()
-            if prov != "ollama"
-            and (op != "vision" or (needs_vision and config.intelligence.vision))
-        ]
-        potential_external = list(auth_reqs)
-        if (
-            not no_download
-            and post
-            and post.get("platform") in {"instagram", "tiktok"}
-            and post.get("kind") in {"reel", "video"}
-        ):
-            potential_external.append(f"media_download:{post['platform']}")
-        selected.append(
-            {
-                "job_id": row["id"],
-                "source_id": sid,
-                "job_type": row["job_type"],
-                "state": row["state"],
-                "priority": row["priority"],
-                "existing_checkpoints": chks,
-                "planned_stages": list(CHECKPOINT_STAGES),
-                "missing_artifacts": missing_artifacts,
-                "authorization_requirements": auth_reqs,
-                "potential_external_operations": potential_external,
-                "blocked_conditions": blocked_conditions,
-                "configured_providers": mode["operations"],
-            }
-        )
-    return {
-        "dry_run": True,
-        "limit": eff_limit,
-        "intelligence_mode": mode["mode"],
-        "eligible_count": eligible_count,
-        "selected": selected,
-        "live_provider_verified": False,
-    }
+    """Read-only, zero-side-effect provider-aware dry-run execution plan."""
+    return scheduler.build_schedule_plan(
+        conn,
+        config,
+        limit=limit,
+        job_id=job_id,
+        workload_auth=workload_auth,
+        no_download=no_download,
+        unattended=unattended,
+        now_iso=now_iso,
+    )
 
 
 def _classify_outcome(record: dict[str, Any]) -> str:
@@ -765,8 +812,12 @@ def _execute_claimed_job(
     write_note: bool,
     fresh: bool,
     workload_auth: WorkloadAuthorization | None,
+    unattended: bool,
+    now_iso: str | None,
+    config_file: Path | None,
     client_factory: Callable[[Config, WorkloadAuthorization | None], Any] | None,
     on_progress: Callable[[dict[str, Any]], None] | None,
+    budget: _RequestBudget,
 ) -> dict[str, Any]:
     job = claim["job"]
     job_id = job["id"]
@@ -799,13 +850,85 @@ def _execute_claimed_job(
             raise _WorkerAbort(exc.code, str(exc)) from None
 
     try:
-        # Stage 0: reject unsupported job types explicitly (e.g. reassess deferred to Phase 8.3)
+        # Stage 0: dedicated queued reassessment path using existing akb.reassessment service
         if job["job_type"] == "reassess":
-            raise RequestError(
-                "Reassessment jobs use 'akb reassess' and are not executed by 'akb queue run' "
-                "(deferred to Phase 8.3).",
-                "unsupported_operation",
+            _fence()
+            mode = intelligence_mode(config)
+            prov_id = mode["operations"].get("reassessment", config.providers.default)
+            ok_auth, auth_code, auth_msg = scheduler.authorize_dispatch(
+                config,
+                prov_id,
+                "reassessment",
+                source_id=source_id,
+                workload_auth=workload_auth,
+                unattended=unattended,
+                now_iso=now_iso,
             )
+            if not ok_auth:
+                blocked = complete_attempt(
+                    conn,
+                    job_id,
+                    owner_id,
+                    lease_token,
+                    outcome="blocked",
+                    error_code=auth_code,
+                    error_summary=auth_msg,
+                    blocked_reason=auth_code,
+                )
+                return {
+                    "job": blocked["job"],
+                    "outcome": auth_code,
+                    "reused_stages": reused_stages,
+                    "completed_stages": completed_stages,
+                    "lease_renewals": heartbeat.renew_count,
+                }
+            raw_client = (
+                client_factory(config, workload_auth)
+                if client_factory is not None
+                else ProviderRouter(config)
+            )
+            client = _FencedTrackingClient(
+                raw_client,
+                conn=conn,
+                config=config,
+                job_id=job_id,
+                attempt_id=attempt_id,
+                source_id=source_id,
+                fence=_fence,
+                workload_auth=workload_auth,
+                unattended=unattended,
+                now_iso=now_iso,
+                config_file=config_file,
+                budget=budget,
+            )
+            try:
+                re_res = reassessment.execute_source_in_tx(
+                    conn, config, source_id, client=client, fence=_fence
+                )
+            except BaseException:
+                uncertain_id = client.mark_unpersisted_uncertain()
+                if uncertain_id is not None:
+                    active_dispatch_id = uncertain_id
+                raise
+            client.settle_received()
+            _fence()
+            outcome_label = f"reassessed:{re_res['outcome']}"
+            done = complete_attempt(
+                conn,
+                job_id,
+                owner_id,
+                lease_token,
+                outcome="completed",
+                outcome_summary=outcome_label,
+            )
+            return {
+                "job": done["job"],
+                "outcome": outcome_label,
+                "reassessment": re_res,
+                "reused_stages": reused_stages,
+                "completed_stages": ["source_validated", "reassessment_completed"],
+                "lease_renewals": heartbeat.renew_count,
+            }
 
         # Stage 1: source_validated
         _fence()
@@ -888,12 +1011,13 @@ def _execute_claimed_job(
         completed_stages.append("staged_verified")
 
         # Check if knowledge_published checkpoint is already valid -> skip straight to derived_finalized!
+        # Valid published knowledge can be finalized without repeating inference even if provider routing changed.
         kp_cfg_fp = _stage_config_fingerprint(config, "knowledge_published")
         kp_valid, _ = validate_checkpoint(
             config,
             existing_chks.get("knowledge_published"),
             expected_input_digest=payload_digest,
-            expected_config_fingerprint=kp_cfg_fp,
+            expected_config_fingerprint=None,
         )
         skip_inference = kp_valid and not fresh and job["job_type"] != "reprocess"
 
@@ -917,7 +1041,12 @@ def _execute_claimed_job(
             _fence()
             needs_vision = bool(post.get("kind") == "image" or post.get("attached_images"))
             ok_auth, auth_code, auth_msg, _ = _check_execution_authorization(
-                config, needs_vision=needs_vision, workload_auth=workload_auth
+                config,
+                needs_vision=needs_vision,
+                workload_auth=workload_auth,
+                source_id=source_id,
+                unattended=unattended,
+                now_iso=now_iso,
             )
             if not ok_auth:
                 record_checkpoint(
@@ -981,15 +1110,20 @@ def _execute_claimed_job(
             if client_factory is not None:
                 raw_client = client_factory(config, workload_auth)
             else:
-                raw_client = ProviderRouter(config, workload_authorization=workload_auth)
+                raw_client = ProviderRouter(config)
             client = _FencedTrackingClient(
                 raw_client,
                 conn=conn,
                 config=config,
                 job_id=job_id,
                 attempt_id=attempt_id,
+                source_id=source_id,
                 fence=_fence,
                 workload_auth=workload_auth,
+                unattended=unattended,
+                now_iso=now_iso,
+                config_file=config_file,
+                budget=budget,
             )
 
             def _stage_cb(msg: str) -> None:
@@ -1015,17 +1149,15 @@ def _execute_claimed_job(
                     fence=_fence,
                 )
             except BaseException:
-                if client.active_dispatch_ids:
-                    active_dispatch_id = client.active_dispatch_ids[-1]
+                uncertain_id = client.mark_unpersisted_uncertain()
+                if uncertain_id is not None:
+                    active_dispatch_id = uncertain_id
                 raise
             if active_dispatch_id is not None:
                 update_dispatch_marker(
                     conn, active_dispatch_id, status="persisted", quota_uncertain=False
                 )
                 active_dispatch_id = None
-            for mid in client.completed_dispatch_ids:
-                update_dispatch_marker(conn, mid, status="persisted", quota_uncertain=False)
-
             # Fence before recording publication checkpoints & derived SQLite updates
             _fence()
             job_dir = records.job_path(config, source_id)
@@ -1069,6 +1201,7 @@ def _execute_claimed_job(
                 model_id=str(last_prov.get("model", "")),
             )
             completed_stages.append("knowledge_published")
+            client.settle_received()
 
         # Stage 5: derived_finalized (SQLite records, resources, visuals, FTS5, optional note)
         _fence()
@@ -1200,6 +1333,28 @@ def _execute_claimed_job(
             return {
                 "job": done["job"],
                 "outcome": "cancellation_unconfirmed" if blocked_reason else "canceled",
+                "reused_stages": reused_stages,
+                "completed_stages": completed_stages,
+                "lease_renewals": heartbeat.renew_count,
+            }
+        if active_dispatch_id is None and exc.retryable and exc.defer_until:
+            done = complete_attempt(
+                conn,
+                job_id,
+                owner_id,
+                lease_token,
+                outcome="retry_wait",
+                error_code=exc.code,
+                error_summary=exc.message,
+                now_iso=now_iso,
+                eligible_at=exc.defer_until,
+            )
+            deferred = done["job"]["state"] == "retry_wait"
+            return {
+                "job": done["job"],
+                "outcome": "deferred_cooldown" if deferred else done["job"]["state"],
+                "error_code": exc.code,
+                "defer_until": exc.defer_until,
                 "reused_stages": reused_stages,
                 "completed_stages": completed_stages,
                 "lease_renewals": heartbeat.renew_count,
@@ -1376,10 +1531,13 @@ def run_queue(
     dry_run: bool = False,
     owner_id: str | None = None,
     workload_auth: WorkloadAuthorization | None = None,
+    unattended: bool = False,
+    now_iso: str | None = None,
+    config_file: Path | None = None,
     client_factory: Callable[[Config, WorkloadAuthorization | None], Any] | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Manually execute a bounded batch of eligible queue jobs with checkpoints and fencing."""
+    """Manually execute a bounded batch of eligible queue jobs with provider-aware scheduling."""
     if write_note and config.vault is None:
         raise RequestError(
             "Configure paths.vault or AKB_VAULT before requesting --write-note.",
@@ -1388,7 +1546,14 @@ def run_queue(
     if dry_run:
         with database(config.database, readonly=True) as rconn:
             return plan_queue_run(
-                rconn, config, limit=limit, job_id=job_id, no_download=no_download
+                rconn,
+                config,
+                limit=limit,
+                job_id=job_id,
+                workload_auth=workload_auth,
+                no_download=no_download,
+                unattended=unattended,
+                now_iso=now_iso,
             )
 
     eff_limit = 1 if job_id else (config.inbox.default_run_limit if limit is None else limit)
@@ -1399,19 +1564,44 @@ def run_queue(
 
     worker_id = owner_id or f"worker-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     results: list[dict[str, Any]] = []
+    skipped_schedule: list[dict[str, Any]] = []
     started = time.perf_counter()
+    budget = _RequestBudget()
 
     with processor_lock(config.workspace), database(config.database) as conn:
         db = require_checkpoint_schema(conn)
-        for _ in range(eff_limit):
-            if job_id:
-                claim = claim_job_by_id(
-                    db, job_id, worker_id, lease_seconds=config.inbox.lease_seconds
-                )
-            else:
-                claim = claim_next_job(db, worker_id, lease_seconds=config.inbox.lease_seconds)
-            if claim is None:
-                break
+        stamp = now_iso or now()
+        if job_id:
+            with db:
+                reclaim_expired_leases(db, now_iso=stamp)
+            target = get_job(db, job_id)
+            ev = scheduler.evaluate_job_schedule(
+                db,
+                config,
+                target,
+                workload_auth=workload_auth,
+                no_download=no_download,
+                unattended=unattended,
+                now_iso=stamp,
+            )
+            if ev["decision"] in {
+                "deferred_cooldown",
+                "deferred_eligible_at",
+                "blocked_authentication",
+                "blocked_billing",
+            }:
+                return {
+                    "dry_run": False,
+                    "worker_id": worker_id,
+                    "limit": eff_limit,
+                    "processed": 0,
+                    "elapsed_s": round(time.perf_counter() - started, 4),
+                    "results": [],
+                    "skipped_schedule": [ev],
+                }
+            claim = claim_job_by_id(
+                db, job_id, worker_id, lease_seconds=config.inbox.lease_seconds, now_iso=stamp
+            )
             res = _execute_claimed_job(
                 db,
                 config,
@@ -1421,12 +1611,78 @@ def run_queue(
                 write_note=write_note,
                 fresh=fresh,
                 workload_auth=workload_auth,
+                unattended=unattended,
+                now_iso=now_iso,
+                config_file=config_file,
                 client_factory=client_factory,
                 on_progress=on_progress,
+                budget=budget,
             )
             results.append(res)
-            if job_id:
-                break
+        else:
+            seen_skipped: set[str] = set()
+            page_size = config.inbox.max_schedule_inspect
+            max_scan = page_size * 4
+            for _ in range(eff_limit):
+                step_stamp = now_iso or now()
+                with db:
+                    reclaim_expired_leases(db, now_iso=step_stamp)
+                chosen_id: str | None = None
+                offset = 0
+                while offset < max_scan and chosen_id is None:
+                    rows = db.execute(
+                        """SELECT * FROM processing_jobs
+                        WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
+                        ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
+                        LIMIT ? OFFSET ?""",
+                        (step_stamp, page_size, offset),
+                    ).fetchall()
+                    if not rows:
+                        break
+                    for row in rows:
+                        job_dict = dict(row)
+                        ev = scheduler.evaluate_job_schedule(
+                            db,
+                            config,
+                            job_dict,
+                            workload_auth=workload_auth,
+                            no_download=no_download,
+                            unattended=unattended,
+                            now_iso=step_stamp,
+                        )
+                        if ev["decision"] in {"ready", "ready_local"}:
+                            chosen_id = job_dict["id"]
+                            break
+                        if job_dict["id"] not in seen_skipped:
+                            seen_skipped.add(job_dict["id"])
+                            skipped_schedule.append(ev)
+                    offset += len(rows)
+                if chosen_id is None:
+                    break
+                claim = claim_job_by_id(
+                    db,
+                    chosen_id,
+                    worker_id,
+                    lease_seconds=config.inbox.lease_seconds,
+                    now_iso=step_stamp,
+                )
+                res = _execute_claimed_job(
+                    db,
+                    config,
+                    claim,
+                    owner_id=worker_id,
+                    no_download=no_download,
+                    write_note=write_note,
+                    fresh=fresh,
+                    workload_auth=workload_auth,
+                    unattended=unattended,
+                    now_iso=now_iso,
+                    config_file=config_file,
+                    client_factory=client_factory,
+                    on_progress=on_progress,
+                    budget=budget,
+                )
+                results.append(res)
 
     return {
         "dry_run": False,
@@ -1435,4 +1691,5 @@ def run_queue(
         "processed": len(results),
         "elapsed_s": round(time.perf_counter() - started, 4),
         "results": results,
+        "skipped_schedule": skipped_schedule,
     }

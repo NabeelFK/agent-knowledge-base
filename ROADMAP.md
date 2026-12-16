@@ -7,7 +7,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 ## Available now
 
 **Importing and media**
-- Durable local inbox, SQLite processing queue, and bounded manual queue worker (`akb inbox`, `akb queue run|checkpoints|reconcile`) with atomic file staging, deduplication, durable stage checkpoints, stale-worker publication fencing, and explicit expired-lease reconciliation (`docs/inbox.md`)
+- Durable local inbox, SQLite processing queue, provider-aware scheduler, and bounded manual queue worker (`akb inbox`, `akb queue plan|run|checkpoints|reconcile`, `akb providers runtime|clear-cooldown`) with atomic file staging, deduplication, durable stage checkpoints, cooldowns, live per-dispatch authorization, stale-worker publication fencing, queued reassessment, and explicit expired-lease reconciliation (`docs/inbox.md`)
 - Shared source adapter and unified ingestion architecture (`akb sources adapters|detect|add|resolve|acquire|attach-images`) for Instagram, TikTok, GitHub, and public web references
 - Instagram saved posts and collections from an official export, plus individual Instagram URL ingestion with automatic deduplication
 - Official TikTok saved-content exports (JSON, TXT, safe ZIP; favorites separated from likes), individual TikTok URLs, short-URL reconciliation, and public TikTok video processing
