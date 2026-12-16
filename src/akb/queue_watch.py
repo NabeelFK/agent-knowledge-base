@@ -1,0 +1,382 @@
+"""Foreground continuous queue execution built on the bounded queue worker."""
+
+import hashlib
+import signal
+import sqlite3
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from akb import queue_worker, scheduler
+from akb.config import Config
+from akb.errors import AKBError, RequestError
+from akb.paths import LockBusy, file_lock, managed_child
+from akb.storage import database, queued
+from akb.watch_resources import ResourceObserver
+
+
+def window_open(window: str, local: datetime) -> bool:
+    if not window:
+        return True
+    start, end = window.split("-")
+    current = local.strftime("%H:%M")
+    return start <= current < end if start < end else current >= start or current < end
+
+
+class StopRequest:
+    def __init__(self) -> None:
+        self.stop = threading.Event()
+        self.cancel = threading.Event()
+
+    def request(self) -> None:
+        if self.stop.is_set():
+            self.cancel.set()
+        self.stop.set()
+
+
+@contextmanager
+def console_stop(request: StopRequest):
+    """Drain on the first signal and request cooperative cancellation on repetition."""
+    signals = {signal.SIGINT, signal.SIGTERM}
+    if hasattr(signal, "SIGBREAK"):
+        signals.add(signal.SIGBREAK)
+    previous = {}
+    try:
+        for signum in signals:
+            previous[signum] = signal.signal(signum, lambda *_: request.request())
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def monitor_status(workspace: Path) -> dict:
+    """Probe the OS lock, independently of whether the stable lock file exists."""
+    lock = managed_child(workspace, "watch.lock")
+    try:
+        with file_lock(lock, "A queue monitor is active.", create=False):
+            return {"active": False}
+    except FileNotFoundError:
+        return {"active": False}
+    except LockBusy:
+        return {"active": True}
+
+
+def inspect_queue(
+    config: Config,
+    resources: ResourceObserver,
+    *,
+    instant: datetime,
+    no_download: bool,
+    write_note: bool,
+    max_selected: int = 1,
+) -> dict:
+    """Inspect the existing queue read-only, without starting a session or provider."""
+    stamp = instant.isoformat(timespec="seconds")
+    allow_new = window_open(config.watch.window, instant.astimezone())
+    result = {
+        "selected": [],
+        "skipped": [],
+        "next_eligible_at": None,
+        "expired_leases": 0,
+        "requires_owner_action": 0,
+        "window_open": allow_new,
+        "authorization": "manual_external_only",
+    }
+    with database(config.database, readonly=True, timeout=0.25) as conn:
+        if not queued(conn):
+            return result
+        next_time = conn.execute(
+            """SELECT MIN(eligible_at) FROM processing_jobs
+            WHERE state IN ('queued','deferred','retry_wait') AND eligible_at > ?""",
+            (stamp,),
+        ).fetchone()[0]
+        result["next_eligible_at"] = next_time
+        result["expired_leases"] = conn.execute(
+            """SELECT COUNT(*) FROM processing_jobs
+            WHERE state = 'running' AND lease_expires_at != '' AND lease_expires_at <= ?""",
+            (stamp,),
+        ).fetchone()[0]
+        result["requires_owner_action"] = conn.execute(
+            "SELECT COUNT(*) FROM processing_jobs WHERE state = 'blocked'"
+        ).fetchone()[0]
+        if not allow_new:
+            return result
+        for ev in scheduler.candidate_schedules(
+            conn, config, no_download=no_download, unattended=True, now_iso=stamp
+        ):
+            ev = admit(config, resources, ev, write_note=write_note)
+            if ev["decision"] in {"ready", "ready_local"}:
+                result["selected"].append(ev)
+                if len(result["selected"]) >= max_selected:
+                    break
+            else:
+                result["skipped"].append(ev)
+                when = ev["next_eligible_at"]
+                if when and when > stamp and (not next_time or when < next_time):
+                    next_time = when
+        result["next_eligible_at"] = next_time
+    return result
+
+
+def admit(config: Config, resources: ResourceObserver, ev: dict, *, write_note: bool) -> dict:
+    if ev["decision"] not in {"ready", "ready_local"}:
+        return ev
+    condition = resources.evaluate(config, ev["remaining_work"], write_note=write_note)
+    result = {**ev, "resources": condition}
+    if not condition["ready"]:
+        result.update(decision="deferred_resources", reason_code=condition["reason_code"])
+    return result
+
+
+def _waiting_state(plan: dict) -> str:
+    if not plan["window_open"]:
+        return "paused_by_schedule"
+    decisions = {entry["decision"] for entry in plan["skipped"]}
+    if "deferred_resources" in decisions:
+        return "waiting_for_resources"
+    if "deferred_cooldown" in decisions:
+        return "waiting_for_cooldown"
+    if decisions & {"blocked_authorization", "blocked_experimental_supervision"}:
+        return "waiting_for_authorization"
+    if plan["skipped"] or plan["expired_leases"] or plan["requires_owner_action"]:
+        return "waiting_for_owner"
+    return "waiting_for_eligibility" if plan["next_eligible_at"] else "idle"
+
+
+def watch(
+    config: Config,
+    *,
+    reload_config: Callable[[], Config] | None = None,
+    stop: StopRequest | None = None,
+    max_jobs: int | None = None,
+    max_runtime_seconds: int | None = None,
+    exit_when_idle: bool = False,
+    no_download: bool = True,
+    write_note: bool = False,
+    on_event: Callable[[dict], None] | None = None,
+    resources: ResourceObserver | None = None,
+    utcnow: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    monotonic: Callable[[], float] = time.monotonic,
+    wait: Callable[[float], None] | None = None,
+    client_factory=None,
+) -> dict:
+    """Watch one local workspace. Session budgets count claimed attempts, including retries."""
+    for limit in (max_jobs, max_runtime_seconds):
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise RequestError("Queue watch session limits must be positive integers.")
+    if write_note and config.vault is None:
+        raise RequestError("Configure a vault before requesting --write-note.")
+    if not config.workspace.is_absolute():
+        raise RequestError("Queue watch requires a resolved workspace.")
+    request = stop or StopRequest()
+    wait = wait or request.stop.wait
+    observer = resources or ResourceObserver(monotonic=monotonic, utcnow=utcnow)
+    workspace = config.workspace.resolve()
+    vault = config.vault
+    monitor_id = f"watch-{uuid.uuid4().hex[:16]}"
+    started = monotonic()
+    base = {
+        "schema_version": 1,
+        "monitor_id": monitor_id,
+        "workspace_id": hashlib.sha256(str(workspace).encode()).hexdigest()[:16],
+        "started_at": utcnow().isoformat(timespec="seconds"),
+        "authorization": "manual_external_only",
+    }
+    counts = dict(attempted=0, completed=0, failed=0, canceled=0, polls=0)
+    blocked: set[str] = set()
+    deferred: set[str] = set()
+    last_event = None
+    backoff = config.watch.poll_seconds
+    stop_reason = ""
+
+    def emit(state: str, **details) -> dict:
+        nonlocal last_event
+        event = {
+            **base,
+            "state": state,
+            **counts,
+            "blocked": len(blocked),
+            "deferred": len(deferred),
+            **details,
+        }
+        signature = {k: v for k, v in event.items() if k not in {"polls", "at", "resources"}}
+        if on_event is not None and signature != last_event:
+            on_event({**event, "at": utcnow().isoformat(timespec="seconds")})
+        last_event = signature
+        return event
+
+    def reason() -> str:
+        if request.stop.is_set():
+            return "stop_requested"
+        if max_jobs is not None and counts["attempted"] >= max_jobs:
+            return "max_jobs"
+        if max_runtime_seconds is not None and monotonic() - started >= max_runtime_seconds:
+            return "max_runtime"
+        return ""
+
+    workspace.mkdir(parents=True, exist_ok=True)
+    with file_lock(managed_child(workspace, "watch.lock"), "A queue monitor is active."):
+        emit("starting")
+        try:
+            while not (stop_reason := reason()):
+                if reload_config is not None:
+                    config = reload_config()
+                    if config.workspace.resolve() != workspace or config.vault != vault:
+                        raise RequestError(
+                            "Workspace or vault changed. Restart the queue monitor.",
+                            "watch_restart_required",
+                        )
+                instant = utcnow()
+                counts["polls"] += 1
+                try:
+                    plan = inspect_queue(
+                        config,
+                        observer,
+                        instant=instant,
+                        no_download=no_download,
+                        write_note=write_note,
+                    )
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                        raise
+                    plan = None
+                candidate = plan["selected"][0] if plan and plan["selected"] else None
+                if plan:
+                    for skipped in plan["skipped"]:
+                        seen = deferred if skipped["decision"].startswith("deferred_") else blocked
+                        seen.add(skipped["job_id"])
+
+                def progress(event):
+                    details = dict(
+                        job_id=event["job_id"],
+                        source_id=event["source_id"],
+                        stage=event["stage"],
+                        stage_status=event["status"],
+                    )
+                    if event["status"] == "started":
+                        details["resources"] = candidate["resources"]
+                    emit("processing", **details)
+
+                def check_stage(stage):
+                    if stage not in {
+                        "OCR",
+                        "media evidence",
+                        "Whisper",
+                        "synthesis inference",
+                        "relevance inference",
+                        "vision inference",
+                    }:
+                        return None
+                    condition = observer.evaluate(
+                        config, candidate["remaining_work"], write_note=write_note
+                    )
+                    if not condition["ready"]:
+                        retry_at = utcnow() + timedelta(seconds=config.watch.resource_seconds)
+                        return condition["reason_code"], retry_at.isoformat(timespec="seconds")
+                    return None
+
+                def admit_current(ev):
+                    current = utcnow().astimezone()
+                    if not window_open(config.watch.window, current):
+                        return {
+                            **ev,
+                            "decision": "deferred_schedule",
+                            "reason_code": "processing_window_closed",
+                        }
+                    return admit(config, observer, ev, write_note=write_note)
+
+                if candidate is not None and not reason():
+                    try:
+                        run = queue_worker.run_queue(
+                            config,
+                            job_id=candidate["job_id"],
+                            owner_id=monitor_id,
+                            no_download=no_download,
+                            write_note=write_note,
+                            unattended=True,
+                            admit=admit_current,
+                            stopping=lambda: bool(reason()),
+                            cancel=request.cancel,
+                            before_stage=check_stage,
+                            client_factory=client_factory,
+                            on_progress=progress,
+                        )
+                    except LockBusy:
+                        run = None
+                    except RequestError as exc:
+                        if exc.code not in {
+                            "job_already_claimed",
+                            "job_not_eligible",
+                            "not_found",
+                            "database_busy",
+                        }:
+                            raise
+                        run = None
+                    if run and run["results"]:
+                        attempt = run["results"][0]
+                        job = attempt["job"]
+                        state = job["state"]
+                        counts["attempted"] += 1
+                        if state in {"completed", "failed", "canceled"}:
+                            counts[state] += 1
+                        elif state == "blocked":
+                            blocked.add(job["id"])
+                        elif state == "retry_wait":
+                            deferred.add(job["id"])
+                        emit(
+                            "settled",
+                            job_id=job["id"],
+                            source_id=job["source_id"],
+                            job_state=state,
+                            outcome=attempt["outcome"],
+                            reused_stages=attempt["reused_stages"],
+                        )
+                        backoff = config.watch.poll_seconds
+                        continue
+
+                if stop_reason := reason():
+                    break
+                if exit_when_idle and plan is not None and candidate is None:
+                    stop_reason = "no_runnable_work"
+                    break
+                next_at = plan["next_eligible_at"] if plan else None
+                waiting = (
+                    _waiting_state(plan)
+                    if plan is not None and candidate is None
+                    else "waiting_for_workspace"
+                )
+                emit(
+                    waiting,
+                    reason_codes=sorted({entry["reason_code"] for entry in plan["skipped"]})
+                    if plan
+                    else [],
+                    next_eligible_at=next_at,
+                    expired_leases=plan["expired_leases"] if plan else 0,
+                    resources=[
+                        entry["resources"] for entry in plan["skipped"] if "resources" in entry
+                    ]
+                    if plan
+                    else [],
+                )
+                delay = min(backoff, config.watch.idle_poll_seconds)
+                if next_at:
+                    seconds = (datetime.fromisoformat(next_at) - utcnow()).total_seconds()
+                    delay = min(delay, max(0.25, seconds))
+                if waiting == "waiting_for_resources":
+                    delay = min(delay, config.watch.resource_seconds)
+                if max_runtime_seconds is not None:
+                    delay = min(delay, max(0, max_runtime_seconds - (monotonic() - started)))
+                wait(delay)
+                backoff = min(backoff * 2, config.watch.idle_poll_seconds)
+        except KeyboardInterrupt:
+            stop_reason = "interrupted"
+        except (AKBError, OSError, sqlite3.Error):
+            emit("failed", stop_reason="workspace_or_configuration_error")
+            raise
+        emit("stopping", stop_reason=stop_reason)
+    return emit("stopped", stop_reason=stop_reason)

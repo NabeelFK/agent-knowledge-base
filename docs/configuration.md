@@ -95,6 +95,24 @@ The optional download uses `ggml-small.en.bin` at revision `c521a4b02f422512d734
 - `[visuals].max_per_source` limits the frames kept for notes. It accepts 0 to 24 and defaults to 6.
 - `[retention]` sets a period for `video`, `audio`, `frames`, `checkpoints`, `visuals`, `evidence` and `knowledge`. Use `"keep"` or a number of days such as `"30d"`. `video` also accepts `"discard"`, which is its default. The periods apply only when you run `akb clean --policy`. [What each category affects](knowledge.md#free-disk-space)
 
+## Continuous queue settings
+
+Set these optional values under `[watch]` for `akb queue watch`.
+
+| Key | Default | Effect |
+| --- | ---: | --- |
+| `poll_seconds` | 2 | Initial idle wait. The range is 1–60 seconds. |
+| `idle_poll_seconds` | 15 | Maximum idle wait. It must be at least `poll_seconds` and at most 60 seconds. |
+| `resource_seconds` | 10 | Availability sample cache duration and resource recheck interval, 1–300 seconds. |
+| `min_memory_mib` | 0 | Available physical memory required for inference or media work. |
+| `min_disk_mib` | 256 | Minimum free space per applicable volume in MiB. |
+| `min_gpu_mib` | 0 | Minimum sampled free NVIDIA VRAM for explicitly configured GPU OCR or Whisper. |
+| `window` | empty | Daily local-time window in `HH:MM-HH:MM` form, including overnight ranges. |
+
+Zero disables the corresponding resource threshold. With a threshold enabled, an unavailable measurement defers the applicable work. AKB reads available physical memory through Windows system APIs and Linux procfs, and uses standard filesystem free-space measurements. NVIDIA measurements use the smallest reported free value across visible adapters when `nvidia-smi` is installed. These measurements can be stale or change while work runs, and do not predict model fit or enforce memory, VRAM or CPU limits. CPU-only systems need no NVIDIA tool. macOS memory and GPU measurements are currently unavailable through this policy.
+
+These thresholds apply to the monitor. The manual queue command retains its existing configuration. A monitor session reloads valid settings between jobs. Workspace and vault changes require restart. See [foreground monitoring](inbox.md#foreground-continuous-monitoring).
+
 ## Search
 
 Search has no settings. Results per page are chosen with `--limit`. The index is part of the workspace database. [Search and retrieval](search.md)

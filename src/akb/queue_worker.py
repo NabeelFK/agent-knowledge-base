@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ from akb.intelligence.providers import (
     intelligence_mode,
 )
 from akb.paths import managed_child
+from akb.process_control import cancellation_check
 from akb.queue_service import (
     claim_job_by_id,
     complete_attempt,
@@ -590,11 +592,11 @@ class _FencedTrackingClient:
         if marker_id is not None:
             update_dispatch_marker(self._conn, marker_id, status="uncertain", quota_uncertain=True)
 
-    def settle_received(self) -> None:
+    def settle_received(self, fence: Callable[[], None] | None = None) -> None:
         """Close a finished response window without asserting individual acceptance."""
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
-            self._fence()
+            (fence or self._fence)()
             self._conn.executemany(
                 """UPDATE job_dispatch_markers SET quota_uncertain = 0, updated_at = ?
                    WHERE id = ? AND status = 'response_received'""",
@@ -818,6 +820,8 @@ def _execute_claimed_job(
     client_factory: Callable[[Config, WorkloadAuthorization | None], Any] | None,
     on_progress: Callable[[dict[str, Any]], None] | None,
     budget: _RequestBudget,
+    cancel: threading.Event | None,
+    before_stage: Callable[[str], tuple[str, str] | None] | None,
 ) -> dict[str, Any]:
     job = claim["job"]
     job_id = job["id"]
@@ -839,17 +843,26 @@ def _execute_claimed_job(
     reused_stages: list[str] = []
     completed_stages: list[str] = []
 
-    def _fence() -> None:
+    def _fence(*, check_cancel=True) -> None:
         if heartbeat.ownership_lost.is_set():
             raise _WorkerAbort("job_ownership_mismatch", "Worker ownership lost during execution.")
-        if heartbeat.cancel_observed.is_set():
+        if check_cancel and (heartbeat.cancel_observed.is_set() or (cancel and cancel.is_set())):
             raise _WorkerAbort("cancellation_requested", "Cancellation requested during execution.")
         try:
-            verify_active_ownership(conn, job_id, owner_id, lease_token)
+            verify_active_ownership(conn, job_id, owner_id, lease_token, check_cancel=check_cancel)
         except RequestError as exc:
             raise _WorkerAbort(exc.code, str(exc)) from None
 
+    cancellation_token = cancellation_check.set(_fence)
     try:
+        _emit_progress(
+            on_progress,
+            job_id=job_id,
+            source_id=source_id,
+            stage="reassessment" if job["job_type"] == "reassess" else "source_validated",
+            status="started",
+            elapsed_s=time.perf_counter() - started,
+        )
         # Stage 0: dedicated queued reassessment path using existing akb.reassessment service
         if job["job_type"] == "reassess":
             _fence()
@@ -910,8 +923,8 @@ def _execute_claimed_job(
                 if uncertain_id is not None:
                     active_dispatch_id = uncertain_id
                 raise
-            client.settle_received()
-            _fence()
+            client.settle_received(lambda: _fence(check_cancel=False))
+            _fence(check_cancel=False)
             outcome_label = f"reassessed:{re_res['outcome']}"
             done = complete_attempt(
                 conn,
@@ -1019,7 +1032,7 @@ def _execute_claimed_job(
             expected_input_digest=payload_digest,
             expected_config_fingerprint=None,
         )
-        skip_inference = kp_valid and not fresh and job["job_type"] != "reprocess"
+        skip_inference = kp_valid and not fresh
 
         if skip_inference:
             reused_stages.append("knowledge_published")
@@ -1127,6 +1140,15 @@ def _execute_claimed_job(
             )
 
             def _stage_cb(msg: str) -> None:
+                _fence()
+                if before_stage is not None and (deferred := before_stage(msg)) is not None:
+                    reason, when = deferred
+                    raise _WorkerAbort(
+                        reason,
+                        "Resource pressure before processing stage.",
+                        retryable=True,
+                        defer_until=when,
+                    )
                 _emit_progress(
                     on_progress,
                     job_id=job_id,
@@ -1159,7 +1181,7 @@ def _execute_claimed_job(
                 )
                 active_dispatch_id = None
             # Fence before recording publication checkpoints & derived SQLite updates
-            _fence()
+            _fence(check_cancel=False)
             job_dir = records.job_path(config, source_id)
             ev_rel = f"extractions/{source_id}/{rec.get('evidence', 'evidence.json')}"
             _, ev_sha = _artifact_sha256(config.workspace, ev_rel)
@@ -1201,7 +1223,7 @@ def _execute_claimed_job(
                 model_id=str(last_prov.get("model", "")),
             )
             completed_stages.append("knowledge_published")
-            client.settle_received()
+            client.settle_received(lambda: _fence(check_cancel=False))
 
         # Stage 5: derived_finalized (SQLite records, resources, visuals, FTS5, optional note)
         _fence()
@@ -1243,7 +1265,7 @@ def _execute_claimed_job(
         completed_stages.append("derived_finalized")
 
         outcome_label = _classify_outcome(rec)
-        _fence()
+        _fence(check_cancel=False)
         done = complete_attempt(
             conn,
             job_id,
@@ -1496,6 +1518,11 @@ def _execute_claimed_job(
                 "completed_stages": completed_stages,
                 "lease_renewals": heartbeat.renew_count,
             }
+        storage_full = (
+            getattr(exc, "errno", None) == errno.ENOSPC
+            or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+        )
+        error_code = "storage_full" if storage_full else "execution_failed"
         try:
             done = complete_attempt(
                 conn,
@@ -1503,7 +1530,7 @@ def _execute_claimed_job(
                 owner_id,
                 lease_token,
                 outcome="failed",
-                error_code="execution_failed",
+                error_code=error_code,
                 error_summary=str(exc),
             )
             job_out = done["job"]
@@ -1511,12 +1538,13 @@ def _execute_claimed_job(
             job_out = get_job(conn, job_id)
         return {
             "job": job_out,
-            "outcome": "execution_failed",
+            "outcome": error_code,
             "reused_stages": reused_stages,
             "completed_stages": completed_stages,
             "lease_renewals": heartbeat.renew_count,
         }
     finally:
+        cancellation_check.reset(cancellation_token)
         heartbeat.stop()
 
 
@@ -1536,6 +1564,10 @@ def run_queue(
     config_file: Path | None = None,
     client_factory: Callable[[Config, WorkloadAuthorization | None], Any] | None = None,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
+    admit: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    stopping: Callable[[], bool] | None = None,
+    cancel: threading.Event | None = None,
+    before_stage: Callable[[str], tuple[str, str] | None] | None = None,
 ) -> dict[str, Any]:
     """Manually execute a bounded batch of eligible queue jobs with provider-aware scheduling."""
     if write_note and config.vault is None:
@@ -1570,37 +1602,48 @@ def run_queue(
 
     with processor_lock(config.workspace), database(config.database) as conn:
         db = require_checkpoint_schema(conn)
-        stamp = now_iso or now()
-        if job_id:
+        seen_skipped: set[str] = set()
+        for _ in range(eff_limit):
+            if stopping is not None and stopping():
+                break
+            stamp = now_iso or now()
             with db:
                 reclaim_expired_leases(db, now_iso=stamp)
-            target = get_job(db, job_id)
-            ev = scheduler.evaluate_job_schedule(
-                db,
-                config,
-                target,
+            options = dict(
                 workload_auth=workload_auth,
                 no_download=no_download,
                 unattended=unattended,
                 now_iso=stamp,
             )
-            if ev["decision"] in {
-                "deferred_cooldown",
-                "deferred_eligible_at",
-                "blocked_authentication",
-                "blocked_billing",
-            }:
-                return {
-                    "dry_run": False,
-                    "worker_id": worker_id,
-                    "limit": eff_limit,
-                    "processed": 0,
-                    "elapsed_s": round(time.perf_counter() - started, 4),
-                    "results": [],
-                    "skipped_schedule": [ev],
-                }
+            decisions = (
+                [scheduler.evaluate_job_schedule(db, config, get_job(db, job_id), **options)]
+                if job_id is not None
+                else scheduler.candidate_schedules(db, config, **options)
+            )
+            chosen_id = None
+            for ev in decisions:
+                if admit is not None and ev["decision"] in {"ready", "ready_local"}:
+                    ev = admit(ev)
+                if ev["decision"] in {"ready", "ready_local"} or (
+                    job_id is not None
+                    and admit is None
+                    and ev["decision"]
+                    not in {
+                        "deferred_cooldown",
+                        "deferred_eligible_at",
+                        "blocked_authentication",
+                        "blocked_billing",
+                    }
+                ):
+                    chosen_id = ev["job_id"]
+                    break
+                if ev["job_id"] not in seen_skipped:
+                    seen_skipped.add(ev["job_id"])
+                    skipped_schedule.append(ev)
+            if chosen_id is None or (stopping is not None and stopping()):
+                break
             claim = claim_job_by_id(
-                db, job_id, worker_id, lease_seconds=config.inbox.lease_seconds, now_iso=stamp
+                db, chosen_id, worker_id, lease_seconds=config.inbox.lease_seconds, now_iso=stamp
             )
             res = _execute_claimed_job(
                 db,
@@ -1617,72 +1660,10 @@ def run_queue(
                 client_factory=client_factory,
                 on_progress=on_progress,
                 budget=budget,
+                cancel=cancel,
+                before_stage=before_stage,
             )
             results.append(res)
-        else:
-            seen_skipped: set[str] = set()
-            page_size = config.inbox.max_schedule_inspect
-            max_scan = page_size * 4
-            for _ in range(eff_limit):
-                step_stamp = now_iso or now()
-                with db:
-                    reclaim_expired_leases(db, now_iso=step_stamp)
-                chosen_id: str | None = None
-                offset = 0
-                while offset < max_scan and chosen_id is None:
-                    rows = db.execute(
-                        """SELECT * FROM processing_jobs
-                        WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
-                        ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
-                        LIMIT ? OFFSET ?""",
-                        (step_stamp, page_size, offset),
-                    ).fetchall()
-                    if not rows:
-                        break
-                    for row in rows:
-                        job_dict = dict(row)
-                        ev = scheduler.evaluate_job_schedule(
-                            db,
-                            config,
-                            job_dict,
-                            workload_auth=workload_auth,
-                            no_download=no_download,
-                            unattended=unattended,
-                            now_iso=step_stamp,
-                        )
-                        if ev["decision"] in {"ready", "ready_local"}:
-                            chosen_id = job_dict["id"]
-                            break
-                        if job_dict["id"] not in seen_skipped:
-                            seen_skipped.add(job_dict["id"])
-                            skipped_schedule.append(ev)
-                    offset += len(rows)
-                if chosen_id is None:
-                    break
-                claim = claim_job_by_id(
-                    db,
-                    chosen_id,
-                    worker_id,
-                    lease_seconds=config.inbox.lease_seconds,
-                    now_iso=step_stamp,
-                )
-                res = _execute_claimed_job(
-                    db,
-                    config,
-                    claim,
-                    owner_id=worker_id,
-                    no_download=no_download,
-                    write_note=write_note,
-                    fresh=fresh,
-                    workload_auth=workload_auth,
-                    unattended=unattended,
-                    now_iso=now_iso,
-                    config_file=config_file,
-                    client_factory=client_factory,
-                    on_progress=on_progress,
-                    budget=budget,
-                )
-                results.append(res)
 
     return {
         "dry_run": False,

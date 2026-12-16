@@ -2,7 +2,7 @@
 
 AKB includes a local SQLite-backed persistent inbox (`akb inbox`) and durable processing job queue (`akb queue`) built directly into `state.sqlite3` (schema version 7) with zero external queue dependencies.
 
-> **Current scope (Phase 8.1–8.3)**: AKB provides durable submission, immutable local file staging, deduplication, job persistence, atomic worker leases with background heartbeat renewal, stale-worker publication fencing, durable stage checkpoints, per-operation external dispatch markers, explicit expired-lease reconciliation, bounded manual queue execution (`akb queue run`), **provider-aware scheduling & workload disclosure (`akb queue plan`)**, **cached provider runtime state & cooldowns (`akb providers runtime`, `akb providers clear-cooldown`)**, live per-dispatch authorization & request-budget accounting, and **queued reassessment (`job_type = "reassess"`)** (`schema_version = 7`). Continuous background monitoring (`queue watch`), SQLite WAL tuning, MCP queue mutations, and mobile capture belong to later Phase 8–9 stages (8.4–8.5, 9).
+The persistent inbox, manual worker and foreground monitor share the same queue, leases, checkpoints and reconciliation controls in schema v7. Use `akb queue plan` for provider-aware planning and `akb providers runtime` for cached cooldown observations.
 
 ## Relationship to existing AKB state
 
@@ -44,6 +44,44 @@ Supported states: `queued`, `deferred`, `running`, `paused`, `retry_wait`, `bloc
 - Each external inference request has its own dispatch marker with the operation, provider and model. `dispatched` records intent before the request, `failed` can record a known rejection, and `response_received` records the provider response. A completed pipeline cannot establish which individual responses were durably accepted, so these responses retain `response_received`. If a run stops before the response window closes, unresolved markers block claims and ordinary retry even after provider cooldown expires. Owner reconciliation clears the execution block while preserving an `uncertain` history entry. A confirmed requeue may execute a remote request again. Local Ollama calls omit external markers, and media acquisition retains a separate job-level marker.
 - **Reprocessing**: Failed reprocessing never overwrites existing completed `knowledge.json`. Normal cached reprocessing reuses valid model/evidence caches; pass `--fresh` to repeat model inference.
 
+## Foreground continuous monitoring
+
+```text
+akb queue watch --dry-run --json
+akb queue watch --max-jobs 5 --max-runtime-seconds 1800
+akb queue watch --exit-when-idle --write-note
+akb queue watch --json
+akb queue monitor-status --json
+```
+
+Submit through the existing `akb inbox add` commands while the monitor is running. The monitor sees durable submissions on its next poll, applies priority among eligible candidates and runs one job at a time. It stays in the foreground. Media access uses existing local evidence by default. `--allow-download` permits supported media acquisition under the existing limits and reconciliation rules.
+
+The monitor opens a short read-only connection per idle poll. Waiting grows from `watch.poll_seconds` to `watch.idle_poll_seconds` and can shorten for a known eligibility time. Every wait ends within the configured polling bound so newly submitted unrelated work can be discovered. Resource waits reuse fresh observations. The existing bounded inspection window applies. An unusually long prefix of blocked candidates can delay runnable work.
+
+A workspace session lock admits one monitor. The existing processor lock protects active jobs and permits safe owner processing while the monitor is idle. The monitor waits if a processor already owns the workspace. The OS releases locks when a process exits. A lock file can remain as the stable lock target. `monitor-status` probes that lock to report whether a session is active. Durable job and checkpoint detail remains available through `queue status`, `queue attempts`, and `queue checkpoints`.
+
+Monitor JSON output is JSON Lines, one status or progress object per line. It includes a monitor and workspace identifier, timestamps, lifecycle state, applicable job/source/stage, reason codes, eligibility, sampled resource conditions, counters and stop reason. Typical states are `starting`, `idle`, a wait state for eligibility, cooldown, authorization, resources or the processor lock, `paused_by_schedule`, `processing`, `settled`, `stopping`, `stopped` and `failed`. Identical idle states are coalesced. The counters report claimed attempts, durable job outcomes and distinct blocked or deferred jobs observed in the session.
+
+`--max-jobs` counts claimed attempts, including retries and failed attempts. `--max-runtime-seconds` stops new claims after the limit and lets the current job settle. `--exit-when-idle` exits when the current scan has no runnable work, including when queued work is deferred. These limits do not grant external authority. Dry-run uses read-only queue inspection and may perform short local resource measurements. It creates no session, claims or attempts.
+
+### Authorization and configuration
+
+Continuous inference uses local providers only. Explicitly authorize standard or API inference through bounded manual `akb queue run`. Experimental Codex and Antigravity inference requires the existing supervised manual workflow. Configured consent, historical authorization, fallback selection and cooldown expiration cannot grant a continuous session inference authority. Cached provider cooldowns and owner-required resets can delay affected jobs while runnable local work continues. Idle polling does not start model clients or probe inference.
+
+The CLI reloads the selected configuration before each cycle. Routing, resource thresholds, polling, and processing windows take effect for subsequent jobs. Workspace and vault changes require restarting the session. Each active job uses its admitted settings. Manual external execution retains live consent checks at its dispatch boundaries.
+
+### Resources, shutdown and recovery
+
+Available memory, free disk and optional NVIDIA VRAM measurements are admission checks. They do not enforce allocations. Unavailable measurements defer jobs that require an enabled threshold. The workspace, configured output vault and applicable temporary volume are checked separately. Text work omits OCR and GPU requirements. Valid finalization checkpoints and manual irrelevance bypass inference memory and GPU thresholds. Synthetic resource observations exercise low-space and low-memory paths without filling a real disk.
+
+The daily processing window uses local wall-clock time with an inclusive start and exclusive end. A window such as `22:00-06:00` spans midnight. DST repeats or skips local times according to the system clock. A running job can finish after the window closes.
+
+The first Ctrl+C, POSIX SIGTERM, or Windows console break stops new claims and lets the active job settle. A repeated request asks the worker to cancel its current job. `akb queue cancel` also requests active cancellation. Controlled downloader, FFmpeg/Whisper, OCR and provider CLI subprocesses check cancellation while waiting. POSIX sends SIGTERM to the owned process group and can escalate. Windows uses a Job Object where assignment is available and falls back to bounded best-effort tree termination. Child processes that leave their group or start before Windows assignment may escape cleanup. In-flight HTTP calls may finish or time out before cancellation is observed. AKB leaves the shared Ollama server running.
+
+The worker checks cancellation and ownership before authoritative publication. Published knowledge and its valid checkpoint can be reused when cancellation arrives before derived finalization. Safe finalization already in progress can settle. A killed CLI or an interrupted external media operation leaves uncertainty where applicable. Review those markers and confirm stopped execution with `akb queue reconcile --confirm-stopped` before requeue. A forced stop can leave a lease for expiry and explicit reconciliation. Recovery applies existing retention rules, and the monitor performs no additional automatic cleanup.
+
+Queue requests honor the configured Ollama keep-alive. The default requests unload after use. AKB holds no idle provider connection and leaves shared model eviction to Ollama. OCR runs in owned child processes. There is no hard CPU quota or parallel inference.
+
 ## Local file staging and crash consistency
 
 - Local file submissions (`akb inbox add --file <path>`) accept only regular UTF-8 `.txt`/`.md`/`.markdown` files and `.png`/`.jpg`/`.jpeg`/`.webp` images (with magic-byte header validation), rejecting executables, directories, symlinks, junctions, and hardlinks.
@@ -58,7 +96,7 @@ Supported states: `queued`, `deferred`, `running`, `paused`, `retry_wait`, `bloc
 ## SQLite durability and concurrency notes
 
 - **Production defaults**: AKB opens `state.sqlite3` with SQLite's standard `DELETE` journal mode and `FULL` synchronous durability (`PRAGMA foreign_keys = ON`, `PRAGMA temp_store = MEMORY`). Phase 8.1 preserves these defaults unchanged.
-- **WAL tradeoffs (deferred to Phase 8.4)**: Enabling `WAL` + `NORMAL` significantly increases bulk write throughput for thousands of queued items, but trades strict power-loss durability of the most recent uncommitted WAL checkpoint and introduces `-wal`/`-shm` sidecar files that must be considered during backups and multi-process access. Any optional WAL tuning is deferred to Phase 8.4 continuous monitoring.
+- The monitor retains DELETE journaling and FULL synchronization on the default database. Controlled local tests compared DELETE + FULL, WAL + FULL and WAL + NORMAL under the same synthetic scheduling, FTS and queue writes. WAL reduced some write latencies and added sidecars and checkpoint handling. NORMAL has different power-loss durability. These tests used local filesystems and abrupt process exit. They give no evidence for network or synced directories and do not simulate power loss. Keep backups consistent by stopping active writers or using a SQLite backup mechanism that includes committed data.
 
 ## CLI commands
 

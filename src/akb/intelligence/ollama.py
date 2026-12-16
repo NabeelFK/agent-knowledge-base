@@ -10,6 +10,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from akb.config import OllamaConfig
 from akb.errors import AKBError
+from akb.process_control import checkpoint
 
 MAX_RESPONSE = 4 * 1024 * 1024
 MAX_IMAGE = 24 * 1024 * 1024
@@ -81,6 +82,7 @@ class Ollama:
             {"Content-Type": "application/json"},
         )
         for attempt in range(self.config.retries + 1):
+            checkpoint()
             try:
                 with self.opener.open(request, timeout=self.config.timeout) as response:
                     raw = response.read(MAX_RESPONSE + 1)
@@ -89,6 +91,7 @@ class Ollama:
                 data = strict_json(raw.decode("utf-8"))
                 if not isinstance(data, dict) or "error" in data:
                     raise AKBError("Ollama returned an invalid API response.")
+                checkpoint()
                 return data
             except HTTPError as error:
                 if error.code not in {429, 500, 502, 503, 504}:
@@ -99,6 +102,7 @@ class Ollama:
                 pass
             except (ValueError, RecursionError):
                 raise AKBError("Ollama returned malformed JSON.") from None
+            checkpoint()
             if attempt < self.config.retries:
                 time.sleep(min(2**attempt, 4))
         raise AKBError(

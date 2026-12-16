@@ -488,6 +488,10 @@ def authorize_dispatch(
     spec = PROVIDER_SPECS.get(provider_id)
     if spec is None:
         return False, "retired_provider", f"Provider '{provider_id}' is unsupported or retired."
+    if unattended and spec.support_tier == "experimental_cli":
+        return False, "unattended_execution_denied", "This provider requires explicit supervision."
+    if unattended and workload_auth is None:
+        return False, "authorization_required", "Use a bounded manual run for external inference."
 
     # Check live config consent flags first
     if operation == "reassessment" and not config.providers.allow_external_reassessment:
@@ -656,6 +660,7 @@ def evaluate_job_schedule(
         "owner_action_required": False,
         "potential_external_operations": [],
         "authorization_requirements": [],
+        "remaining_work": {"inference": False, "visual_media": False, "video_media": False},
     }
 
     if state == "completed":
@@ -721,7 +726,7 @@ def evaluate_job_schedule(
         }
 
     # Check if valid knowledge_published checkpoint means ONLY derived finalization is left!
-    if jtype != "reprocess" and jtype != "reassess" and checkpointed(conn):
+    if jtype != "reassess" and checkpointed(conn):
         kp = conn.execute(
             "SELECT * FROM job_checkpoints WHERE job_id = ? AND stage = 'knowledge_published'",
             (job_id,),
@@ -757,6 +762,24 @@ def evaluate_job_schedule(
         req_ops = ["synthesis"] if post.get("platform") == "manual" else ["relevance", "synthesis"]
         if needs_vision:
             req_ops.append("vision")
+    video = jtype != "reassess" and (
+        (post.get("platform") == "instagram" and post.get("kind") == "reel")
+        or (post.get("platform") == "tiktok" and post.get("kind") == "video")
+    )
+    if video and no_download:
+        from akb.paths import managed_child
+        from akb.processing import published
+
+        video = (
+            managed_child(records.job_path(config, sid), "media").is_dir()
+            or published(config.workspace, sid).is_dir()
+        )
+    base["remaining_work"] = {
+        "inference": bool(req_ops),
+        "visual_media": jtype != "reassess"
+        and bool(video or post.get("kind") == "image" or post.get("attached_images")),
+        "video_media": video,
+    }
 
     req_providers: list[str] = []
     eff_models: dict[str, str] = {}
@@ -871,6 +894,36 @@ def evaluate_job_schedule(
         "decision": "ready_local" if all_local else "ready",
         "reason_code": "eligible_local" if all_local else "eligible_authorized",
     }
+
+
+def candidate_schedules(
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    workload_auth: WorkloadAuthorization | None = None,
+    no_download: bool = False,
+    unattended: bool = False,
+    now_iso: str | None = None,
+):
+    """Share the bounded, priority-ordered eligible scan between workers and observers."""
+    stamp = now_iso or now()
+    rows = conn.execute(
+        """SELECT * FROM processing_jobs
+        WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
+        ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
+        LIMIT ?""",
+        (stamp, 4 * config.inbox.max_schedule_inspect),
+    ).fetchall()
+    for row in rows:
+        yield evaluate_job_schedule(
+            conn,
+            config,
+            dict(row),
+            workload_auth=workload_auth,
+            no_download=no_download,
+            unattended=unattended,
+            now_iso=stamp,
+        )
 
 
 def build_schedule_plan(

@@ -133,6 +133,17 @@ class InboxConfig:
 
 
 @dataclass(frozen=True)
+class WatchConfig:
+    poll_seconds: int = 2
+    idle_poll_seconds: int = 15
+    resource_seconds: int = 10
+    min_memory_mib: int = 0
+    min_disk_mib: int = 256
+    min_gpu_mib: int = 0
+    window: str = ""
+
+
+@dataclass(frozen=True)
 class Config:
     workspace: Path
     vault: Path | None = None
@@ -153,6 +164,7 @@ class Config:
     visual_references: int = 6
     retention: RetentionConfig = RetentionConfig()
     inbox: InboxConfig = InboxConfig()
+    watch: WatchConfig = WatchConfig()
 
     @property
     def database(self) -> Path:
@@ -229,6 +241,7 @@ def config_from_settings(values: dict) -> Config:
         visual_references=values["visuals.max_per_source"],
         retention=retention,
         inbox=InboxConfig(**section("inbox")),
+        watch=WatchConfig(**section("watch")),
     )
 
 

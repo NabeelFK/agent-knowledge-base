@@ -10,6 +10,7 @@ from akb.config import Config
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import normalize_url
 from akb.importers.tiktok import normalize_tiktok_url
+from akb.process_control import run_child
 from akb.storage import write_json
 
 INPUT_FORMATS = "mov,matroska,webm"
@@ -43,7 +44,7 @@ def executable(name: str) -> str:
 
 
 def run(args: list[str], cwd: Path | None = None, timeout: int = 30) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return run_child(
         args,
         cwd=cwd,
         timeout=timeout,
@@ -51,7 +52,6 @@ def run(args: list[str], cwd: Path | None = None, timeout: int = 30) -> subproce
         capture_output=True,
         encoding="utf-8",
         errors="replace",
-        check=False,
         shell=False,
     )
 

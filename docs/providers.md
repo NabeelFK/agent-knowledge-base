@@ -108,6 +108,8 @@ Every experimental CLI execution requires:
 
 An external fallback requires owner authorization for its provider and applicable model and operation. Configuring `explicit_external` and listing an allowed provider do not grant workload authority. Queue invocations currently cover a single external provider, so automatic failover between external providers is unavailable.
 
+`akb queue watch` only runs local inference. Standard external, API and experimental providers are available through the applicable owner-authorized manual workflows. Foreground monitor sessions do not inherit supervised permission, and the local-only policy is checked at dispatch as well as during scheduling.
+
 Mocked REST tests cover HTTP 429 and numeric or HTTP-date `Retry-After` parsing. The scheduler can record subscription and quota categories with an unknown reset time. Provider-specific CLI subscription-limit detection awaits live verification.
 
 - Authenticated CLIs strip conflicting API-key and cloud-billing environment variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI`).

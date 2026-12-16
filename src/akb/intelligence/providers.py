@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import shutil
-import signal
 import subprocess
 import tempfile
 import threading
@@ -20,6 +19,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.ollama import MAX_IMAGE, MAX_RESPONSE, NoRedirect, Ollama, strict_json
+from akb.process_control import checkpoint, start_child, terminate_tree, wait_child
 from akb.storage import now
 
 MAX_CLI_INPUT = 2 * 1024 * 1024
@@ -100,39 +100,6 @@ def check_model_capabilities(provider_id: str, model: str, *, vision: bool = Fal
             )
 
 
-def _terminate_process_tree(proc: subprocess.Popen) -> None:
-    """Best-effort termination of a child process and its descendants using stdlib only."""
-    if proc.poll() is not None:
-        return
-    if os.name == "nt":
-        try:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=3,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-        if proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-        return
-    else:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            return
-        except OSError:
-            pass
-    try:
-        proc.kill()
-    except OSError:
-        pass
-
-
 def detect_installed_version(provider_id: str, *, use_cache: bool = True) -> str | None:
     """Detect installed CLI version without network calls or model quota."""
     spec = resolve_spec(provider_id)
@@ -197,10 +164,9 @@ def _run_bounded_subprocess(
         "stderr": subprocess.PIPE,
         "shell": False,
     }
-    if os.name != "nt":
-        popen_kwargs["start_new_session"] = True
+    checkpoint()
     try:
-        proc = subprocess.Popen(cmd, **popen_kwargs)
+        proc, job = start_child(cmd, **popen_kwargs)
     except OSError:
         raise ProviderError(
             f"Failed to launch '{provider_id}' executable.",
@@ -222,7 +188,6 @@ def _run_bounded_subprocess(
                 total += len(chunk)
                 if total > limit:
                     overflow[key] = True
-                    _terminate_process_tree(proc)
                     break
                 bucket.append(chunk)
         finally:
@@ -237,40 +202,48 @@ def _run_bounded_subprocess(
     t_err = threading.Thread(
         target=_drain, args=(proc.stderr, err_chunks, max_stderr, "stderr"), daemon=True
     )
-    t_out.start()
-    t_err.start()
 
-    try:
+    def _feed() -> None:
         assert proc.stdin is not None
         try:
-            proc.stdin.write(stdin_bytes)
-            proc.stdin.close()
+            with proc.stdin:
+                proc.stdin.write(stdin_bytes)
         except OSError:
             pass
-        proc.wait(timeout=timeout)
+
+    feeder = threading.Thread(target=_feed, daemon=True)
+    t_out.start()
+    t_err.start()
+    feeder.start()
+
+    def _check_output() -> None:
+        if any(overflow.values()):
+            raise ProviderError(
+                f"Provider '{provider_id}' CLI output exceeded bounded size limit.",
+                "invalid_response",
+                provider=provider_id,
+            )
+
+    try:
+        wait_child(proc, timeout, check=_check_output)
     except subprocess.TimeoutExpired:
-        _terminate_process_tree(proc)
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-        t_out.join(timeout=2)
-        t_err.join(timeout=2)
+        terminate_tree(proc, job)
         raise ProviderError(
             f"Provider '{provider_id}' CLI request timed out.",
             "timeout",
             provider=provider_id,
         ) from None
-
-    t_out.join(timeout=5)
-    t_err.join(timeout=5)
-    if overflow["stdout"] or overflow["stderr"]:
-        _terminate_process_tree(proc)
-        raise ProviderError(
-            f"Provider '{provider_id}' CLI output exceeded bounded size limit.",
-            "invalid_response",
-            provider=provider_id,
-        )
+    except BaseException:
+        terminate_tree(proc, job)
+        raise
+    finally:
+        for thread in (t_out, t_err, feeder):
+            thread.join(timeout=1)
+        if any(thread.is_alive() for thread in (t_out, t_err, feeder)):
+            terminate_tree(proc, job)
+        if job is not None:
+            job.close()
+    _check_output()
     stdout = b"".join(out_chunks).decode("utf-8", errors="replace")
     stderr = b"".join(err_chunks).decode("utf-8", errors="replace")
     return proc.returncode or 0, stdout, stderr

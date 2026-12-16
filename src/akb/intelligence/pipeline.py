@@ -55,6 +55,7 @@ from akb.intelligence.visuals import choose, plain_words, retain
 from akb.media import check_tool, transcribe_audio
 from akb.models import SMALL_EN, configured_model
 from akb.paths import SOURCE_ID, managed_child, managed_file, source_key
+from akb.process_control import cancellation_check
 from akb.processing import (
     RATE_LIMIT_PAUSE,
     completed_artifact,
@@ -485,7 +486,7 @@ def review_topic(config, client, timings, captions, info, *, operation: str = "r
 
 
 def release_models(client, config):
-    if config.ollama.keep_alive != "0":
+    if config.ollama.keep_alive != "0" and cancellation_check.get() is None:
         for model in client.checked:
             client.unload(model)
 

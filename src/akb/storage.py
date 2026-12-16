@@ -487,7 +487,9 @@ def write_json(path: Path, value: object) -> None:
 
 
 @contextmanager
-def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connection | None]:
+def database(
+    path: Path, *, readonly: bool = False, timeout: float = 5.0
+) -> Iterator[sqlite3.Connection | None]:
     path = managed_child(path.parent, path.name)
     if readonly and not path.exists():
         yield None
@@ -503,7 +505,9 @@ def database(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connecti
     if not readonly:
         path.parent.mkdir(parents=True, exist_ok=True)
     connection = (
-        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) if readonly else sqlite3.connect(path)
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=timeout)
+        if readonly
+        else sqlite3.connect(path, timeout=timeout)
     )
     try:
         connection.row_factory = sqlite3.Row

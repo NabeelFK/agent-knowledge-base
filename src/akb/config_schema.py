@@ -15,6 +15,7 @@ from akb.config import (
     OCRConfig,
     OllamaConfig,
     ProvidersConfig,
+    WatchConfig,
 )
 from akb.errors import AKBError, RequestError
 from akb.intelligence.ollama import loopback_endpoint
@@ -156,6 +157,7 @@ _providers = ProvidersConfig()
 _ocr = OCRConfig()
 _intelligence = IntelligenceConfig()
 _inbox = InboxConfig()
+_watch = WatchConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
 _ocr_setup = "Configure local PaddleOCR and model files before enabling OCR."
 SETTINGS = MappingProxyType(
@@ -592,6 +594,42 @@ SETTINGS = MappingProxyType(
             1,
             200,
         ),
+        "watch.poll_seconds": number(
+            "Initial queue watch polling interval.", _watch.poll_seconds, 1, 60
+        ),
+        "watch.idle_poll_seconds": number(
+            "Maximum idle queue watch interval.", _watch.idle_poll_seconds, 1, 60
+        ),
+        "watch.resource_seconds": number(
+            "Resource observation cache lifetime.", _watch.resource_seconds, 1, 300
+        ),
+        "watch.min_memory_mib": number(
+            "Minimum available memory for inference or media work, in MiB. Zero disables the check.",
+            _watch.min_memory_mib,
+            0,
+            1048576,
+            sensitive=True,
+        ),
+        "watch.min_disk_mib": number(
+            "Minimum available disk space on each applicable volume, in MiB. Zero disables the check.",
+            _watch.min_disk_mib,
+            0,
+            1048576,
+            sensitive=True,
+        ),
+        "watch.min_gpu_mib": number(
+            "Minimum measured free NVIDIA VRAM for explicitly configured GPU work, in MiB. Zero disables the check.",
+            _watch.min_gpu_mib,
+            0,
+            262144,
+            sensitive=True,
+        ),
+        "watch.window": string(
+            "Optional local-time daily processing window, HH:MM-HH:MM.",
+            _watch.window,
+            "watch_window",
+            sensitive=True,
+        ),
         **{
             f"retention.{name}": string(
                 f"Retention period for {name}.",
@@ -738,6 +776,14 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
             case "fallback_policy":
                 if value not in FALLBACK_POLICIES:
                     raise ValueError
+            case "watch_window":
+                if value and (
+                    not re.fullmatch(
+                        r"(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9]", value
+                    )
+                    or value[:5] == value[6:]
+                ):
+                    raise ValueError
             case "provider_model":
                 if len(value) > 128 or (
                     value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value)
@@ -882,6 +928,15 @@ def resolve_settings(raw: dict, folder: Path, *, environ=None, overrides=None) -
                 "message": (
                     "inbox.retry_backoff_seconds must not exceed inbox.max_retry_backoff_seconds."
                 ),
+            }
+        )
+    if {"watch.poll_seconds", "watch.idle_poll_seconds"} <= values.keys() and (
+        values["watch.poll_seconds"] > values["watch.idle_poll_seconds"]
+    ):
+        resolved.errors.append(
+            {
+                "key": "watch.poll_seconds",
+                "message": "watch.poll_seconds must not exceed watch.idle_poll_seconds.",
             }
         )
     if {"whisper.multilingual", "whisper.language"} <= values.keys() and (

@@ -33,6 +33,10 @@ def linked(path: Path) -> bool:
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
 
+class LockBusy(AKBError):
+    """The OS denied a nonblocking lock request."""
+
+
 @contextmanager
 def file_lock(path: Path, busy_message: str, *, create: bool = True):
     """Keep a lock on a stable file. The OS releases it when the handle closes."""
@@ -48,7 +52,7 @@ def file_lock(path: Path, busy_message: str, *, create: bool = True):
 
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise AKBError(busy_message) from None
+            raise LockBusy(busy_message) from None
         yield
 
 

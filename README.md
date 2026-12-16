@@ -69,6 +69,8 @@ Full-text search covers knowledge, prompts, resources and your own imports, with
 
 ## Manage your knowledge
 
+Use `akb queue watch` to discover and process durable inbox submissions from a foreground terminal. It runs local inference by default and allows media downloads only with `--allow-download`. Use `akb queue watch --dry-run` to preview work, or `akb queue watch --max-jobs 5 --exit-when-idle` for a bounded session. External inference stays with the explicitly authorized `akb queue run` workflow. [Inbox and queue monitoring](docs/inbox.md)
+
 ```text
 akb add --file review-prompt.md --type prompt
 akb add --url https://github.com/owner/project --type repository

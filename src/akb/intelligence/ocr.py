@@ -13,6 +13,7 @@ from akb.config import OCRConfig
 from akb.errors import AKBError
 from akb.media import executable
 from akb.paths import managed_child
+from akb.process_control import run_child
 from akb.storage import write_json
 
 
@@ -138,7 +139,7 @@ def invoke(config: OCRConfig, device: str, frames: list[Frame], *, check: bool =
             },
         )
         try:
-            completed = subprocess.run(
+            completed = run_child(
                 [python, "-I", "-B", str(worker), str(request), str(output)],
                 cwd=folder,
                 env=environment,
@@ -146,7 +147,6 @@ def invoke(config: OCRConfig, device: str, frames: list[Frame], *, check: bool =
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=min(config.timeout, 20) if check else config.timeout,
-                check=False,
             )
             if completed.returncode:
                 raise AKBError(

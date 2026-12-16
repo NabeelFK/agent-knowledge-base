@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akb import inbox, queue_service, queue_worker
-from akb.config import Config, config_path
+from akb import inbox, queue_service, queue_watch, queue_worker
+from akb.config import Config, config_path, load_config
 from akb.errors import RequestError
 from akb.intelligence.providers import (
     PROVIDER_SPECS,
@@ -17,6 +19,7 @@ from akb.intelligence.providers import (
 )
 from akb.queries import add_json, emit
 from akb.storage import database, processor_lock
+from akb.watch_resources import ResourceObserver
 
 
 def add_inbox_parsers(commands) -> None:
@@ -182,7 +185,36 @@ def add_inbox_parsers(commands) -> None:
         help="Plan without network media downloads",
     )
 
-    add_json(q_list, q_get, q_status, q_prio, q_att, q_chk, q_rec, q_run, q_plan)
+    q_watch = q_actions.add_parser("watch", help="Run a foreground local-inference queue monitor")
+    q_watch.add_argument("--max-jobs", type=int, help="Stop after this many claimed attempts")
+    q_watch.add_argument(
+        "--max-runtime-seconds", type=int, help="Stop claiming after this duration"
+    )
+    q_watch.add_argument(
+        "--exit-when-idle", action="store_true", help="Exit if no work is runnable now"
+    )
+    q_watch.add_argument(
+        "--dry-run", action="store_true", help="Inspect without starting a monitor"
+    )
+    q_watch.add_argument("--write-note", action="store_true", help="Write configured vault notes")
+    downloads = q_watch.add_mutually_exclusive_group()
+    downloads.add_argument(
+        "--allow-download", action="store_true", help="Permit supported media downloads"
+    )
+    downloads.add_argument(
+        "--no-download",
+        action="store_false",
+        dest="allow_download",
+        help="Use local media only (default)",
+    )
+    q_watch.set_defaults(allow_download=False)
+    q_monitor = q_actions.add_parser(
+        "monitor-status", help="Check whether a foreground monitor holds the workspace session lock"
+    )
+
+    add_json(
+        q_list, q_get, q_status, q_prio, q_att, q_chk, q_rec, q_run, q_plan, q_watch, q_monitor
+    )
 
 
 def inbox_command(config: Config, args: argparse.Namespace) -> int:
@@ -284,8 +316,84 @@ def inbox_command(config: Config, args: argparse.Namespace) -> int:
         return 0
 
 
+def watch_command(config: Config, args: argparse.Namespace) -> int:
+    if args.write_note and config.vault is None:
+        raise RequestError("Configure a vault before requesting --write-note.")
+    if args.dry_run:
+        plan = queue_watch.inspect_queue(
+            config,
+            ResourceObserver(),
+            instant=datetime.now(timezone.utc),
+            no_download=not args.allow_download,
+            write_note=args.write_note,
+            max_selected=config.inbox.max_schedule_inspect,
+        )
+        if args.json:
+            emit({"dry_run": True, **plan})
+        else:
+            print(
+                f"Queue watch preview: {len(plan['selected'])} ready, {len(plan['skipped'])} skipped"
+            )
+            for item in plan["skipped"]:
+                print(f"  {item['job_id']} {item['decision']} ({item['reason_code']})")
+            if not plan["window_open"]:
+                print("The processing window is closed.")
+        return 0
+
+    target = config_path(args.config)
+    seen_file = args.config is not None or target.exists()
+    environ = dict(os.environ)
+    overrides = {
+        key: value
+        for key, value in (
+            ("paths.workspace", args.workspace),
+            ("paths.vault", getattr(args, "vault", None)),
+            ("ocr.device", getattr(args, "ocr_device", None)),
+        )
+        if value is not None
+    }
+
+    def reload_config() -> Config:
+        nonlocal seen_file
+        seen_file = seen_file or target.exists()
+        return load_config(target if seen_file else None, environ=environ, overrides=overrides)
+
+    def on_event(event):
+        if args.json:
+            print(json.dumps(event, ensure_ascii=True, separators=(",", ":")), flush=True)
+        else:
+            detail = event.get("stage") or event.get("stop_reason") or event.get("outcome")
+            if not detail:
+                detail = ", ".join(event.get("reason_codes", []))
+            print(" ".join(filter(None, (event["state"], event.get("job_id"), detail))), flush=True)
+
+    request = queue_watch.StopRequest()
+    with queue_watch.console_stop(request):
+        result = queue_watch.watch(
+            config,
+            reload_config=reload_config,
+            stop=request,
+            max_jobs=args.max_jobs,
+            max_runtime_seconds=args.max_runtime_seconds,
+            exit_when_idle=args.exit_when_idle,
+            no_download=not args.allow_download,
+            write_note=args.write_note,
+            on_event=on_event,
+        )
+    return 130 if result["stop_reason"] == "interrupted" or request.cancel.is_set() else 0
+
+
 def queue_command(config: Config, args: argparse.Namespace) -> int:
     action = args.queue_action
+    if action == "monitor-status":
+        status = queue_watch.monitor_status(config.workspace)
+        if args.json:
+            emit(status)
+        else:
+            print("Queue monitor is active." if status["active"] else "Queue monitor is inactive.")
+        return 0
+    if action == "watch":
+        return watch_command(config, args)
     if action == "plan":
         with database(config.database, readonly=True) as conn:
             result = queue_worker.plan_queue_run(
