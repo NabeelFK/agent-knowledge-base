@@ -29,6 +29,7 @@ MAX_CAPTURE_BYTES = 1024 * 1024
 MAX_ENTRIES = 100_000
 BATCH = 50
 RETRY_SECONDS = 30
+MAX_UNCHANGED_RETRIES = 3
 STALLED_SECONDS = 24 * 3600
 REJECTED = "rejected"
 # Synchronization tools add their conflict marks before or after the last extension.
@@ -63,13 +64,13 @@ TEMPORARY = {
     "reconciliation_required",
     "workspace_unavailable",
 }
-# The content of the files decides these, so an unchanged file needs no second look.
+# These require a change on disk. Retry incomplete content in case a writer fills a
+# preallocated file without changing its visible metadata.
 UNTIL_CHANGED = {
-    "attachment_incomplete",
     "attachment_missing",
     "cloud_placeholder",
-    "incomplete_capture",
 }
+INCOMPLETE = {"attachment_incomplete", "incomplete_capture"}
 
 
 @dataclass(frozen=True)
@@ -452,22 +453,30 @@ def _look(path: Path) -> tuple | None:
 
 @dataclass
 class Memory:
-    """What one session already knows about waiting files. An unchanged file is not read again."""
+    """What one session knows about waiting files and when to recheck them."""
 
-    files: dict[Path, tuple[dict[Path, tuple | None], float, dict]]
+    files: dict[Path, tuple[dict[Path, tuple | None], float, dict, int]]
 
     def __init__(self) -> None:
         self.files = {}
 
     def recall(self, path: Path, clock: float) -> dict | None:
-        looks, retry_at, result = self.files.get(path, ({}, 0.0, {}))
+        looks, retry_at, result, _ = self.files.get(path, ({}, 0.0, {}, 0))
         if not looks or clock >= retry_at or any(_look(p) != seen for p, seen in looks.items()):
             return None
         return result
 
     def keep(self, path: Path, looks: dict, result: dict, clock: float) -> None:
-        lasting = result["state"] == "waiting" and result["reason_code"] in UNTIL_CHANGED
-        self.files[path] = (looks, float("inf") if lasting else clock + RETRY_SECONDS, result)
+        code = result.get("reason_code")
+        previous_looks, _, previous, retries = self.files.get(path, ({}, 0.0, {}, 0))
+        unchanged = previous_looks == looks and previous.get("reason_code") == code
+        # Truncated or checksum-mismatched inputs may never complete. A refused file that
+        # cannot be moved aside must also stop retrying and emitting rejection events.
+        bounded = code in INCOMPLETE or result["state"] == "rejected"
+        retries = retries + 1 if bounded and unchanged else 0
+        lasting = code in UNTIL_CHANGED or (bounded and retries >= MAX_UNCHANGED_RETRIES)
+        retry_at = float("inf") if lasting else clock + RETRY_SECONDS
+        self.files[path] = (looks, retry_at, result, retries)
 
 
 def _remove(path: Path, info: os.stat_result) -> bool:
@@ -505,8 +514,8 @@ def _finish(directory: Path, path: Path, result: dict, looks: dict, read: dict) 
         done = all(_remove(p, info) for p, info in reversed(read.items()))
     else:
         done = _look(path) == looks[path] and _set_aside(directory, path)
-        for other in looks:
-            if done and other != path and os.path.lexists(other):
+        for other, before in looks.items():
+            if done and other != path and before is not None and _look(other) == before:
                 _set_aside(directory, other)
     if not done:
         result["cleanup_pending"] = True
@@ -566,6 +575,8 @@ def scan(
                     _finish(directory, path, result, looks, read)
                 if result["state"] == "waiting" or result.get("cleanup_pending"):
                     memory.keep(path, looks, result, clock())
+                else:
+                    memory.files.pop(path, None)
                 results.append(result)
     counts = {state: 0 for state in ("accepted", "duplicate", "rejected", "waiting")}
     for result in results:

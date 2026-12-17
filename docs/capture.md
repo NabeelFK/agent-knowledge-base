@@ -4,7 +4,7 @@ AKB collects small capture files from a folder on your computer and adds them to
 
 **Capture from a phone or another computer is not available yet.** [What is planned](#planned-capture-from-a-phone-or-another-computer)
 
-The format was tested with synthetic files on Windows and Linux, not with phones or synchronization services.
+The local capture format was tested with synthetic files on Windows and Linux.
 
 - [Set up the folder](#set-up-the-folder)
 - [What happens to a file](#what-happens-to-a-file)
@@ -28,7 +28,7 @@ akb queue watch
 
 `akb queue watch` collects new files whenever it looks for work. Without the monitor, use `akb capture scan`. Both only add submissions to the queue. Downloads, external providers and processing keep their own rules.
 
-AKB reads any folder on your computer, but it does not support or test a particular synchronization service. If a service synchronizes the folder anyway, set the folder to stay on your computer ("Always keep on this device" in OneDrive and iCloud for Windows). AKB does not open files that exist only in the cloud, because that would start a download.
+Use a folder with files stored locally. AKB leaves files that would require a download unopened.
 
 Try it:
 
@@ -100,15 +100,15 @@ Processing every captured video automatically, after you allow it once, is plann
 | Reason | Meaning | What to do |
 | --- | --- | --- |
 | `incomplete_capture` | The end of the file is missing | Usually nothing. If it stays, share the item again and delete the file |
-| `attachment_missing`, `attachment_incomplete` | The image or document is still on its way | Wait for the synchronization |
-| `cloud_placeholder` | The file is only in the cloud | Keep the folder on this device |
+| `attachment_missing`, `attachment_incomplete` | The image or document is missing or incomplete | Put the complete file next to the capture |
+| `cloud_placeholder` | The file is only in the cloud | Make the file available locally |
 | `file_unavailable`, `file_changing` | Another program uses the file | Nothing. AKB tries again |
 | `reconciliation_required`, `attempt_limit_reached` | An earlier job for this source needs you | [Recovery](recovery.md) |
 | `capture_unavailable` | The folder is missing, for example on a disconnected drive | Connect it. AKB does not create it |
 
-These files wait in the folder. The monitor looks at an incomplete file again only after it changes. `stalled` marks files that have waited for more than a day.
+These files wait in the folder. The monitor retries an unchanged incomplete file up to three times, with at least 30 seconds between attempts. After that, it tries again when the file changes or you run `akb capture scan`. `stalled` marks files that have waited for more than a day.
 
-A file that can never be accepted moves to the `rejected` folder inside the capture folder, so you can see it next to the others. Correct it, check it with `akb capture validate`, and move it back. AKB does not empty this folder.
+A file that cannot be accepted moves to the `rejected` folder. Correct it, check it with `akb capture validate`, and move it back. AKB does not empty this folder. If the move fails, the original stays in place. Fix the folder permissions or release the file, then run `akb capture scan` to try again.
 
 ## File format
 
@@ -196,7 +196,7 @@ Live transport validation and the review of Discord's developer rules are still 
 
 ## Security
 
-- **Anyone who can write to the folder can submit items.** This includes people you share the folder with. If a service synchronizes it, that service can read every capture until AKB removes it, and may keep deleted versions.
+- **Anyone who can write to the folder can submit items.** Keep write access limited to senders you trust.
 - A capture can add material to the queue, and nothing else. The format has no field for commands, paths, providers, permissions, downloads or approvals.
 - Captured text is treated as untrusted evidence, like all imported content.
 - AKB checks a URL without opening it. Local addresses, addresses with a password and unusual ports are refused.

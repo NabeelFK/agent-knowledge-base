@@ -447,18 +447,26 @@ class FolderTests(Case):
         path.write_bytes(data)
         self.assertEqual(self.counts(self.scan(memory=memory)), (1, 0, 0, 0))
 
-    def test_an_unchanged_waiting_file_is_not_read_again(self):
+    def test_an_unchanged_incomplete_file_has_a_bounded_retry_budget(self):
         path = self.folder / "broken.akb.json"
         path.write_bytes(b'{"akb_capture": 1')
-        # Synchronization can keep the original time, so the arrival time counts as well.
+        # A writer can preserve the original time, so arrival time counts as well.
         os.utime(path, (0, 0))
         memory = capture.Memory()
-        self.assertFalse(self.scan(memory=memory)["results"][0]["stalled"])
+        self.assertFalse(self.scan(memory=memory, clock=lambda: 0)["results"][0]["stalled"])
         with patch.object(capture, "_read", side_effect=AssertionError("read again")):
-            self.assertEqual(self.counts(self.scan(memory=memory)), (0, 0, 0, 1))
+            self.assertEqual(self.counts(self.scan(memory=memory, clock=lambda: 1)), (0, 0, 0, 1))
+        with patch.object(capture, "_read", wraps=capture._read) as read:
+            for cycle in range(1, 8):
+                moment = cycle * capture.RETRY_SECONDS
+                found = self.scan(memory=memory, clock=lambda: moment)
+                self.assertEqual(self.counts(found), (0, 0, 0, 1))
+            self.assertEqual(read.call_count, 3)
         with patch.object(capture, "STALLED_SECONDS", 0):
             self.assertTrue(self.scan()["results"][0]["stalled"])
         self.assertTrue(path.exists())
+        path.write_text(json.dumps(self.document()), encoding="utf-8")
+        self.assertEqual(self.counts(self.scan(memory=memory)), (1, 0, 0, 0))
 
     def test_an_image_waits_for_its_complete_content(self):
         memory = capture.Memory()
@@ -494,6 +502,26 @@ class FolderTests(Case):
             self.assertEqual(self.reason(self.scan(memory=memory)), "attachment_missing")
         self.assertEqual(self.counts(self.scan(memory=memory)), (1, 0, 0, 0))
 
+    def test_completed_sidecar_is_retried_even_if_the_writer_preserves_metadata(self):
+        partial = PNG[:20] + b"\0" * (len(PNG) - 20)
+        path = self.image(data=partial)
+        image = path.with_suffix("").with_suffix(".png")
+        memory = capture.Memory()
+        look = capture._look
+        initial = look(image)
+
+        # Simulate a client that fills preallocated bytes and preserves the file timestamps.
+        with patch.object(capture, "_look", lambda p: initial if p == image else look(p)):
+            self.assertEqual(
+                self.reason(self.scan(memory=memory, clock=lambda: 0)), "attachment_incomplete"
+            )
+            image.write_bytes(PNG)
+            self.assertEqual(self.counts(self.scan(memory=memory, clock=lambda: 1)), (0, 0, 0, 1))
+            retry = self.scan(memory=memory, clock=lambda: capture.RETRY_SECONDS)
+            self.assertEqual(self.counts(retry), (1, 0, 0, 0))
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(self.names(), [])
+
     def test_invalid_captures_move_aside_once(self):
         self.put(url="http://127.0.0.1/private")
         self.put(url="https://user:secret@example.com/")
@@ -515,6 +543,16 @@ class FolderTests(Case):
         self.assertNotIn("secret", json.dumps(found))
         self.assertEqual(self.rows(), [])
 
+    def test_a_refused_file_that_cannot_be_moved_stops_retrying(self):
+        path = self.put(akb_capture=9)
+        memory = capture.Memory()
+        with patch.object(capture, "_set_aside", return_value=False) as move:
+            for cycle in range(8):
+                self.scan(memory=memory, clock=lambda: cycle * capture.RETRY_SECONDS)
+            self.assertEqual(move.call_count, 4)
+        self.assertTrue(path.exists())
+        self.assertEqual(self.counts(self.scan()), (0, 0, 1, 0))
+
     def test_a_wrong_image_moves_aside_with_its_capture(self):
         data = b"this is not an image"
         identity = str(uuid.uuid4())
@@ -525,6 +563,25 @@ class FolderTests(Case):
         self.assertEqual(
             self.names(self.folder / "rejected"), [f"{identity}.akb.json", f"{identity}.png"]
         )
+
+    def test_quarantine_leaves_an_attachment_replaced_after_validation(self):
+        data = b"this is not an image"
+        identity = str(uuid.uuid4())
+        image = self.folder / f"{identity}.png"
+        image.write_bytes(data)
+        self.put(
+            id=identity, attachment={"file": image.name, "sha256": hashlib.sha256(data).hexdigest()}
+        )
+        set_aside = capture._set_aside
+
+        def replace_sidecar(directory, path):
+            image.write_bytes(PNG)
+            return set_aside(directory, path)
+
+        with patch.object(capture, "_set_aside", side_effect=replace_sidecar):
+            self.assertEqual(self.counts(self.scan()), (0, 0, 1, 0))
+        self.assertEqual(image.read_bytes(), PNG)
+        self.assertEqual(self.names(self.folder / "rejected"), [f"{identity}.akb.json"])
 
     def test_rejected_names_never_overwrite_each_other(self):
         for number in range(3):
@@ -793,6 +850,76 @@ class MonitorTests(Case):
         self.assertEqual(result["attempted"], 1)
         states = [e["state"] for e in events]
         self.assertLess(states.index("idle"), states.index("captured"))
+
+    def test_delayed_local_files_reach_the_monitor_once(self):
+        outbox = self.root / "outbox"
+        outbox.mkdir()
+        source = self.root / "original.png"
+        source.write_bytes(PNG)
+        url = capture.create(self.cfg, outbox, url=URL)
+        note = capture.create(self.cfg, outbox, text=TEXT)
+        image = capture.create(self.cfg, outbox, file=source)
+        manifest = outbox / image["file"]
+        sidecar = outbox / f"{image['id']}.png"
+        self.assertEqual(self.names(), [])
+        self.assertFalse(self.cfg.database.exists())
+
+        # Publish the inputs in stages while the monitor is idle.
+        pending = self.folder / manifest.name
+        received = self.folder / sidecar.name
+        temp = self.folder / ".incoming.tmp"
+
+        def stage_manifests():
+            for item in (url, note):
+                shutil.copyfile(outbox / item["file"], self.folder / item["file"])
+            temp.write_bytes(manifest.read_bytes()[:20])
+
+        def commit_manifest():
+            shutil.copyfile(manifest, temp)
+            temp.replace(pending)
+
+        def replay_manifest():
+            shutil.copyfile(manifest, self.folder / f"{image['id']} (conflict).akb.json")
+
+        delivery_steps = iter(
+            (
+                stage_manifests,
+                commit_manifest,
+                lambda: received.write_bytes(PNG[:20]),
+                lambda: shutil.copyfile(sidecar, received),
+                replay_manifest,
+            )
+        )
+        clock = Clock()
+
+        def wait(seconds):
+            clock.wait(seconds)
+            next(delivery_steps, lambda: None)()
+
+        with (
+            patch.object(queue_watch, "window_open", return_value=False),
+            patch.object(socket.socket, "connect", side_effect=AssertionError("network")),
+            patch.object(socket, "getaddrinfo", side_effect=AssertionError("lookup")),
+        ):
+            result, events = self.watch(
+                wait=wait, monotonic=clock.monotonic, utcnow=clock.now, max_runtime_seconds=60
+            )
+        collected = [event for event in events if event["state"] == "captured"]
+        self.assertEqual(
+            [(e["accepted"], e["duplicate"]) for e in collected], [(2, 0), (1, 0), (0, 1)]
+        )
+        reasons = {
+            reason
+            for event in events
+            for reason in event.get("captures", {}).get("reason_codes", [])
+        }
+        self.assertTrue({"attachment_missing", "attachment_incomplete"} <= reasons)
+        self.assertEqual(len(self.rows()), 3)
+        self.assertEqual(len(self.jobs()), 3)
+        self.assertEqual(result["attempted"], 0)
+        self.assertNotIn(TEXT, json.dumps(events))
+        self.assertNotIn(URL, json.dumps(events))
+        self.assertEqual(self.names(), [])
 
     def test_every_batch_is_collected_before_an_idle_exit(self):
         for number in range(7):
