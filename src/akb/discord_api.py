@@ -13,6 +13,7 @@ from akb.credentials import Secret
 from akb.errors import RequestError
 from akb.intelligence.ollama import NoRedirect
 from akb.network_safety import verify_public_dns
+from akb.queue_service import redact
 
 HOST = "discord.com"
 BASE = f"https://{HOST}/api/v10"
@@ -57,6 +58,7 @@ class Message:
     sender_type: str | None
     content: str = field(repr=False)
     attachments: tuple[dict, ...] = field(repr=False)
+    attachment_urls: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
 
 Transport = Callable[[str, Mapping[str, str]], Response]
@@ -133,16 +135,25 @@ def message(raw: object) -> Message:
     content, files = raw.get("content", ""), raw.get("attachments", [])
     if not isinstance(content, str) or not isinstance(files, list):
         raise invalid()
-    attachments = []
-    for item in files:
-        if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
-            raise invalid()
-        size, kind = item.get("size"), item.get("content_type")
-        if type(size) is not int or size < 0:
-            raise invalid()
+    attachments, urls = [], {}
+    for index, item in enumerate(files, 1):
+        try:
+            if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
+                raise invalid()
+            size, kind = item.get("size"), item.get("content_type")
+            if type(size) is not int or size < 0:
+                raise invalid()
+            identity = str(snowflake(item.get("id")))
+            if identity in urls:
+                raise invalid()
+        except DiscordError:
+            attachments.append({"id": f"invalid-{index}", "error": "invalid_attachment"})
+            continue
+        url = item.get("url")
+        urls[identity] = url if isinstance(url, str) else ""
         attachments.append(
             {
-                "id": str(snowflake(item.get("id"))),
+                "id": identity,
                 "filename": item["filename"],
                 "size": size,
                 "content_type": kind if isinstance(kind, str) else None,
@@ -161,6 +172,7 @@ def message(raw: object) -> Message:
         sender_type=sender_type,
         content=content,
         attachments=tuple(attachments),
+        attachment_urls=urls,
     )
 
 
@@ -172,6 +184,17 @@ class Client:
         self._transport = transport
         self._sleep = sleep
         self._pause = 0.0
+        self._reset_at = 0.0
+
+    def pending_wait(self) -> float:
+        return max(0.0, self._reset_at - time.monotonic())
+
+    def contains_secret(self, data: bytes) -> bool:
+        text = data.decode("utf-8", errors="replace")
+        return self._redacted(text) != text
+
+    def _redacted(self, text: str) -> str:
+        return redact(text.replace(self._token.reveal(), "[redacted]"))
 
     def _get(self, path: str) -> object:
         if self._pause:
@@ -189,13 +212,15 @@ class Client:
         )
         headers, status = response.headers, response.status
         if headers.get("x-ratelimit-remaining") == "0":
-            self._pause = seconds(headers.get("x-ratelimit-reset-after")) or 0.0
+            self._pause = min(MAX_RETRY, seconds(headers.get("x-ratelimit-reset-after")) or 0)
+        self._reset_at = time.monotonic() + self._pause
         if status == 429:
             try:
                 body = json.loads(response.body)
             except (ValueError, RecursionError):
                 body = None
             waits = [
+                self._pause or None,
                 seconds(headers.get("retry-after")),
                 seconds(body.get("retry_after")) if isinstance(body, dict) else None,
             ]
@@ -231,13 +256,36 @@ class Client:
             retry_after=min(wait, MAX_RETRY),
         )
 
+    def _message(self, raw: object) -> Message:
+        found = message(raw)
+        return Message(
+            id=found.id,
+            ordinary=found.ordinary,
+            sender_id=found.sender_id,
+            sender_type=found.sender_type,
+            content=self._redacted(found.content),
+            attachments=tuple(
+                {
+                    **item,
+                    "filename": self._redacted(item["filename"]),
+                    "content_type": self._redacted(item["content_type"])
+                    if item["content_type"]
+                    else None,
+                }
+                if "filename" in item
+                else item
+                for item in found.attachments
+            ),
+            attachment_urls=found.attachment_urls,
+        )
+
     def page(self, channel: int, before: int | None = None) -> list[Message]:
         """Return up to 100 messages, newest first. `before` continues with older ones."""
         path = f"/channels/{channel}/messages?limit={PAGE}"
         raw = self._get(path + (f"&before={before}" if before is not None else ""))
         if not isinstance(raw, list) or len(raw) > PAGE:
             raise invalid()
-        found = sorted(map(message, raw), key=lambda item: item.id, reverse=True)
+        found = sorted(map(self._message, raw), key=lambda item: item.id, reverse=True)
         if len({item.id for item in found}) != len(found):
             raise invalid()
         if found and before is not None and found[0].id >= before:
@@ -247,7 +295,7 @@ class Client:
     def message(self, channel: int, identity: int) -> Message | None:
         """Read one message again. None means that Discord no longer has it."""
         try:
-            found = message(self._get(f"/channels/{channel}/messages/{identity}"))
+            found = self._message(self._get(f"/channels/{channel}/messages/{identity}"))
         except DiscordError as error:
             if error.code == "not_found":
                 return None

@@ -8,16 +8,19 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akb import capture, queue_worker, scheduler
+from akb import capture, discord_api, discord_cli, queue_worker, scheduler
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.paths import LockBusy, file_lock, managed_child
 from akb.storage import database, queued
 from akb.watch_resources import ResourceObserver
+
+DISCORD_POLL_SECONDS = 30
 
 
 def window_open(window: str, local: datetime) -> bool:
@@ -235,6 +238,10 @@ def watch(
     waits: dict[tuple[str, str], dict] = {}
     scan_next_at = None
     memory = capture.Memory()
+    next_discord_poll = 0.0
+    discord_state: dict = {}
+    discord_pass: Future | None = None
+    discord_stop = threading.Event()
 
     def emit(state: str, **details) -> dict:
         nonlocal last_event
@@ -303,10 +310,55 @@ def watch(
         details = {"waiting": len(waiting), "reason_codes": sorted(codes)}
         return {"captures": details}, found["remaining"] > 0
 
+    def collect_discord(executor: ThreadPoolExecutor) -> dict:
+        nonlocal next_discord_poll, discord_state, discord_pass
+        if discord_pass is not None and discord_pass.done():
+            try:
+                result = discord_pass.result()
+                discord_state = {"delivery": result["delivery"]} if result else {}
+                if result.get("reason_code"):
+                    discord_state["reason_code"] = result["reason_code"]
+            except LockBusy:
+                discord_state = {"reason_code": "discord_busy"}
+            except RequestError as exc:
+                discord_state = {"reason_code": exc.code}
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in {
+                    sqlite3.SQLITE_BUSY,
+                    sqlite3.SQLITE_LOCKED,
+                }:
+                    raise
+                discord_state = {"reason_code": "database_busy"}
+            except OSError:
+                discord_state = {"reason_code": "discord_workspace_unavailable"}
+            except AKBError:
+                discord_state = {"reason_code": "discord_workspace_unavailable"}
+            discord_pass = None
+            next_discord_poll = monotonic() + DISCORD_POLL_SECONDS
+            if discord_state:
+                emit("discord_checked", discord=discord_state)
+        if not (discord_api.RELEASED and config.discord.channel_id and config.discord.sender_ids):
+            next_discord_poll = 0.0
+            discord_state = {}
+        elif discord_pass is None and monotonic() >= next_discord_poll and not reason():
+            # A slow remote response should leave local capture scans and queue jobs runnable.
+            discord_pass = executor.submit(
+                discord_cli.run_sync,
+                config,
+                1,
+                automatic=True,
+                clock=lambda: utcnow().timestamp(),
+                stopping=lambda: discord_stop.is_set() or bool(reason()),
+            )
+        return {"discord": discord_state} if discord_state else {}
+
     workspace.mkdir(parents=True, exist_ok=True)
     captures: dict = {}
     more_captures = False
-    with file_lock(managed_child(workspace, "watch.lock"), "A queue monitor is active."):
+    with (
+        file_lock(managed_child(workspace, "watch.lock"), "A queue monitor is active."),
+        ThreadPoolExecutor(max_workers=1) as discord_executor,
+    ):
         emit("starting")
         try:
             while not (stop_reason := reason()):
@@ -321,6 +373,7 @@ def watch(
                     waits, scan_next_at = {}, None
                     counts["polls"] += 1
                     captures, more_captures = collect()
+                    captures.update(collect_discord(discord_executor))
                     # Taken after the collection, so this scan already sees the jobs it created.
                     scan_started = utcnow()
                 try:
@@ -439,7 +492,12 @@ def watch(
                     break
                 if more_captures and candidate is None:
                     continue
-                if exit_when_idle and plan is not None and candidate is None:
+                if (
+                    exit_when_idle
+                    and plan is not None
+                    and candidate is None
+                    and discord_pass is None
+                ):
                     stop_reason = "no_runnable_work"
                     break
                 next_at = plan["next_eligible_at"] if plan else None
@@ -468,6 +526,10 @@ def watch(
                     delay = min(delay, max(0.25, seconds))
                 if waiting == "waiting_for_resources":
                     delay = min(delay, config.watch.resource_seconds)
+                if discord_pass is not None:
+                    delay = min(delay, config.watch.poll_seconds)
+                if next_discord_poll > monotonic():
+                    delay = min(delay, next_discord_poll - monotonic())
                 if max_runtime_seconds is not None:
                     delay = min(delay, max(0, max_runtime_seconds - (monotonic() - started)))
                 wait(delay)
@@ -477,5 +539,7 @@ def watch(
         except (AKBError, OSError, sqlite3.Error):
             emit("failed", stop_reason="workspace_or_configuration_error")
             raise
+        finally:
+            discord_stop.set()
         emit("stopping", stop_reason=stop_reason)
     return emit("stopped", stop_reason=stop_reason)

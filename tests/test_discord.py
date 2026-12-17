@@ -516,7 +516,6 @@ class FailureTests(Case):
             (self.fake.answer([{**valid, "id": str(1 << 63)}]), "invalid_response"),
             (self.fake.answer([{**valid, "author": None}]), "invalid_response"),
             (self.fake.answer([{**valid, "content": 5}]), "invalid_response"),
-            (self.fake.answer([{**valid, "attachments": [{}]}]), "invalid_response"),
             (self.fake.answer([valid] * 101), "invalid_response"),
         ]
         for number, (answer, code) in enumerate(answers):
@@ -1146,17 +1145,18 @@ class CommandTests(Case):
         self.assertTrue(self.akb("sync", "--json")["complete"])
         sent = len(self.fake.requests)
         status = self.akb("status", "--json")
-        self.assertEqual(status["messages"]["waiting"], 150)
+        self.assertEqual(status["messages"]["waiting"], 0)
+        self.assertEqual(status["messages"]["submitted"], 150)
         self.assertEqual(status["credential"], {"source": "system", "state": "present"})
-        self.assertIn("waiting 150", self.akb("status"))
+        self.assertIn("submitted 150", self.akb("status"))
         self.assertEqual(len(self.fake.requests), sent)
         with database(self.cfg.database, readonly=True) as conn:
             for table in ("inbox_submissions", "processing_jobs", "sources"):
-                self.assertEqual(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+                self.assertEqual(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 150)
         self.assertTrue(self.akb("disconnect", "--json")["token_removed"])
         self.assertEqual(self.store.values, {})
         self.assertEqual(self.refused("sync"), "credential_missing")
-        self.assertEqual(self.akb("status", "--json")["messages"]["waiting"], 150)
+        self.assertEqual(self.akb("status", "--json")["messages"]["submitted"], 150)
         self.assert_no_secret()
 
     def test_token_that_fails_never_replaces_a_working_one(self):
@@ -1245,7 +1245,7 @@ class CommandTests(Case):
             # The second barrier holds even if a command forgot the first one.
             with self.assertRaises(RequestError) as caught:
                 discord_cli.run_sync(self.cfg, 1)
-            self.assertEqual(caught.exception.code, "discord_not_set_up")
+            self.assertEqual(caught.exception.code, "discord_not_released")
             with self.assertRaises(RequestError) as caught:
                 discord_cli.run_setup(self.cfg, new_token=False, from_stdin=False)
             self.assertEqual(caught.exception.code, "discord_not_released")
@@ -1309,14 +1309,24 @@ class CommandTests(Case):
                 gateway.invoke(f"discord.{name}", {})
         self.assertFalse([i for i in gateway.discover() if "discord" in i["operation"]])
 
-    def test_nothing_else_uses_discord_yet(self):
+    def test_only_owner_capture_paths_use_discord(self):
         source = Path(storage.__file__).parent
         users = {
             path.name
             for path in source.rglob("*.py")
             if re.search(r"^\s*(from|import) .*discord_", path.read_text("utf-8"), re.M)
         }
-        self.assertEqual(users, {"cli.py", "discord_cli.py", "discord_sync.py"})
+        self.assertEqual(
+            users,
+            {
+                "cli.py",
+                "discord_attachment.py",
+                "discord_cli.py",
+                "discord_delivery.py",
+                "discord_sync.py",
+                "queue_watch.py",
+            },
+        )
 
     def test_missing_configuration(self):
         self.settings.write_text(

@@ -320,6 +320,7 @@ def synchronize(
     *,
     pages: int = DEFAULT_PAGES,
     clock: Callable[[], float] = time.time,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> dict:
     """Record new messages, newest page first. No transaction is open during a request."""
     identity, senders = channel_id(config), config.discord.sender_ids
@@ -334,7 +335,7 @@ def synchronize(
     apply_senders(conn, row, senders)
     result = {"pages": 0, "complete": False, "waiting": 0, "unsupported": 0, "ignored": 0}
     try:
-        while not result["complete"] and result["pages"] < pages:
+        while not result["complete"] and result["pages"] < pages and not stopping():
             row = channel(conn, identity)
             page = client.page(identity, row["walk_before"])
             result["pages"] += 1
@@ -347,6 +348,8 @@ def synchronize(
                     for item in page
                 )
                 if suspicious:
+                    if stopping():
+                        break
                     reference = client.message(identity, row["setup_id"])
                     if reference is None or empty(reference):
                         raise unreadable_content()
@@ -355,6 +358,8 @@ def synchronize(
                     result[state] += count
             elif row["walk_top"] is None:
                 raise unreadable_history()
+            elif stopping():
+                break
             elif client.message(identity, row["walk_top"]) is not None:
                 # The end of the channel. The same answer without permission would have failed here.
                 with conn:
@@ -369,12 +374,16 @@ def synchronize(
                         (identity,),
                     )
     except DiscordError as error:
-        record_failure(conn, channel(conn, identity), error, clock())
+        wait = client.pending_wait()
+        recorded = client._limited(wait) if error.temporary and wait > error.retry_after else error
+        record_failure(conn, channel(conn, identity), recorded, clock())
         raise
     return result
 
 
-def status(conn: sqlite3.Connection | None, config: Config) -> dict:
+def status(
+    conn: sqlite3.Connection | None, config: Config, *, before_message: int | None = None
+) -> dict:
     """Describe the recorded state without message content and without a request."""
     configured = config.discord.channel_id
     row = channel(conn, int(configured)) if configured else None
@@ -388,6 +397,27 @@ def status(conn: sqlite3.Connection | None, config: Config) -> dict:
             (row["channel_id"],),
         ).fetchall()
     )
+    problems = []
+    for item in conn.execute(
+        "SELECT message_id, state, reason, payload, eligible_at FROM remote_messages "
+        "WHERE channel_id = ? AND state IN ('waiting', 'failed', 'unsupported') "
+        "AND reason IS NOT NULL AND (? IS NULL OR message_id < ?) "
+        "ORDER BY message_id DESC LIMIT 21",
+        (row["channel_id"], before_message, before_message),
+    ):
+        delivery = json.loads(item["payload"]).get("delivery", {}) if item["payload"] else {}
+        reasons = {part["reason"] for part in delivery.values() if part.get("reason")}
+        problems.append(
+            {
+                "message_id": str(item["message_id"]),
+                "state": item["state"],
+                "reason_codes": sorted(reasons or {item["reason"]}),
+                "accepted_parts": sum(
+                    part.get("state") == "submitted" for part in delivery.values()
+                ),
+                "next_attempt_at": stamp(item["eligible_at"]) if item["eligible_at"] else None,
+            }
+        )
     return {
         **result,
         "start_message_id": str(row["start_id"]),
@@ -397,4 +427,6 @@ def status(conn: sqlite3.Connection | None, config: Config) -> dict:
         "failures": row["failures"],
         "next_attempt_at": stamp(row["eligible_at"]) if row["eligible_at"] else None,
         "messages": counts,
+        "delivery_problems": problems[:20],
+        "next_problem_before_message": problems[19]["message_id"] if len(problems) > 20 else None,
     }

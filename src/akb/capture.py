@@ -92,9 +92,11 @@ class Capture:
     client: str = ""
     source_app: str = ""
 
-    def delivery(self) -> inbox.Delivery:
+    def delivery(self, provenance: dict[str, str] | None = None) -> inbox.Delivery:
         """Derive the submission ID from the capture ID, and cover every field with one digest."""
-        basis = json_text({"akb_capture": FORMAT, **asdict(self)})
+        basis = {"akb_capture": FORMAT, **asdict(self)}
+        if provenance:
+            basis["provenance"] = provenance
         content = self.url
         if self.attachment:
             content = self.attachment.sha256
@@ -107,11 +109,17 @@ class Capture:
             "client": self.client,
             "source_app": self.source_app,
         }
+        namespace = (
+            "akb-capture:discord"
+            if provenance and "discord_message_id" in provenance
+            else "akb-capture"
+        )
         return inbox.Delivery(
-            f"sub-{hashlib.sha256(f'akb-capture:{self.id}'.encode()).hexdigest()[:24]}",
-            hashlib.sha256(basis.encode()).hexdigest(),
+            f"sub-{hashlib.sha256(f'{namespace}:{self.id}'.encode()).hexdigest()[:24]}",
+            hashlib.sha256(json_text(basis).encode()).hexdigest(),
             content,
-            {key: value for key, value in details.items() if value},
+            {key: value for key, value in details.items() if value} | (provenance or {}),
+            resumable_file=namespace == "akb-capture:discord",
         )
 
 
@@ -319,6 +327,20 @@ def deliver(
     if earlier is not None:
         return {"state": "duplicate", "submission_id": earlier["id"], "job_id": earlier["job_id"]}
 
+    return submit(conn, config, capture, content=content, dry_run=dry_run)
+
+
+def submit(
+    conn: sqlite3.Connection | None,
+    config: Config,
+    capture: Capture,
+    *,
+    content: bytes | None = None,
+    dry_run: bool = False,
+    provenance: dict[str, str] | None = None,
+) -> dict:
+    """Submit a validated capture and any verified attachment bytes through the inbox."""
+    delivery = capture.delivery(provenance)
     common = {
         "title": capture.title,
         "note": capture.note,
@@ -334,7 +356,12 @@ def deliver(
     elif capture.text:
         result = inbox.submit_text(conn, config, capture.text, **common)
     else:
+        if content is None:
+            raise Waiting("The attachment has not arrived yet.", "attachment_missing")
         name = Path(capture.attachment.file)
+        if provenance is not None:
+            # The normalized file name can appear in evidence and agent retrieval.
+            name = Path(delivery.submission_id + name.suffix)
         common["title"] = capture.title or f"Capture {capture.created_at[:10]}"
         result = inbox.submit_file(conn, config, name, content=content, **common)
     if dry_run:

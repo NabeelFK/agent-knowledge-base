@@ -50,6 +50,7 @@ class Delivery:
     digest: str
     content: str  # The URL, or the SHA-256 of the text or file.
     provenance: dict[str, str]
+    resumable_file: bool = False
 
 
 def find_delivery(conn: sqlite3.Connection | None, delivery: Delivery) -> dict[str, Any] | None:
@@ -125,11 +126,11 @@ def _is_reparse_point(st: os.stat_result) -> bool:
 
 
 def _check_safe_local_file(
-    path: Path, *, max_bytes: int, boundary: Boundary | None = None
+    path: Path, *, max_bytes: int, boundary: Boundary | None = None, suffix: str | None = None
 ) -> tuple[bytes, str, str]:
     """Validate and read a single supported regular local file without following unsafe links."""
     if boundary is not None:
-        ext = path.suffix.lower()
+        ext = suffix or path.suffix.lower()
         if ext not in SUPPORTED_FILE_SUFFIXES:
             raise RequestError("Unsupported inbox file type.", "unsupported_source_type")
         return _validated_file_bytes(read_bounded(path, boundary, max_bytes), ext, max_bytes)
@@ -161,7 +162,7 @@ def _check_safe_local_file(
             "Hard-linked files are not accepted for inbox staging.", "invalid_submission"
         )
 
-    ext = resolved_target.suffix.lower()
+    ext = suffix or resolved_target.suffix.lower()
     if ext not in SUPPORTED_FILE_SUFFIXES:
         raise RequestError(
             f"Unsupported file type '{ext or '(none)'}'. Supported: {', '.join(sorted(SUPPORTED_FILE_SUFFIXES))}.",
@@ -228,13 +229,77 @@ def _validated_file_bytes(data: bytes, ext: str, max_bytes: int) -> tuple[bytes,
     return data, ext, digest
 
 
-def _atomic_stage_bytes(config: Config, sub_id: str, ext: str, data: bytes) -> str:
-    """Atomically publish immutable staged bytes into <workspace>/inbox/staged/<sub_id><ext>."""
+def _staging_path(config: Config, filename: str) -> Path:
     staged_dir = managed_child(config.workspace, "inbox")
     staged_dir = managed_child(staged_dir, "staged")
-    staged_dir.mkdir(parents=True, exist_ok=True)
-    dest = managed_child(staged_dir, f"{sub_id}{ext}")
-    fd, tmp_name = tempfile.mkstemp(prefix=".akb-stage-", suffix=".tmp", dir=staged_dir)
+    return managed_child(staged_dir, filename)
+
+
+def _prior_staged_file(conn: sqlite3.Connection, digest: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT id, staged_path, content_sha256 FROM inbox_submissions WHERE content_sha256 = ? "
+        "AND staged_path != '' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (digest,),
+    ).fetchone()
+
+
+def resume_delivery_file(
+    config: Config, delivery: Delivery, ext: str, *, conn: sqlite3.Connection | None = None
+) -> bytes | None:
+    """Recover verified bytes and discard an incomplete write under the caller's delivery lock."""
+    target = _staging_path(config, delivery.submission_id + ext)
+    temp = managed_child(target.parent, f".{target.name}.tmp")
+    try:
+        data, _, digest = _check_safe_local_file(
+            target, max_bytes=config.inbox.max_submission_bytes
+        )
+    except RequestError as error:
+        if error.code != "missing_source":
+            raise
+        try:
+            data, _, digest = _check_safe_local_file(
+                temp, max_bytes=config.inbox.max_submission_bytes, suffix=ext
+            )
+        except RequestError:
+            pass
+        else:
+            if digest == delivery.content:
+                os.replace(temp, target)
+                return data
+        temp.unlink(missing_ok=True)
+        prior = _prior_staged_file(conn, delivery.content) if conn is not None else None
+        if prior is None:
+            return None
+        parts = Path(prior["staged_path"]).parts
+        if len(parts) != 3 or parts[:2] != ("inbox", "staged"):
+            return None
+        other = _staging_path(config, parts[2])
+        try:
+            data, _, digest = _check_safe_local_file(
+                other, max_bytes=config.inbox.max_submission_bytes
+            )
+        except RequestError:
+            return None
+        return data if digest == delivery.content else None
+    temp.unlink(missing_ok=True)
+    if digest != delivery.content:
+        raise RequestError("The staged capture checksum changed.", "changed_file_content")
+    return data
+
+
+def _atomic_stage_bytes(
+    config: Config, sub_id: str, ext: str, data: bytes, *, resumable: bool = False
+) -> str:
+    """Atomically publish immutable staged bytes into <workspace>/inbox/staged/<sub_id><ext>."""
+    dest = _staging_path(config, sub_id + ext)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if resumable:
+        tmp_name = managed_child(dest.parent, f".{dest.name}.tmp")
+        fd = os.open(
+            tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600
+        )
+    else:
+        fd, tmp_name = tempfile.mkstemp(prefix=".akb-stage-", suffix=".tmp", dir=dest.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
             fd = -1
@@ -242,7 +307,7 @@ def _atomic_stage_bytes(config: Config, sub_id: str, ext: str, data: bytes) -> s
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_name, dest)
-    except Exception:
+    except BaseException:
         if fd != -1:
             os.close(fd)
         try:
@@ -589,23 +654,23 @@ def submit_file(
 
     db = require_queue_schema(conn)
     sub_id = delivery.submission_id if delivery else f"sub-{uuid.uuid4().hex[:24]}"
+    resumable = delivery is not None and delivery.resumable_file
     # Reuse existing staged file if identical content hash already staged & valid
-    prior = db.execute(
-        "SELECT id, staged_path, content_sha256 FROM inbox_submissions WHERE content_sha256 = ? AND staged_path != '' ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (digest,),
-    ).fetchone()
+    prior = _prior_staged_file(db, digest)
     staged_rel = ""
-    if prior is not None:
+    if resumable and resume_delivery_file(config, delivery, ext) is not None:
+        staged_rel = f"inbox/staged/{sub_id}{ext}"
+    elif prior is not None:
         try:
             verify_staged_file(config, dict(prior))
             staged_rel = prior["staged_path"]
         except RequestError:
             staged_rel = ""
     if not staged_rel:
-        # A repeated delivery shares its submission ID, so it must not reuse that staged name.
-        staged_name = f"sub-{uuid.uuid4().hex[:24]}" if delivery else sub_id
-        staged_rel = _atomic_stage_bytes(config, staged_name, ext, data)
-        created_staged = True
+        # Unlocked folder deliveries use distinct names until their transactions settle.
+        staged_name = f"sub-{uuid.uuid4().hex[:24]}" if delivery and not resumable else sub_id
+        staged_rel = _atomic_stage_bytes(config, staged_name, ext, data, resumable=resumable)
+        created_staged = not resumable
     else:
         created_staged = False
 

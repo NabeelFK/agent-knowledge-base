@@ -6,8 +6,9 @@ import re
 import sys
 import time
 import warnings
+from collections.abc import Callable
 
-from akb import credentials, discord_api, discord_sync
+from akb import credentials, discord_api, discord_attachment, discord_delivery, discord_sync
 from akb.config import Config
 from akb.config_schema import discord_id
 from akb.errors import RequestError
@@ -48,12 +49,24 @@ def add_discord_parser(commands) -> None:
         help="Collect what comes after this 'AKB setup' message, if there are several",
     )
     status = actions.add_parser("status", help="Show the recorded state without a connection")
-    sync = actions.add_parser("sync", help="Record new messages once")
+    status.add_argument(
+        "--before-message",
+        metavar="ID",
+        type=message_id,
+        help="Show older delivery problems",
+    )
+    sync = actions.add_parser("sync", help="Record new messages and deliver a bounded inbox batch")
     sync.add_argument(
         "--pages",
         type=page_count,
         default=discord_sync.DEFAULT_PAGES,
         help=f"Read at most this many pages of 100 messages. Default {discord_sync.DEFAULT_PAGES}",
+    )
+    sync.add_argument(
+        "--retry-message",
+        metavar="ID",
+        type=message_id,
+        help="Retry the unfinished parts of a recorded message",
     )
     disconnect = actions.add_parser("disconnect", help="Remove the stored bot token")
     add_json(setup, status, sync, disconnect)
@@ -123,8 +136,9 @@ def run_setup(
                     "This channel already has a position, and setup does not change it.",
                     "invalid_request",
                 )
+            client = connect(token)
             try:
-                found = discord_sync.find_setup(connect(token), config, row, start=start)
+                found = discord_sync.find_setup(client, config, row, start=start)
             except discord_api.DiscordError as error:
                 if row is not None and error.code == "rate_limited":
                     discord_sync.record_failure(conn, row, error, time.time())
@@ -138,6 +152,7 @@ def run_setup(
             if entered:
                 credentials.save(config.workspace, token)
             created = discord_sync.save_setup(conn, config, found)
+            remember_wait(conn, identity, client, time.time())
     return {
         "channel_id": str(identity),
         "created": created,
@@ -148,17 +163,92 @@ def run_setup(
     }
 
 
-def run_sync(config: Config, pages: int) -> dict:
-    discord_sync.channel_id(config)
+def remember_wait(conn, identity: int, client: discord_api.Client, now: float) -> None:
+    row = discord_sync.channel(conn, identity)
+    if (wait := client.pending_wait()) and row["reason"] is None:
+        discord_sync.record_failure(conn, row, client._limited(wait), now)
+
+
+def run_sync(
+    config: Config,
+    pages: int,
+    *,
+    retry_message: int | None = None,
+    automatic: bool = False,
+    clock: Callable[[], float] = time.time,
+    stopping: Callable[[], bool] = lambda: False,
+) -> dict:
+    discord_api.require_released()
+    identity = discord_sync.channel_id(config)
     with lock(config):
-        token = credentials.load(config.discord.credential_source, config.workspace)
-        if token is None:
-            raise missing(config.discord.credential_source)
+        if automatic and (stopping() or not config.database.exists()):
+            return {}
         with database(config.database) as conn:
-            return discord_sync.synchronize(conn, config, connect(token), pages=pages)
+            row = discord_sync.channel(conn, identity)
+            if automatic and row is None:
+                return {}
+            if row is None:
+                raise RequestError(
+                    "Run 'akb discord setup' for this channel first.", "discord_not_set_up"
+                )
+            if retry_message is not None:
+                discord_delivery.retry(conn, identity, retry_message)
+            token = credentials.load(config.discord.credential_source, config.workspace)
+            if token is None:
+                raise missing(config.discord.credential_source)
+            client = connect(token)
+            sync_error = None
+            result = {"pages": 0, "complete": False, "waiting": 0, "unsupported": 0, "ignored": 0}
+            now = clock()
+            due = row["eligible_at"]
+            if not now < due <= now + discord_api.MAX_RETRY:
+                due = 0.0
+            blocked = row["reason"] in {
+                "token_rejected",
+                "access_denied",
+                "not_found",
+                "history_unreadable",
+                "message_content_unavailable",
+            }
+            if automatic and (due or blocked):
+                result["reason_code"] = row["reason"]
+                if blocked:
+                    due = now + discord_delivery.DEFAULT_DEFER
+            else:
+                try:
+                    result = discord_sync.synchronize(
+                        conn, config, client, pages=pages, clock=clock, stopping=stopping
+                    )
+                except RequestError as error:
+                    sync_error = error
+                    result["reason_code"] = error.code
+                    due = discord_sync.channel(conn, identity)["eligible_at"]
+                    due = max(due, clock() + discord_delivery.DEFAULT_DEFER)
+            result["delivery"] = discord_delivery.deliver(
+                conn,
+                config,
+                client,
+                discord_attachment.disabled,
+                clock=clock,
+                stopping=stopping,
+                limit=discord_delivery.BATCH if automatic else discord_delivery.MANUAL_BATCH,
+                attachment_limit=1 if automatic else discord_delivery.BATCH,
+                priority_message=retry_message,
+                api_due=due,
+            )
+            result["delivery_pending"] = bool(
+                conn.execute(
+                    "SELECT 1 FROM remote_messages WHERE channel_id = ? AND state = 'waiting' LIMIT 1",
+                    (identity,),
+                ).fetchone()
+            )
+            remember_wait(conn, identity, client, clock())
+            if sync_error is not None and not automatic:
+                raise sync_error
+            return result
 
 
-def show_status(config: Config) -> dict:
+def show_status(config: Config, *, before_message: int | None = None) -> dict:
     source = config.discord.credential_source
     token = {"source": source, "state": "not_checked"}
     if config.discord.channel_id:
@@ -168,14 +258,14 @@ def show_status(config: Config) -> dict:
         except RequestError as error:
             token |= {"state": "unavailable", "reason_code": error.code, "message": str(error)}
     with database(config.database, readonly=True) as conn:
-        state = discord_sync.status(conn, config)
+        state = discord_sync.status(conn, config, before_message=before_message)
     return {"available": discord_api.RELEASED, "credential": token, **state}
 
 
 def discord_command(config: Config, args: argparse.Namespace) -> int:
     action = args.discord_action
     if action == "status":
-        result = show_status(config)
+        result = show_status(config, before_message=args.before_message)
         lines = []
         if not result["available"]:
             lines.append("Capture through Discord is not available yet.")
@@ -198,6 +288,20 @@ def discord_command(config: Config, args: argparse.Namespace) -> int:
                 lines.append(f"Last problem: {result['reason_code']}")
             if result["next_attempt_at"]:
                 lines.append(f"Next attempt: {result['next_attempt_at']}")
+            for problem in result["delivery_problems"]:
+                lines.append(
+                    f"Message {problem['message_id']} | {problem['state']} | "
+                    + ", ".join(problem["reason_codes"])
+                    + (
+                        f" | Next attempt: {problem['next_attempt_at']}"
+                        if problem["next_attempt_at"]
+                        else ""
+                    )
+                )
+            if before := result["next_problem_before_message"]:
+                lines.append(
+                    f"More delivery problems: akb discord status --before-message {before}"
+                )
     elif action == "disconnect":
         source = config.discord.credential_source
         if source == "system":
@@ -232,13 +336,18 @@ def discord_command(config: Config, args: argparse.Namespace) -> int:
                     "searched for 'AKB setup'."
                 )
         else:
-            result = run_sync(config, args.pages)
+            result = run_sync(config, args.pages, retry_message=args.retry_message)
             lines = [
                 f"New {result['waiting']} | Unsupported {result['unsupported']} | "
                 f"Ignored {result['ignored']}"
             ]
             if not result["complete"]:
                 lines.append("Older messages remain. Run the command again.")
+            lines.append(
+                "Inbox | " + " | ".join(f"{name} {n}" for name, n in result["delivery"].items())
+            )
+            if result["delivery_pending"]:
+                lines.append("Inbox delivery remains. Check 'akb discord status' for retry times.")
     if args.json:
         emit(result)
     else:
