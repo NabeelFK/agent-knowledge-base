@@ -56,13 +56,28 @@ _SECRET_PATTERN = re.compile(
     r"(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|Bearer\s+[A-Za-z0-9._-]+|ghp_[A-Za-z0-9]{16,})",
     re.I,
 )
+# These shapes also occur in ordinary links and titles, so only error texts are checked for them.
+_DISCORD_PATTERN = re.compile(
+    r"(?:(?:https?://)?(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/[^\s\"'<>]+"
+    r"|\bBot\s+[A-Za-z0-9._-]{40,}"
+    r"|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{27,})",
+    re.I,
+)
+
+
+def redact(text: str) -> str:
+    return _SECRET_PATTERN.sub("[redacted]", _DISCORD_PATTERN.sub("[redacted]", text))
+
+
+def sanitize_metadata(value: str, *, max_len: int = 240) -> str:
+    """Bound a submitted title, note or reference and remove unmistakable API keys."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or "")).strip()
+    return _SECRET_PATTERN.sub("[redacted]", cleaned)[:max_len]
 
 
 def sanitize_error(message: str, *, max_len: int = 240) -> str:
     """Strip control characters, potential credential patterns, and bound persisted error text."""
-    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(message or "")).strip()
-    cleaned = _SECRET_PATTERN.sub("[redacted]", cleaned)
-    return cleaned[:max_len]
+    return redact(re.sub(r"[\x00-\x1f\x7f]+", " ", str(message or "")).strip())[:max_len]
 
 
 def require_queue_schema(conn: sqlite3.Connection | None) -> sqlite3.Connection:

@@ -117,6 +117,36 @@ These thresholds apply to the monitor. The manual queue command retains its exis
 
 `[capture].directory` is a folder on your computer that receives [capture files](capture.md) from your scripts and other programs. Folder capture is off while it is unset. The folder must exist and lie outside the workspace. A running monitor picks up a new value. Agents cannot read or change it.
 
+## Discord
+
+These settings prepare [remote capture](capture.md#planned-capture-from-a-phone-or-another-computer). It is not available yet, so they have no effect. Agents cannot read or change them.
+
+| `[discord]` | Default | Meaning |
+| --- | --- | --- |
+| `channel_id` | empty | ID of your private channel, in quotes |
+| `sender_ids` | `[]` | IDs of the webhooks and Discord users whose messages count. On the command line, separate them with commas |
+| `credential_source` | `"system"` | Where the bot token is kept |
+
+| Source | Use |
+| --- | --- |
+| `system` | Windows Credential Manager, the macOS Keychain, or the Linux keyring through `secret-tool` |
+| `systemd` | Linux without a desktop. The service passes a credential named `akb-discord-token` |
+| `environment` | Other systems without a desktop. AKB reads `AKB_DISCORD_TOKEN` and hides it from the programs it starts. Other software of the same account can still read it, so prefer `systemd` |
+
+How far each source is tested:
+
+| Source | Tested with |
+| --- | --- |
+| Windows Credential Manager | The real store |
+| macOS Keychain | Simulated system libraries only |
+| Linux keyring | A stand-in for `secret-tool` only |
+| `systemd` | A credential file in a test folder, not a running service |
+| `environment` | Real processes on Windows and Linux |
+
+The macOS Keychain grants access to the Python program that stored the token, so other scripts of the same Python can read it without a question. Windows and Linux do not separate programs of one account either.
+
+AKB uses only the selected source and never tries another one. The token itself does not belong in the configuration file.
+
 ## Search
 
 Search has no settings. Results per page are chosen with `--limit`. The index is part of the workspace database. [Search and retrieval](search.md)

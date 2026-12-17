@@ -66,6 +66,9 @@ def parse_cli_value(key: str, text: str):
             return text
         if spec.kind == "topics":
             return json.loads(text)
+        if spec.kind == "discord_id_list":
+            # Windows PowerShell 5.1 removes the quotes inside a JSON argument.
+            return [item.strip() for item in text.split(",") if item.strip()]
         if spec.types == (bool,) and text in {"true", "false"}:
             return text == "true"
         if re.fullmatch(r"[+-]?[0-9]+", text) and int in spec.types:

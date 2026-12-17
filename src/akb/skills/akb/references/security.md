@@ -33,13 +33,14 @@ MCP tool failures return `is_error: true` with `structured_content.error = {code
 
 ## Direct-CLI-only and withheld operations
 
-The following 24 operations have no MCP adapter and remain owner-only direct CLI operations:
+The following 28 operations have no MCP adapter and remain owner-only direct CLI operations:
 `vault.initialize`, `capabilities.doctor`, `sources.import_export`, `sources.resolve`,
 `sources.acquire`, `resources.attach`,
 `resources.detach`, `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`,
 `processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`,
 `index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`, `queue.execute`,
-`queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`.
+`queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`, `discord.setup`, `discord.status`, `discord.sync`,
+`discord.disconnect`.
 
 `collections.delete` is also withheld from MCP until a trusted human approval workflow is verified.
 Policy administration (`akb permissions`) is never exposed through MCP.

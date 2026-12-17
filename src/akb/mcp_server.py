@@ -6,6 +6,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from akb.authorization import open_agent
+from akb.credentials import claim_environment
 from akb.errors import AKBError
 from akb.mcp_tools import dispatch_tool, visible_tools
 
@@ -104,6 +105,7 @@ def create_server(gateway):
 
 def run_stdio(config_path: Path | None = None, *, environ=None, overrides=None) -> int:
     """Start the local stdio MCP server. Diagnostics go to stderr; stdout stays protocol-only."""
+    claim_environment()
     anyio, _, _, NotificationOptions, stdio_server = load_sdk()
     gateway, _ = open_agent(config_path, environ=environ, overrides=overrides)
     server = create_server(gateway)

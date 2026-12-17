@@ -35,12 +35,13 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 7
+VERSION = 8
 KNOWLEDGE_VERSION = 2
 ORGANIZATION_VERSION = 4
 QUEUE_VERSION = 5
 CHECKPOINT_VERSION = 6
 SCHEDULER_VERSION = 7
+REMOTE_VERSION = 8
 # Versions 2 and 3 only add tables and triggers. Existing rows stay untouched, and every statement
 # can be repeated, so two processes that upgrade at the same moment do not conflict.
 KNOWLEDGE_SCHEMA = """
@@ -437,6 +438,47 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Message and channel IDs fit into a signed 64-bit integer, so SQLite compares them as numbers.
+# `walk_top` and `walk_before` describe an unfinished walk through older pages.
+REMOTE_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS remote_channels (
+    channel_id INTEGER PRIMARY KEY,
+    setup_id INTEGER NOT NULL,
+    start_id INTEGER NOT NULL,
+    cursor_id INTEGER NOT NULL CHECK (cursor_id >= start_id),
+    walk_top INTEGER,
+    walk_before INTEGER,
+    senders TEXT NOT NULL,
+    reason TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    eligible_at REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_success_at TEXT,
+    CHECK ((walk_top IS NULL) = (walk_before IS NULL))
+);
+CREATE TABLE IF NOT EXISTS remote_messages (
+    channel_id INTEGER NOT NULL REFERENCES remote_channels(channel_id),
+    message_id INTEGER NOT NULL,
+    state TEXT NOT NULL
+        CHECK (state IN ('waiting', 'submitted', 'unsupported', 'failed', 'ignored')),
+    sender_id INTEGER,
+    sender_type TEXT CHECK (sender_type IN ('webhook', 'user')),
+    payload TEXT,
+    reason TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    eligible_at REAL NOT NULL DEFAULT 0,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS remote_messages_state
+    ON remote_messages(channel_id, state, message_id);
+PRAGMA user_version = 8;
+COMMIT;
+"""
+REMOTE_TABLES = {"remote_channels", "remote_messages"}
+
+
 def upgraded(connection: sqlite3.Connection) -> bool:
     """Report whether the knowledge tables exist. Read-only previews can open older files."""
     return connection.execute("PRAGMA user_version").fetchone()[0] >= KNOWLEDGE_VERSION
@@ -466,6 +508,13 @@ def scheduled(connection: sqlite3.Connection | None) -> bool:
     """Report whether the v7 provider runtime state table exists."""
     return connection is not None and (
         connection.execute("PRAGMA user_version").fetchone()[0] >= SCHEDULER_VERSION
+    )
+
+
+def remote(connection: sqlite3.Connection | None) -> bool:
+    """Report whether the v8 tables for remote capture exist."""
+    return connection is not None and (
+        connection.execute("PRAGMA user_version").fetchone()[0] >= REMOTE_VERSION
     )
 
 
@@ -530,6 +579,7 @@ def database(
                 + QUEUE_SCHEMA
                 + CHECKPOINT_SCHEMA
                 + SCHEDULER_SCHEMA
+                + REMOTE_SCHEMA
             )
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
@@ -540,6 +590,7 @@ def database(
             or (version >= 5 and not QUEUE_TABLES.issubset(tables))
             or (version >= 6 and not CHECKPOINT_TABLES.issubset(tables))
             or (version >= 7 and not SCHEDULER_TABLES.issubset(tables))
+            or (version >= 8 and not REMOTE_TABLES.issubset(tables))
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
@@ -549,7 +600,8 @@ def database(
                 + (ORGANIZATION_SCHEMA if version < 4 else "")
                 + (QUEUE_SCHEMA if version < 5 else "")
                 + (CHECKPOINT_SCHEMA if version < 6 else "")
-                + SCHEDULER_SCHEMA
+                + (SCHEDULER_SCHEMA if version < 7 else "")
+                + REMOTE_SCHEMA
             )
         yield connection
     finally:

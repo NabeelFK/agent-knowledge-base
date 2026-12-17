@@ -168,7 +168,7 @@ If a share contains text with a link, put the link into `url`. A link inside `te
 
 ## Planned: capture from a phone or another computer
 
-Nothing in this section works yet, and details can change.
+You cannot use this yet, and details can change. The commands `akb discord setup` and `akb discord sync` exist, but they refuse to run and do not contact Discord.
 
 AKB will receive items through a private Discord channel that you own. Items wait there while your computer is off. AKB collects them when it runs and adds them to the same inbox.
 
@@ -176,6 +176,9 @@ AKB will receive items through a private Discord channel that you own. Items wai
 - **Your own channel.** You create the server, the channel and its access. AKB runs no server and opens no port.
 - **Limited access.** The part that receives can only read, and setup limits it to that one channel. Each phone that uses the Shortcut gets its own access, which you can revoke alone.
 - **Not for confidential material.** Discord can read what you send through it.
+- **Protected bot token.** Windows Credential Manager, the macOS Keychain or the Linux keyring keeps it. AKB never writes it to a file or to its database. Without such a store, setup stops. [Credential sources](configuration.md#discord)
+- **A clear start.** You send the message `AKB setup` to the channel. AKB collects what comes after it, and nothing older. If there are several such messages, you choose one. Setup reports how many earlier messages stay out.
+- **No lost position.** An interrupted run continues where it stopped. If you change the channel, each channel keeps its own position. Removing the bot token keeps everything that was already recorded.
 
 | Platform | Planned way | Still open |
 | --- | --- | --- |
@@ -185,7 +188,7 @@ AKB will receive items through a private Discord channel that you own. Items wai
 
 The planned file types are the ones in [Attachments](#attachments). Uploaded videos are not included. Links to videos are.
 
-Before this becomes available, the project has to confirm what Discord's developer rules require for storing, processing and deleting captured messages.
+Still missing: adding the messages and their attachments to the inbox, collecting them while the monitor runs, and tests with the real service. Before this becomes available, the project also has to confirm what Discord's developer rules require for storing, processing and deleting captured messages.
 
 ## Security
 

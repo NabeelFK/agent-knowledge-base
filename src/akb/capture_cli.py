@@ -1,4 +1,4 @@
-"""Owner-controlled CLI for capture files from other devices."""
+"""Owner-controlled CLI for capture files."""
 
 import argparse
 from pathlib import Path
@@ -19,7 +19,7 @@ def positive(value: str) -> int:
 
 
 def add_capture_parser(commands) -> None:
-    root = commands.add_parser("capture", help="Receive items shared from your other devices")
+    root = commands.add_parser("capture", help="Collect capture files from a local folder")
     actions = root.add_subparsers(dest="capture_action", required=True)
     status = actions.add_parser("status", help="Show the folder, waiting files and refused files")
     scan = actions.add_parser("scan", help="Move arrived captures into the inbox")
@@ -43,7 +43,7 @@ def add_capture_parser(commands) -> None:
 
 
 def shown(value: str) -> str:
-    """File names come from other devices, so control characters never reach the terminal."""
+    """File names come from other programs, so control characters never reach the terminal."""
     return "".join(char if char.isprintable() else "?" for char in value)
 
 

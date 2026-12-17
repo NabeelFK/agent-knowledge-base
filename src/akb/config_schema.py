@@ -10,6 +10,7 @@ from akb.config import (
     RETENTION,
     SHA256,
     Config,
+    DiscordConfig,
     InboxConfig,
     IntelligenceConfig,
     OCRConfig,
@@ -22,6 +23,18 @@ from akb.intelligence.ollama import loopback_endpoint
 
 NUMERIC = (int, float)
 PRECEDENCE = ("default", "file", "environment", "runtime")
+LIST_KINDS = frozenset(
+    {
+        "topics",
+        "provider_list",
+        "experimental_provider_list",
+        "acknowledgement_list",
+        "discord_id_list",
+    }
+)
+CREDENTIAL_SOURCES = ("system", "systemd", "environment")
+DISCORD_ID = re.compile(r"[1-9][0-9]{0,18}")
+MAX_DISCORD_SENDERS = 20
 
 
 @dataclass(frozen=True)
@@ -51,10 +64,7 @@ class Setting:
         return {
             "key": key,
             "description": self.description,
-            "default": list(self.default)
-            if self.kind
-            in {"topics", "provider_list", "experimental_provider_list", "acknowledgement_list"}
-            else self.default,
+            "default": list(self.default) if self.kind in LIST_KINDS else self.default,
             "types": [item.__name__ for item in self.types],
             "kind": self.kind or "scalar",
             "constraints": constraints,
@@ -111,6 +121,9 @@ CONSTRAINTS = {
     "duration": {"pattern": "0|[1-9][0-9]{0,3}(?:s|m|h)"},
     "retention": {"allowed": ["keep"], "pattern": "[0-9]{1,4}d"},
     "model_component": {"format": "One local directory name"},
+    "discord_id": {"format": "Discord ID in quotes, or empty"},
+    "discord_id_list": {"format": "Discord IDs in quotes", "max_items": MAX_DISCORD_SENDERS},
+    "credential_source": {"allowed": list(CREDENTIAL_SOURCES)},
 }
 
 
@@ -158,6 +171,7 @@ _ocr = OCRConfig()
 _intelligence = IntelligenceConfig()
 _inbox = InboxConfig()
 _watch = WatchConfig()
+_discord = DiscordConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
 _ocr_setup = "Configure local PaddleOCR and model files before enabling OCR."
 SETTINGS = MappingProxyType(
@@ -631,9 +645,33 @@ SETTINGS = MappingProxyType(
             sensitive=True,
         ),
         "capture.directory": path(
-            "Folder that receives capture files from your other devices. Capture is off when unset.",
+            "Folder that receives capture files from local programs. Folder capture is off when unset.",
             affects_processing=False,
             setup="Create the folder first. Its files become inbox submissions.",
+        ),
+        "discord.channel_id": string(
+            "Private Discord channel for remote capture. Not available yet.",
+            _discord.channel_id,
+            "discord_id",
+            sensitive=True,
+            external_access=True,
+            affects_processing=False,
+        ),
+        "discord.sender_ids": Setting(
+            "Discord webhook and user IDs whose messages are collected.",
+            _discord.sender_ids,
+            (list,),
+            "discord_id_list",
+            sensitive=True,
+            external_access=True,
+            affects_processing=False,
+        ),
+        "discord.credential_source": string(
+            "Where the Discord bot token is kept: system, systemd or environment.",
+            _discord.credential_source,
+            "credential_source",
+            sensitive=True,
+            affects_processing=False,
         ),
         **{
             f"retention.{name}": string(
@@ -657,6 +695,10 @@ def definition(key: str) -> Setting:
         raise RequestError(
             "Unsupported configuration key. Use config show to list keys.", "unknown_setting"
         ) from None
+
+
+def discord_id(value: object) -> bool:
+    return isinstance(value, str) and bool(DISCORD_ID.fullmatch(value)) and int(value) < 1 << 63
 
 
 def topic_identity(topic: str) -> str:
@@ -760,6 +802,16 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
                 ):
                     raise ValueError
                 return tuple(dict.fromkeys(value))
+            case "discord_id":
+                if value and not discord_id(value):
+                    raise ValueError
+            case "discord_id_list":
+                if len(value) > MAX_DISCORD_SENDERS or not all(map(discord_id, value)):
+                    raise ValueError
+                return tuple(dict.fromkeys(value))
+            case "credential_source":
+                if value not in CREDENTIAL_SOURCES:
+                    raise ValueError
             case "acknowledgement_list":
                 if any(
                     isinstance(item, str) and item.split(":", 1)[0] in RETIRED_PROVIDER_IDS
@@ -873,12 +925,7 @@ def resolve_settings(raw: dict, folder: Path, *, environ=None, overrides=None) -
         table = raw.get(section, {})
         if not isinstance(table, dict):
             continue
-        default = (
-            list(spec.default)
-            if spec.kind
-            in {"topics", "provider_list", "experimental_provider_list", "acknowledgement_list"}
-            else spec.default
-        )
+        default = list(spec.default) if spec.kind in LIST_KINDS else spec.default
         origin = "file" if leaf in table else "default"
         value = table.get(leaf, default)
         try:

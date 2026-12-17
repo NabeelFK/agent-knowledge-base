@@ -1,4 +1,4 @@
-"""Versioned capture files from other devices and their repeatable delivery into the inbox."""
+"""Versioned capture files and their repeatable delivery into the inbox."""
 
 import hashlib
 import json

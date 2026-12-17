@@ -12,6 +12,8 @@ from akb.capture_cli import add_capture_parser, capture_command
 from akb.commands import HANDLERS, OUTCOMES, add_parsers, run_command
 from akb.config import Config, load_config
 from akb.config_cli import add_config_parser, config_command
+from akb.credentials import claim_environment
+from akb.discord_cli import add_discord_parser, discord_command
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import parse_export
 from akb.inbox_cli import add_inbox_parsers, inbox_command, queue_command
@@ -33,7 +35,7 @@ from akb.permissions_cli import add_permissions_parser, permissions_command
 from akb.processing import extraction_mode, next_request, run_batch
 from akb.providers_cli import add_providers_parser, providers_command
 from akb.queries import report_error, update_index
-from akb.queue_service import held_sources
+from akb.queue_service import held_sources, redact
 from akb.records import job_path, save_record
 from akb.storage import candidates, database, processor_lock, save_import
 from akb.vault import initialize
@@ -49,8 +51,16 @@ def positive(value: str) -> int:
     raise argparse.ArgumentTypeError("Enter an integer between 1 and 1000.")
 
 
+class Parser(argparse.ArgumentParser):
+    """Subcommands use this class too."""
+
+    def error(self, message: str):
+        # argparse repeats unknown arguments, and one of them can be a token typed by mistake.
+        super().error(redact(message))
+
+
 def parser() -> argparse.ArgumentParser:
-    cli = argparse.ArgumentParser(prog="akb", description="Local saved-post import and extraction.")
+    cli = Parser(prog="akb", description="Local saved-post import and extraction.")
     cli.add_argument("--config", type=Path, help="UTF-8 TOML configuration")
     cli.add_argument("--workspace", type=Path, help="Override the local processing workspace")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -155,6 +165,7 @@ def parser() -> argparse.ArgumentParser:
     add_providers_parser(commands)
     add_inbox_parsers(commands)
     add_capture_parser(commands)
+    add_discord_parser(commands)
     commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
@@ -506,6 +517,8 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
         return inbox_command(config, args)
     elif args.command == "capture":
         return capture_command(config, args)
+    elif args.command == "discord":
+        return discord_command(config, args)
     elif args.command == "queue":
         return queue_command(config, args)
     elif args.command == "retry":
@@ -532,6 +545,7 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    claim_environment()
     args = parser().parse_args(argv)
     if args.command != "mcp":
         for stream in (sys.stdout, sys.stderr):

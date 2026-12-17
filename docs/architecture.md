@@ -38,7 +38,11 @@ A cut JSON object cannot be parsed, and an attachment carries its checksum. AKB 
 
 Files were chosen over a network receiver, because a folder needs no open port, pairing or firewall rule, and files wait there while AKB is not running. The format does not depend on the folder, so another transport can deliver the same object.
 
-The folder is meant for local programs. Capture from a phone or another computer is planned through a private Discord channel that the user owns. It is optional and not implemented. [Format, security and plans](capture.md)
+The folder is meant for local programs. Capture from a phone or another computer is planned through a private Discord channel that the user owns. It is optional and not available yet. [Format, security and plans](capture.md)
+
+The receiving part exists, but a constant in `discord_api.py` keeps it from connecting. Its tests use a simulated Discord. `discord_sync.py` records messages in two tables and does not add them to the inbox yet. It reads from the newest page back to the last known message, because the order of Discord's `after` parameter is not documented for a backlog. Each page and the new position are stored in one transaction, and no transaction is open during a request. The position moves only when a walk is complete. An empty page or an empty message can also mean a missing permission, so AKB reads a known message again before it trusts one.
+
+`credentials.py` keeps the bot token in the store of the operating system. There is no fallback to a file.
 
 ## Knowledge management
 
@@ -103,6 +107,8 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `authorization.py`, `agent_operations.py`, `access_paths.py` | Trusted setup, centralized dispatch, approvals and filesystem boundaries |
 | `inbox.py`, `inbox_cli.py`, `queue_service.py` | Submissions, staged files, job states, leases and reconciliation |
 | `capture.py`, `capture_cli.py` | Capture format, folder scans and repeatable delivery into the inbox |
+| `credentials.py` | Bot token in the store of the operating system |
+| `discord_api.py`, `discord_sync.py`, `discord_cli.py` | Discord client that cannot connect yet, durable record of one channel, owner commands |
 | `scheduler.py`, `queue_worker.py` | Job selection, cooldowns, execution, stage records and recovery |
 | `queue_watch.py`, `watch_resources.py`, `process_control.py` | Foreground monitor, resource checks and owned child processes |
 | `queue_contracts.py`, `agent_queue.py` | One definition of each agent inbox and queue operation, and the adapters that call the owner's queue services |

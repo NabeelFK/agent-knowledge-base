@@ -24,7 +24,7 @@ from akb.queue_service import (
     enqueue_job,
     get_job,
     require_queue_schema,
-    sanitize_error,
+    sanitize_metadata,
 )
 from akb.storage import json_text, now, queued
 
@@ -73,7 +73,7 @@ def find_delivery(conn: sqlite3.Connection | None, delivery: Delivery) -> dict[s
     else:
         # Another command can replace source metadata at the same moment. The content still decides.
         content = row["content_sha256"] or row["original_ref"]
-        same = content == sanitize_error(delivery.content, max_len=512)
+        same = content == sanitize_metadata(delivery.content, max_len=512)
     if not same:
         raise RequestError(
             "This capture ID was already accepted with different content.", "capture_id_conflict"
@@ -394,16 +394,16 @@ def _record_submission_in_tx(
             status,
             source_id,
             job_id,
-            sanitize_error(original_ref, max_len=512),
-            sanitize_error(normalized_ref, max_len=512),
+            sanitize_metadata(original_ref, max_len=512),
+            sanitize_metadata(normalized_ref, max_len=512),
             content_sha256,
             staged_path,
             staged_bytes,
-            sanitize_error(origin, max_len=64) or "cli",
-            sanitize_error(runtime_channel, max_len=64) or "cli",
-            sanitize_error(title, max_len=200),
-            sanitize_error(note, max_len=1000),
-            sanitize_error(collection_name, max_len=120),
+            sanitize_metadata(origin, max_len=64) or "cli",
+            sanitize_metadata(runtime_channel, max_len=64) or "cli",
+            sanitize_metadata(title, max_len=200),
+            sanitize_metadata(note, max_len=1000),
+            sanitize_metadata(collection_name, max_len=120),
             requested_operation,
             registration_outcome,
             stamp,
