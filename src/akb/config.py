@@ -144,6 +144,13 @@ class WatchConfig:
 
 
 @dataclass(frozen=True)
+class CaptureConfig:
+    """Folder that receives capture files. Capture is off while it is unset."""
+
+    directory: Path | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     workspace: Path
     vault: Path | None = None
@@ -165,6 +172,7 @@ class Config:
     retention: RetentionConfig = RetentionConfig()
     inbox: InboxConfig = InboxConfig()
     watch: WatchConfig = WatchConfig()
+    capture: CaptureConfig = CaptureConfig()
 
     @property
     def database(self) -> Path:
@@ -242,6 +250,7 @@ def config_from_settings(values: dict) -> Config:
         retention=retention,
         inbox=InboxConfig(**section("inbox")),
         watch=WatchConfig(**section("watch")),
+        capture=CaptureConfig(**section("capture")),
     )
 
 

@@ -30,6 +30,14 @@ Knowledge is published in a fixed order: evidence file, knowledge file, stage re
 
 If a request was recorded but its result was not, or a worker disappeared, `queue_service.require_source_reconciled` stops every path that could repeat the work, inside and outside the queue. [Inbox and processing queue](inbox.md) | [Recovery](recovery.md)
 
+## Capture
+
+`capture.py` reads versioned JSON files from one configured folder and calls the same inbox functions as the CLI. The submission ID is derived from the capture ID. Its uniqueness in `inbox_submissions` is checked in the transaction that stores the submission, so a repeated file cannot add work. A digest of the whole capture is kept with the source's history and exposes a reused ID.
+
+A cut JSON object cannot be parsed, and an attachment carries its checksum. AKB therefore recognizes complete files by their content and needs no waiting time. The folder is changed only after the database commit. One lock per workspace keeps two scans apart.
+
+Files were chosen over a network receiver, because a folder also works while the computer is off and needs no open port, pairing or firewall rule. The format does not depend on the folder, so another transport can deliver the same object. [Format and security](capture.md)
+
 ## Knowledge management
 
 JSON records under `extractions/` remain the source of truth for derived knowledge. SQLite adds the state that spans sources or comes from the user, and an index for lookups. `akb sync` rebuilds the derived part.
@@ -92,6 +100,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `permissions.py`, `permissions_cli.py`, `operations.py` | Owner policy, profiles, resource limits and operation inventory |
 | `authorization.py`, `agent_operations.py`, `access_paths.py` | Trusted setup, centralized dispatch, approvals and filesystem boundaries |
 | `inbox.py`, `inbox_cli.py`, `queue_service.py` | Submissions, staged files, job states, leases and reconciliation |
+| `capture.py`, `capture_cli.py` | Capture format, folder scans and repeatable delivery into the inbox |
 | `scheduler.py`, `queue_worker.py` | Job selection, cooldowns, execution, stage records and recovery |
 | `queue_watch.py`, `watch_resources.py`, `process_control.py` | Foreground monitor, resource checks and owned child processes |
 | `queue_contracts.py`, `agent_queue.py` | One definition of each agent inbox and queue operation, and the adapters that call the owner's queue services |

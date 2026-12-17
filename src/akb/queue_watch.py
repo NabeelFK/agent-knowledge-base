@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akb import queue_worker, scheduler
+from akb import capture, queue_worker, scheduler
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.paths import LockBusy, file_lock, managed_child
@@ -234,6 +234,7 @@ def watch(
     scan_started = utcnow()
     waits: dict[tuple[str, str], dict] = {}
     scan_next_at = None
+    memory = capture.Memory()
 
     def emit(state: str, **details) -> dict:
         nonlocal last_event
@@ -260,7 +261,51 @@ def watch(
             return "max_runtime"
         return ""
 
+    def collect() -> tuple[dict, bool]:
+        """Move arrived captures into the inbox. Return their state, and whether more wait."""
+        nonlocal backoff
+        if config.capture.directory is None:
+            return {}, False
+        try:
+            found = capture.scan(
+                config,
+                limit=capture.BATCH,
+                memory=memory,
+                stopping=lambda: bool(reason()),
+                clock=monotonic,
+            )
+        except LockBusy:
+            return {"captures": {"waiting": 0, "reason_codes": ["capture_busy"]}}, False
+        except RequestError as exc:
+            # A missing folder must not stop the processing of work that is already queued.
+            return {"captures": {"waiting": 0, "reason_codes": [exc.code]}}, False
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode & 0xFF not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                raise
+            return {"captures": {"waiting": 0, "reason_codes": ["database_busy"]}}, False
+        results = found["results"]
+        if any(
+            r["state"] == "accepted" or r["state"] != "waiting" and "cleanup_pending" not in r
+            for r in results
+        ):
+            emit(
+                "captured",
+                **{name: found[name] for name in ("accepted", "duplicate", "rejected")},
+                reason_codes=sorted(
+                    {r["reason_code"] for r in results if r["state"] == "rejected"}
+                ),
+            )
+            backoff = config.watch.poll_seconds
+        waiting = [r for r in results if r["state"] == "waiting"]
+        codes = {r["reason_code"] for r in waiting}
+        if any("cleanup_pending" in r for r in results):
+            codes.add("capture_cleanup_pending")
+        details = {"waiting": len(waiting), "reason_codes": sorted(codes)}
+        return {"captures": details}, found["remaining"] > 0
+
     workspace.mkdir(parents=True, exist_ok=True)
+    captures: dict = {}
+    more_captures = False
     with file_lock(managed_child(workspace, "watch.lock"), "A queue monitor is active."):
         emit("starting")
         try:
@@ -273,9 +318,11 @@ def watch(
                             "watch_restart_required",
                         )
                 if position is None:
-                    scan_started = utcnow()
                     waits, scan_next_at = {}, None
                     counts["polls"] += 1
+                    captures, more_captures = collect()
+                    # Taken after the collection, so this scan already sees the jobs it created.
+                    scan_started = utcnow()
                 try:
                     plan = inspect_queue(
                         config,
@@ -390,6 +437,8 @@ def watch(
 
                 if stop_reason := reason():
                     break
+                if more_captures and candidate is None:
+                    continue
                 if exit_when_idle and plan is not None and candidate is None:
                     stop_reason = "no_runnable_work"
                     break
@@ -411,6 +460,7 @@ def watch(
                     ]
                     if plan
                     else [],
+                    **captures,
                 )
                 delay = min(backoff, config.watch.idle_poll_seconds)
                 if next_at:

@@ -3,36 +3,120 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 import stat
 import tempfile
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from akb import collections, ingestion
+from akb import collections, ingestion, search
 from akb.access_paths import Boundary, read_bounded
 from akb.config import Config
-from akb.errors import RequestError
+from akb.errors import AKBError, RequestError
 from akb.intelligence.providers import _matches_image_signature
 from akb.paths import managed_child
 from akb.queue_service import (
     _enqueue_job_in_tx,
     enqueue_job,
+    get_job,
     require_queue_schema,
     sanitize_error,
 )
-from akb.storage import json_text, now
+from akb.storage import json_text, now, queued
 
 INBOX_SCHEMA_VERSION = 1
 # Set by the agent gateway adapter, never by a caller. The CLI always records its own channel.
 AGENT_CHANNEL = "agent"
+# Set by the capture service. A capture file proves nothing about who wrote it, so it cannot raise
+# the priority of existing work or replace a job that used all of its attempts.
+CAPTURE_CHANNEL = "capture"
+LIMITED_CHANNELS = frozenset({AGENT_CHANNEL, CAPTURE_CHANNEL})
 TEXT_SUFFIXES = frozenset({".txt", ".md", ".markdown"})
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 SUPPORTED_FILE_SUFFIXES = TEXT_SUFFIXES | IMAGE_SUFFIXES
 SUBMISSION_TYPES = frozenset({"url", "file", "text", "source_ref"})
 SUBMISSION_STATUSES = frozenset({"accepted", "deduplicated", "rejected", "staged_missing"})
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """A submission that can arrive more than once. The same ID always means the same event."""
+
+    submission_id: str
+    digest: str
+    content: str  # The URL, or the SHA-256 of the text or file.
+    provenance: dict[str, str]
+
+
+def find_delivery(conn: sqlite3.Connection | None, delivery: Delivery) -> dict[str, Any] | None:
+    """Return the submission recorded for this event, or refuse different content for its ID."""
+    if not queued(conn):
+        return None
+    row = conn.execute(
+        "SELECT * FROM inbox_submissions WHERE id = ?", (delivery.submission_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    entry = conn.execute(
+        """SELECT json_extract(entry.value, '$.capture_sha256') AS digest
+        FROM sources, json_each(sources.payload, '$.provenance') AS entry
+        WHERE sources.id = ? AND json_extract(entry.value, '$.submission_id') = ?
+        AND digest IS NOT NULL""",
+        (row["source_id"], delivery.submission_id),
+    ).fetchone()
+    if entry is not None:
+        same = entry["digest"] == delivery.digest
+    else:
+        # Another command can replace source metadata at the same moment. The content still decides.
+        content = row["content_sha256"] or row["original_ref"]
+        same = content == sanitize_error(delivery.content, max_len=512)
+    if not same:
+        raise RequestError(
+            "This capture ID was already accepted with different content.", "capture_id_conflict"
+        )
+    return _row_to_submission(row)
+
+
+def _repeated(db: sqlite3.Connection, delivery: Delivery | None) -> dict[str, Any] | None:
+    """Describe an event that is already recorded. Nothing changes for it."""
+    if delivery is None or (submission := find_delivery(db, delivery)) is None:
+        return None
+    return {
+        "dry_run": False,
+        "submission": submission,
+        "job": get_job(db, submission["job_id"]) if submission["job_id"] else None,
+        "job_action": "already_delivered",
+        "network_accessed": False,
+    }
+
+
+def _keep_provenance(db: sqlite3.Connection, source_id: str, delivery: Delivery | None) -> None:
+    """Store the event with its source in the same transaction as the submission."""
+    if delivery is None:
+        return
+    row = db.execute("SELECT payload FROM sources WHERE id = ?", (source_id,)).fetchone()
+    payload = json.loads(row["payload"])
+    payload.setdefault("provenance", []).append(
+        {**delivery.provenance, "added_at": now(), "submission_id": delivery.submission_id}
+        | {"capture_sha256": delivery.digest}
+    )
+    db.execute("UPDATE sources SET payload = ? WHERE id = ?", (json_text(payload), source_id))
+
+
+def _keep_searchable(db: sqlite3.Connection, config: Config, source_id: str) -> None:
+    """Index finished knowledge again, because recording another submission marks it as changed.
+
+    The submission is already stored. If this fails, the entry waits for the next index update.
+    """
+    try:
+        if db.execute("SELECT 1 FROM search_pending WHERE entry_id = ?", (source_id,)).fetchone():
+            search.update(db, config)
+    except (AKBError, sqlite3.DatabaseError):
+        pass
 
 
 def _is_reparse_point(st: os.stat_result) -> bool:
@@ -343,6 +427,7 @@ def submit_url(
     origin: str = "cli",
     runtime_channel: str = "cli",
     dry_run: bool = False,
+    delivery: Delivery | None = None,
 ) -> dict[str, Any]:
     """Validate, register offline via source adapters, and durably queue one URL."""
     job_type = "reprocess" if reprocess else "extract"
@@ -358,7 +443,7 @@ def submit_url(
             job_type=job_type,
             priority=priority,
             dry_run=True,
-            agent=runtime_channel == AGENT_CHANNEL,
+            agent=runtime_channel in LIMITED_CHANNELS,
         )
         return {
             "dry_run": True,
@@ -370,9 +455,12 @@ def submit_url(
         }
 
     db = require_queue_schema(conn)
-    sub_id = f"sub-{uuid.uuid4().hex[:24]}"
+    sub_id = delivery.submission_id if delivery else f"sub-{uuid.uuid4().hex[:24]}"
     try:
         db.execute("BEGIN IMMEDIATE")
+        if repeated := _repeated(db, delivery):
+            db.execute("ROLLBACK")
+            return repeated
         reg = ingestion.register_url(db, url, origin=origin or "cli", in_transaction=True)
         source_id = reg["source_id"]
         job_res = _enqueue_job_in_tx(
@@ -383,12 +471,13 @@ def submit_url(
             job_type=job_type,
             requested_operation=job_type,
             priority=priority,
-            agent=runtime_channel == AGENT_CHANNEL,
+            agent=runtime_channel in LIMITED_CHANNELS,
         )
         if collection_name.strip() or collection_id:
             collection_name = _attach_collection_in_tx(
                 db, collection_name, source_id, collection_id=collection_id
             )
+        _keep_provenance(db, source_id, delivery)
         dedup = reg["action"] == "reconciled" or job_res["action"] in {
             "reused_active_job",
             "already_completed",
@@ -422,6 +511,7 @@ def submit_url(
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
+    _keep_searchable(db, config, source_id)
     return {
         "dry_run": False,
         "submission": sub,
@@ -446,12 +536,21 @@ def submit_file(
     origin: str = "cli",
     runtime_channel: str = "cli",
     dry_run: bool = False,
+    delivery: Delivery | None = None,
     boundary: Boundary | None = None,
+    content: bytes | None = None,
 ) -> dict[str, Any]:
-    """Validate, atomically stage an immutable workspace copy, register source, and queue a local file."""
-    data, ext, digest = _check_safe_local_file(
-        path, max_bytes=config.inbox.max_submission_bytes, boundary=boundary
-    )
+    """Validate, atomically stage an immutable workspace copy, register source, and queue a local file.
+
+    content holds bytes that the caller already read and verified. Then only the name of path counts.
+    """
+    limit = config.inbox.max_submission_bytes
+    if content is None:
+        data, ext, digest = _check_safe_local_file(path, max_bytes=limit, boundary=boundary)
+    elif path.suffix.lower() in SUPPORTED_FILE_SUFFIXES:
+        data, ext, digest = _validated_file_bytes(content, path.suffix.lower(), limit)
+    else:
+        raise RequestError("Unsupported inbox file type.", "unsupported_source_type")
     source_id = f"manual-{digest[:24]}"
     job_type = "reprocess" if reprocess else "ingest_file"
     kind = (
@@ -474,7 +573,7 @@ def submit_file(
             job_type=job_type,
             priority=priority,
             dry_run=True,
-            agent=runtime_channel == AGENT_CHANNEL,
+            agent=runtime_channel in LIMITED_CHANNELS,
         )
         return {
             "dry_run": True,
@@ -489,7 +588,7 @@ def submit_file(
         }
 
     db = require_queue_schema(conn)
-    sub_id = f"sub-{uuid.uuid4().hex[:24]}"
+    sub_id = delivery.submission_id if delivery else f"sub-{uuid.uuid4().hex[:24]}"
     # Reuse existing staged file if identical content hash already staged & valid
     prior = db.execute(
         "SELECT id, staged_path, content_sha256 FROM inbox_submissions WHERE content_sha256 = ? AND staged_path != '' ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -503,7 +602,9 @@ def submit_file(
         except RequestError:
             staged_rel = ""
     if not staged_rel:
-        staged_rel = _atomic_stage_bytes(config, sub_id, ext, data)
+        # A repeated delivery shares its submission ID, so it must not reuse that staged name.
+        staged_name = f"sub-{uuid.uuid4().hex[:24]}" if delivery else sub_id
+        staged_rel = _atomic_stage_bytes(config, staged_name, ext, data)
         created_staged = True
     else:
         created_staged = False
@@ -527,6 +628,11 @@ def submit_file(
     }
     try:
         db.execute("BEGIN IMMEDIATE")
+        if repeated := _repeated(db, delivery):
+            db.execute("ROLLBACK")
+            if created_staged:
+                (config.workspace / staged_rel).unlink(missing_ok=True)
+            return repeated
         ex = db.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone()
         if ex is None:
             db.execute(
@@ -544,12 +650,13 @@ def submit_file(
             job_type=job_type,
             requested_operation=job_type,
             priority=priority,
-            agent=runtime_channel == AGENT_CHANNEL,
+            agent=runtime_channel in LIMITED_CHANNELS,
         )
         if collection_name.strip() or collection_id:
             collection_name = _attach_collection_in_tx(
                 db, collection_name, source_id, collection_id=collection_id
             )
+        _keep_provenance(db, source_id, delivery)
         dedup = reg_outcome == "existing" or job_res["action"] in {
             "reused_active_job",
             "already_completed",
@@ -596,6 +703,7 @@ def submit_file(
             except OSError:
                 pass
         raise
+    _keep_searchable(db, config, source_id)
     return {
         "dry_run": False,
         "submission": sub,
@@ -618,6 +726,7 @@ def submit_text(
     origin: str = "cli",
     runtime_channel: str = "cli",
     dry_run: bool = False,
+    delivery: Delivery | None = None,
 ) -> dict[str, Any]:
     """Durably submit inline UTF-8 text into the inbox and processing queue."""
     cleaned = text.strip()
@@ -643,7 +752,7 @@ def submit_text(
             job_type=job_type,
             priority=priority,
             dry_run=True,
-            agent=runtime_channel == AGENT_CHANNEL,
+            agent=runtime_channel in LIMITED_CHANNELS,
         )
         return {
             "dry_run": True,
@@ -655,7 +764,7 @@ def submit_text(
         }
 
     db = require_queue_schema(conn)
-    sub_id = f"sub-{uuid.uuid4().hex[:24]}"
+    sub_id = delivery.submission_id if delivery else f"sub-{uuid.uuid4().hex[:24]}"
     stamp = now()
     payload = {
         "id": source_id,
@@ -669,6 +778,9 @@ def submit_text(
     }
     try:
         db.execute("BEGIN IMMEDIATE")
+        if repeated := _repeated(db, delivery):
+            db.execute("ROLLBACK")
+            return repeated
         ex = db.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone()
         if ex is None:
             db.execute(
@@ -685,12 +797,13 @@ def submit_text(
             job_type=job_type,
             requested_operation=job_type,
             priority=priority,
-            agent=runtime_channel == AGENT_CHANNEL,
+            agent=runtime_channel in LIMITED_CHANNELS,
         )
         if collection_name.strip() or collection_id:
             collection_name = _attach_collection_in_tx(
                 db, collection_name, source_id, collection_id=collection_id
             )
+        _keep_provenance(db, source_id, delivery)
         dedup = reg_outcome == "existing" or job_res["action"] in {
             "reused_active_job",
             "already_completed",
@@ -726,6 +839,7 @@ def submit_text(
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
+    _keep_searchable(db, config, source_id)
     return {
         "dry_run": False,
         "submission": sub,
@@ -769,7 +883,7 @@ def submit_source(
             job_type=job_type,
             priority=priority,
             dry_run=True,
-            agent=runtime_channel == AGENT_CHANNEL,
+            agent=runtime_channel in LIMITED_CHANNELS,
         )
         return {
             "dry_run": True,
@@ -789,7 +903,7 @@ def submit_source(
             job_type=job_type,
             requested_operation=job_type,
             priority=priority,
-            agent=runtime_channel == AGENT_CHANNEL,
+            agent=runtime_channel in LIMITED_CHANNELS,
         )
         if collection_name.strip() or collection_id:
             collection_name = _attach_collection_in_tx(

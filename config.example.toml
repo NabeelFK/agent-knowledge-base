@@ -43,6 +43,10 @@ scope = [
     "related technical knowledge",
 ]
 
+# Receives capture files from your other devices. Capture is off while this is unset.
+# [capture]
+# directory = "D:/Sync/AKB Capture"
+
 [visuals]
 max_per_source = 6  # 0 turns retained frames off
 

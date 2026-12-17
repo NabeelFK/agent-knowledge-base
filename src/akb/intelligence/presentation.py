@@ -118,7 +118,10 @@ def markdown(text: str) -> str:
     return re.sub(r"([\\\x60*_\[\]#|{}$~]|%(?=%)|(?<=%)%)", r"\\\1", plain)
 
 
-def creator_name(creator: dict) -> str | None:
+def creator_name(creator: dict | str) -> str | None:
+    """Join the known names. Sources added by URL store one plain name."""
+    if isinstance(creator, str):
+        return creator or None
     for field in ("display_name", "username"):
         value = creator.get(field)
         names = [value] if isinstance(value, str) else value or []

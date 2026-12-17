@@ -113,6 +113,10 @@ Zero disables the corresponding resource threshold. With a threshold enabled, an
 
 These thresholds apply to the monitor. The manual queue command retains its existing configuration. A monitor session reloads valid settings between jobs. Workspace and vault changes require restart. See [foreground monitoring](inbox.md#foreground-continuous-monitoring).
 
+## Capture folder
+
+`[capture].directory` is the folder that receives [capture files](capture.md) from your other devices. Capture is off while it is unset. The folder must exist and lie outside the workspace. A running monitor picks up a new value. Agents cannot read or change it.
+
 ## Search
 
 Search has no settings. Results per page are chosen with `--limit`. The index is part of the workspace database. [Search and retrieval](search.md)

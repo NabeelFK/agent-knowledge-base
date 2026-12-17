@@ -8,6 +8,7 @@ from pathlib import Path
 
 from akb import ingestion
 from akb.agents_cli import add_agents_parser, agents_command
+from akb.capture_cli import add_capture_parser, capture_command
 from akb.commands import HANDLERS, OUTCOMES, add_parsers, run_command
 from akb.config import Config, load_config
 from akb.config_cli import add_config_parser, config_command
@@ -153,6 +154,7 @@ def parser() -> argparse.ArgumentParser:
     add_agents_parser(commands)
     add_providers_parser(commands)
     add_inbox_parsers(commands)
+    add_capture_parser(commands)
     commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
@@ -502,6 +504,8 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
         return providers_command(config, args)
     elif args.command == "inbox":
         return inbox_command(config, args)
+    elif args.command == "capture":
+        return capture_command(config, args)
     elif args.command == "queue":
         return queue_command(config, args)
     elif args.command == "retry":

@@ -169,6 +169,9 @@ def saved_on(post: dict) -> str | None:
 
 def creator_names(post: dict) -> list[str]:
     creator = post.get("creator") or {}
+    if isinstance(creator, str):
+        # Sources added by URL store one plain name.
+        return [creator]
     return list(
         dict.fromkeys(
             name for key in ("display_name", "username", "name") for name in creator.get(key) or []

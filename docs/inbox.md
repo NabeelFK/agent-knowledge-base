@@ -7,6 +7,7 @@ Add something now and let AKB process it later. The inbox records what you submi
 - [How jobs are chosen](#how-jobs-are-chosen)
 - [What is reused](#what-is-reused)
 - [Limitations](#limitations)
+- [Capture from other devices](capture.md)
 - [Fix blocked, failed or interrupted work](recovery.md)
 
 ## Everyday use
@@ -49,7 +50,7 @@ The reply names one of three actions:
 | --- | --- |
 | `created_job` | New work is queued |
 | `reused_active_job` | The same source already has a waiting or running job of this kind |
-| `already_completed` | Finished knowledge exists. Use `--reprocess` to run it again |
+| `already_completed` | An earlier job is finished, also if it ended with `needs_review` or `incomplete`. Use `--reprocess` to run it again |
 
 ### One source, one identity
 
@@ -181,7 +182,7 @@ An agent with the matching permissions can submit material, inspect the queue an
 3. Run `akb queue watch`. The monitor processes new submissions with local inference.
 4. Ask the agent for the job's state, or search the finished knowledge.
 
-Submissions from an agent carry the `agent` channel, which the CLI never records. `akb inbox get` shows it as `runtime_channel`.
+Submissions from an agent carry the `agent` channel, which the CLI never records. Files from the [capture folder](capture.md) carry `capture`. `akb inbox get` shows it as `runtime_channel`.
 
 These steps stay with you:
 
@@ -198,7 +199,7 @@ These steps stay with you:
 ## Limitations
 
 - One job runs at a time. Model requests are not sent in parallel.
-- A download happens only after a source is confirmed as relevant. A bare video link without a caption goes to review first. Mark it with `akb relevance relevant <source-id>`.
+- A download happens only after a source is confirmed as relevant. A bare video link without a caption goes to review first. Mark it with `akb relevance relevant <source-id>` and add it again with `--reprocess`. [All steps](capture.md#videos-from-instagram-and-tiktok)
 - A long text is analyzed in several requests, up to `intelligence.evidence_chars` in total. If that is not enough, the result is marked `text_evidence_budget_limited`. The whole text stays stored. Raise the limit or split the file, then reprocess the source.
 - A single line longer than one request, such as minified code, is divided inside the line and marked `long_line_divided`. A statement that crosses the division can be missing from the result. Fenced code, labeled prompts and links come from the whole text and are not affected.
 - Earlier versions read only the beginning of a text that did not fit into one request. Use `akb inbox add --source-id <source-id> --reprocess` for sources marked `text_evidence_budget_limited`.
@@ -232,4 +233,4 @@ Read-only commands and `--dry-run` never create or upgrade the database. The fir
 | `max_retry_backoff_seconds` | 1800 | 10–86400 |
 | `unknown_reset_defer_seconds` | 900 | 60–86400 |
 
-The monitor has its own settings in [`[watch]`](configuration.md#continuous-queue-settings).
+The monitor has its own settings in [`[watch]`](configuration.md#continuous-queue-settings). It also collects files from the [capture folder](capture.md), if you set one.

@@ -630,6 +630,11 @@ SETTINGS = MappingProxyType(
             "watch_window",
             sensitive=True,
         ),
+        "capture.directory": path(
+            "Folder that receives capture files from your other devices. Capture is off when unset.",
+            affects_processing=False,
+            setup="Create the folder first. Its files become inbox submissions.",
+        ),
         **{
             f"retention.{name}": string(
                 f"Retention period for {name}.",
@@ -928,6 +933,14 @@ def resolve_settings(raw: dict, folder: Path, *, environ=None, overrides=None) -
                 "message": (
                     "inbox.retry_backoff_seconds must not exceed inbox.max_retry_backoff_seconds."
                 ),
+            }
+        )
+    captures, workspace = values.get("capture.directory"), values.get("paths.workspace")
+    if captures and workspace and (captures == workspace or workspace in captures.parents):
+        resolved.errors.append(
+            {
+                "key": "capture.directory",
+                "message": "capture.directory must be outside the processing workspace.",
             }
         )
     if {"watch.poll_seconds", "watch.idle_poll_seconds"} <= values.keys() and (

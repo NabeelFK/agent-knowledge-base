@@ -10,6 +10,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Durable local inbox, SQLite processing queue, provider-aware scheduler, and bounded manual queue worker (`akb inbox`, `akb queue plan|run|checkpoints|reconcile`, `akb providers runtime|clear-cooldown`) with atomic file staging, deduplication, durable stage checkpoints, cooldowns, live per-dispatch authorization, stale-worker publication fencing, queued reassessment, and explicit expired-lease reconciliation (`docs/inbox.md`)
 - Foreground continuous queue monitoring (`akb queue watch`) with interruptible idle waiting, local resource thresholds, optional processing windows, structured progress, and graceful shutdown
 - Queue recovery: jobs behind any number of blocked ones are found, finished steps are reused after an interruption, short links keep their jobs when resolved, and work with an uncertain external outcome waits for your decision in every command
+- A capture folder that other devices can write to (`akb capture`), with a documented file format, repeat-safe delivery, offline use through any synchronized folder, and collection by the queue monitor (`docs/capture.md`)
 - Shared source adapter and unified ingestion architecture (`akb sources adapters|detect|add|resolve|acquire|attach-images`) for Instagram, TikTok, GitHub, and public web references
 - Instagram saved posts and collections from an official export, plus individual Instagram URL ingestion with automatic deduplication
 - Official TikTok saved-content exports (JSON, TXT, safe ZIP; favorites separated from likes), individual TikTok URLs, short-URL reconciliation, and public TikTok video processing
@@ -72,8 +73,8 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 
 **Continuous capture**
 - Optional background processing with the existing queue monitor, started manually or at user login. You choose it during setup, it needs no administrator rights, and you can inspect, stop or remove it at any time without losing knowledge
-- Sharing from iPhone and Android, and capture from a desktop browser
-- Capture while your computer is offline, with processing when it returns
+- Ready-made sharing from iPhone and Android, and capture from a desktop browser, built on the capture folder
+- Automatic download and local processing of the videos you capture, after you allow it once
 
 **Choice of intelligence provider**
 - Live verification of additional authenticated CLI providers as upstream inference-only isolation controls mature

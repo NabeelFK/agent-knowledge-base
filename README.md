@@ -84,6 +84,19 @@ akb sync --write-note
 
 Import your own text, images and links, track resources that creators offer or withhold, correct relevance decisions, and free disk space after a preview. Imports, the registry and cleanup work without a model. Your own text in notes is never overwritten. [Managing knowledge](docs/knowledge.md)
 
+## Capture from other devices
+
+Choose a folder, for example one that your phone and computer already synchronize. AKB turns the capture files in it into inbox submissions, also if they arrived while the computer was off.
+
+```text
+akb config set capture.directory "D:/Sync/AKB Capture"
+akb capture create --url https://github.com/owner/repo
+akb capture scan
+akb capture status
+```
+
+Capturing never downloads or processes anything by itself. The file format is documented for your own scripts. Ready-made phone and browser clients are planned. [Capture from other devices](docs/capture.md)
+
 ## Extraction behavior
 
 Configure `paths.vault` or `AKB_VAULT` before requesting notes. With `--no-download`, extraction uses captions and cached evidence. Live downloads require confirmed in-scope relevance and a need for media. AKB keeps uncertain or incomplete sources in the private review queue. For complete extractions, `--write-note` publishes a descriptive, categorized note with links to its structured record and raw evidence.
@@ -142,6 +155,7 @@ The intelligence engine extracts quotes, resource references, and separately fla
 
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Inbox and processing queue](docs/inbox.md)
+- [Capture from other devices](docs/capture.md)
 - [Recover queued work](docs/recovery.md)
 - [Local MCP server](docs/mcp.md)
 - [Portable agent skills](docs/agent-skills.md)

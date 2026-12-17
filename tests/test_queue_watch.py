@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -191,10 +192,20 @@ class WatchTests(unittest.TestCase):
                 error_code="rate_limited",
                 retry_after_seconds=20,
             )
-        clock_now = self.clock.now() + timedelta(seconds=1)
+        # Measured from the job, because slow storage can submit it well after setUp.
+        due = datetime.fromisoformat(job["eligible_at"])
+        clock_now = due + timedelta(seconds=1)
         with patch(
             "akb.scheduler.provider_readiness", side_effect=AssertionError("provider probe")
         ):
+            early = queue_watch.inspect_queue(
+                self.cfg,
+                ResourceObserver(disk=lambda _: 1000),
+                instant=due - timedelta(seconds=1),
+                no_download=True,
+                write_note=False,
+            )
+            self.assertNotIn(job["id"], [entry["job_id"] for entry in early["skipped"]])
             first = queue_watch.inspect_queue(
                 self.cfg,
                 ResourceObserver(disk=lambda _: 1000),
@@ -547,9 +558,18 @@ class WatchTests(unittest.TestCase):
             self.assertIsNone(sibling.poll())
             self.assertFalse(descendant_done.exists())
             if os.name == "posix" and sys.platform.startswith("linux"):
+                # The kernel finishes a killed process shortly after the signal was sent, and its
+                # entry can vanish between two reads. A survivor would still be asleep here.
                 stat = Path(f"/proc/{int(pid_text.read_text())}/stat")
-                if stat.exists():
-                    self.assertEqual(stat.read_text().rpartition(") ")[2].split()[0], "Z")
+                deadline = time.monotonic() + 2
+                state = ""
+                while state not in {"gone", "Z"} and time.monotonic() < deadline:
+                    try:
+                        state = stat.read_text().rpartition(") ")[2].split()[0]
+                    except (FileNotFoundError, ProcessLookupError):
+                        state = "gone"
+                    time.sleep(0.01)
+                self.assertIn(state, {"gone", "Z"})
         finally:
             cancellation_check.reset(token)
             sibling.terminate()
