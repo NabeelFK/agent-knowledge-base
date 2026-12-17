@@ -1,0 +1,32 @@
+name: macOS credential store
+# macOS minutes are expensive, so this runs only when the tested code changes, or by hand.
+on:
+  push:
+    paths:
+      - .github/workflows/macos.yml
+      - src/akb/credentials.py
+      - src/akb/discord_*.py
+      - tests/test_discord.py
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  keychain:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install .
+      - run: python -m unittest discover -s tests -p test_discord.py -v
+        env:
+          # Writes and removes one synthetic entry in the Keychain of the runner.
+          AKB_TEST_CREDENTIAL_STORE: '1'
+      - run: akb discord status

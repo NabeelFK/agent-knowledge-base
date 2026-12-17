@@ -25,6 +25,9 @@ jobs:
       - run: python -m ruff check .
       - run: python -m ruff format --check .
       - run: python -m unittest discover -s tests -v
+        env:
+          # Writes and removes one synthetic entry in the credential store of the runner.
+          AKB_TEST_CREDENTIAL_STORE: '1'
       - run: akb --help
       - run: akb doctor
 
