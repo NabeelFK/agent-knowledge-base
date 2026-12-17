@@ -6,6 +6,7 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -53,7 +54,7 @@ from akb.intelligence.providers import ProviderRouter
 from akb.intelligence.spans import BULLET, display_text, match_key
 from akb.intelligence.visuals import choose, plain_words, retain
 from akb.media import check_tool, transcribe_audio
-from akb.models import SMALL_EN, configured_model
+from akb.models import SMALL_EN, configured_model, configured_model_path
 from akb.paths import SOURCE_ID, managed_child, managed_file, source_key
 from akb.process_control import cancellation_check
 from akb.processing import (
@@ -66,6 +67,7 @@ from akb.processing import (
     published,
     removed_media,
 )
+from akb.queue_service import held_sources, require_source_reconciled
 from akb.records import (
     assessment,
     assessment_sql,
@@ -87,9 +89,14 @@ def selected(
     limit: int,
     key: str | None,
     retry_errors: bool,
+    *,
+    processor_locked: bool = False,
 ) -> list[sqlite3.Row]:
+    """Choose sources for a direct run. Work with an uncertain queue outcome waits for its owner."""
     if key is not None:
         job_path(config, key)
+        require_source_reconciled(conn, key, processor_locked=processor_locked)
+    held = held_sources(conn, processor_locked=processor_locked)
     fields, joins = assessment_sql(conn)
     rows = conn.execute(
         f"SELECT s.id, s.payload, {fields} FROM sources s {joins} "
@@ -103,7 +110,11 @@ def selected(
         decision = chosen.get(row["id"], {}).get("decision")
         if key is None:
             choice = decision or row["reassessed"]
-            if row["id"].startswith("manual-") or choice in {"irrelevant", "review"}:
+            if (
+                row["id"].startswith("manual-")
+                or row["id"] in held
+                or choice in {"irrelevant", "review"}
+            ):
                 continue
             final = managed_child(job, "knowledge.json")
             if final.exists() and not (
@@ -134,20 +145,45 @@ def stopped(path: Path, decision: str | None) -> bool:
     return not (
         decision == "relevant"
         and path.name == "review.json"
-        and read_record(path).get("status") == "needs_review"
+        and derived(path).get("status") == "needs_review"
     )
 
 
+def derived(path: Path) -> dict:
+    """Read a file that AKB can produce again. Damaged content counts as absent."""
+    try:
+        return read_record(path) if path.is_file() else {}
+    except AKBError:
+        return {}
+
+
 def checkpoint(
-    job: Path, name: str, fingerprint: str, build: Callable[[], dict], *, fresh: bool = False
+    job: Path,
+    name: str,
+    signature: str | tuple[str, ...],
+    build: Callable[[], dict],
+    *,
+    fresh: bool = False,
+    provenance: list[dict] | None = None,
 ) -> dict:
+    """Reuse a stored result for the same input. The first fingerprint is the one to save.
+
+    provenance collects the providers behind the result, including those of a reused one.
+    """
+    accepted = (signature,) if isinstance(signature, str) else signature
     path = managed_child(job, name)
-    if path.is_file() and not fresh:
-        current = read_record(path)
-        if current.get("fingerprint") == fingerprint and isinstance(current.get("data"), dict):
+    used = provenance if provenance is not None else []
+    if not fresh:
+        current = derived(path)
+        if current.get("fingerprint") in accepted and isinstance(current.get("data"), dict):
+            used.extend(current.get("provenance") or ())
             return current["data"]
+    before = len(used)
     data = build()
-    save_record(path, {"fingerprint": fingerprint, "data": data})
+    saved = {"fingerprint": accepted[0], "data": data}
+    if len(used) > before:
+        saved["provenance"] = used[before:]
+    save_record(path, saved)
     return data
 
 
@@ -163,6 +199,8 @@ def obtain_media(
     conn: sqlite3.Connection,
     *,
     offline: bool,
+    progress: Callable[[str], None] = lambda _: None,
+    acquiring: Callable[[], AbstractContextManager] = nullcontext,
 ) -> Path | None:
     original = published(config.workspace, post["id"])
     cached = managed_child(job, "media")
@@ -175,19 +213,20 @@ def obtain_media(
         return None
     if next_request(conn) - time.time() > config.pace_seconds + 1:
         raise ProcessingError("request_cooldown", retryable=True)
+    # Check the speech tools before any request, but store the download before transcribing it.
+    tools = media_tools(config, False)
+    progress("media acquisition")
     try:
-        return process_one(
-            config,
-            post,
-            "media-and-transcript",
-            media_tools(config, False),
-            conn,
-            destination=cached,
-        )
+        with acquiring():
+            media = process_one(config, post, "media", tools, conn, destination=cached)
     except ProcessingError as error:
         if error.code == "rate_limited":
             defer_requests(conn, time.time() + RATE_LIMIT_PAUSE)
         raise
+    audio = managed_child(media, "audio.wav")
+    if audio.is_file():
+        cached_speech(config, job, audio, progress)
+    return media
 
 
 def caption_evidence(post: dict) -> list[Evidence]:
@@ -247,6 +286,7 @@ class Timings:
         self.progress = progress
         self.started = time.perf_counter()
         self.stages: list[dict] = []
+        self.provenance: list[dict] = []
 
     def measure(self, name: str, action: Callable):
         before = time.perf_counter()
@@ -260,7 +300,9 @@ class Timings:
             entry["seconds"] = round(time.perf_counter() - before, 4)
             self.stages.append(entry)
 
-    def cached(self, stage: str, name: str, signature: str, build: Callable[[], dict]) -> dict:
+    def cached(
+        self, stage: str, name: str, signature: str | tuple, build: Callable[[], dict]
+    ) -> dict:
         hit = True
 
         def create():
@@ -273,7 +315,10 @@ class Timings:
             # A fresh run repeats model requests. OCR and speech results stay valid.
             fresh = self.fresh and name not in {"ocr.json", "speech.json"}
             return self.measure(
-                stage, lambda: checkpoint(self.job, name, signature, create, fresh=fresh)
+                stage,
+                lambda: checkpoint(
+                    self.job, name, signature, create, fresh=fresh, provenance=self.provenance
+                ),
             )
         finally:
             self.stages[-1]["cache_hit"] = hit
@@ -285,7 +330,11 @@ class Timings:
         ):
             kwargs["operation"] = op
         try:
-            return self.measure(stage, lambda: client.chat(*args, **kwargs))
+            response = self.measure(stage, lambda: client.chat(*args, **kwargs))
+            origin = getattr(client, "last_provenance", None)
+            if isinstance(origin, dict) and origin:
+                self.provenance.append(dict(origin))
+            return response
         finally:
             metrics = getattr(client, "last_metrics", None)
             if isinstance(metrics, dict):
@@ -293,7 +342,7 @@ class Timings:
 
     def save(self):
         history = managed_child(self.job, "metrics.json")
-        previous = read_record(history).get("attempts", []) if history.exists() else []
+        previous = derived(history).get("attempts", [])
         previous.append(
             {
                 "wall_seconds": round(time.perf_counter() - self.started, 4),
@@ -309,6 +358,37 @@ def _check_provider(
     if isinstance(client, ProviderRouter) or getattr(client, "supports_operation", False):
         return client.check(model, vision=vision, operation=operation)
     return client.check(model, vision=vision)
+
+
+# Earlier versions left these response schemas out of the fingerprint. Their results are accepted
+# only while the schema is still the one that they were made with.
+EARLIER_SCHEMAS = {
+    "9df378be8b581b7424ca49b4eb73cf516740e5c38dfbf311a89872c6fa3c4c3b",  # route
+    "500a9e123c63d2ccd15b88cff2c4c47179be20bd5cad6138b5705a5c6b2e163d",  # topic
+    "d7bf17d60fc80ea02da88da417874a8bde0d2d5f1f8b959da5a64247167c72f5",  # vision
+}
+
+
+def inference_signatures(
+    config: Config, info: dict, build: Callable[[dict], list], schema: dict | None = None
+) -> tuple[str, ...]:
+    """Fingerprint what shapes an answer, not how AKB reaches the local service.
+
+    Earlier versions included every Ollama setting, so their results are still accepted.
+    """
+    everything = asdict(config.ollama)
+    transport = {"endpoint", "timeout", "retries", "keep_alive"}
+    settings = {name: value for name, value in everything.items() if name not in transport}
+    if isinstance(info, dict) and not info.get("digest", "external"):
+        # Without a digest, only the address tells one local service from another.
+        settings["endpoint"] = everything["endpoint"]
+    current = build(settings)
+    if schema is None:
+        return fingerprint(current), fingerprint(build(everything))
+    complete = fingerprint([*current, schema])
+    if fingerprint(schema) not in EARLIER_SCHEMAS:
+        return (complete,)
+    return complete, fingerprint(build(everything))
 
 
 def _provider_cache_key(client, operation: str) -> list:
@@ -384,16 +464,19 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
         route = timings.cached(
             "caption review",
             "route.json",
-            fingerprint(
-                [
+            inference_signatures(
+                config,
+                info,
+                lambda settings: [
                     SCHEMA_VERSION,
                     ROUTE_PROMPT,
                     metadata,
                     captions,
-                    asdict(config.ollama),
+                    settings,
                     info,
                     *_provider_cache_key(client, "relevance"),
-                ]
+                ],
+                ROUTE_SCHEMA,
             ),
             lambda: routing_result(
                 timings.request(
@@ -471,15 +554,19 @@ def review_topic(config, client, timings, captions, info, *, operation: str = "r
     return timings.cached(
         "relevance review",
         "topic.json",
-        fingerprint(
-            [
+        inference_signatures(
+            config,
+            info,
+            lambda settings: [
                 SCHEMA_VERSION,
                 TOPIC_PROMPT,
                 payload,
-                asdict(config.ollama),
+                settings,
                 info,
                 *_provider_cache_key(client, operation),
-            ]
+            ],
+            # The payload already has the topics that fill this schema.
+            topic_schema(()),
         ),
         build,
     )
@@ -491,7 +578,9 @@ def release_models(client, config):
             client.unload(model)
 
 
-def collect_media(conn, config, post, timings, client, route, flags, *, offline):
+def collect_media(
+    conn, config, post, timings, client, route, flags, *, offline, acquiring=nullcontext
+):
     job = timings.job
     reusable = any(
         path.is_dir()
@@ -512,7 +601,15 @@ def collect_media(conn, config, post, timings, client, route, flags, *, offline)
     def fetch():
         if need_media and not offline and not reusable and config.gpu:
             release_models(client, config)
-        return obtain_media(config, post, job, conn, offline=offline or not need_media)
+        return obtain_media(
+            config,
+            post,
+            job,
+            conn,
+            offline=offline or not need_media,
+            progress=timings.progress,
+            acquiring=acquiring,
+        )
 
     try:
         media = timings.measure("media evidence", fetch)
@@ -526,6 +623,18 @@ def collect_media(conn, config, post, timings, client, route, flags, *, offline)
     return media
 
 
+def transcript_outdated(config: Config, media: Path) -> bool:
+    """Compare a stored transcript with the speech settings that it was made with."""
+    made = read_record(managed_child(media, "source.json"))["extraction"]
+    model = config.model_sha256
+    if model is None and configured_model_path(config).name == SMALL_EN.filename:
+        model = SMALL_EN.sha256
+    return any(
+        name in made and wanted is not None and made[name] != wanted
+        for name, wanted in (("language", config.language), ("model_sha256", model))
+    )
+
+
 def media_evidence(config, client, timings, media, evidence, flags, stored=None):
     removed = removed_media(media)
     transcript_path = managed_child(media, "transcript.txt")
@@ -535,7 +644,7 @@ def media_evidence(config, client, timings, media, evidence, flags, stored=None)
         transcript = timings.measure(
             "read cached transcript", lambda: transcript_path.read_bytes().decode("utf-8")
         )
-    elif audio.is_file():
+    if audio.is_file() and (transcript is None or transcript_outdated(config, media)):
         try:
             if config.gpu:
                 release_models(client, config)
@@ -544,6 +653,8 @@ def media_evidence(config, client, timings, media, evidence, flags, stored=None)
             )
         except (AKBError, OSError):
             flags.add("speech_backend_unavailable")
+    elif transcript is not None:
+        pass
     elif "audio" in removed and stored:
         transcript = stored["transcript_raw"]
     else:
@@ -627,15 +738,18 @@ def observe_frames(config, client, timings, frames, index, ocr, flags):
             observed = timings.cached(
                 "visual evidence",
                 f"vision-{frame.id}.json",
-                fingerprint(
-                    [
+                inference_signatures(
+                    config,
+                    info,
+                    lambda settings: [
                         SCHEMA_VERSION,
                         VISION_PROMPT,
                         index,
                         info,
-                        asdict(config.ollama),
+                        settings,
                         *_provider_cache_key(client, "vision"),
-                    ]
+                    ],
+                    VISION_SCHEMA,
                 ),
                 observe,
             )
@@ -679,9 +793,9 @@ def preserve_raw(job, post, evidence, transcript, media_relative, index, ocr):
         "ocr": ocr,
     }
     path = managed_child(job, "evidence.json")
-    if path.exists() and read_record(path) != raw:
+    if path.exists() and derived(path) != raw:
         path = managed_child(job, f"evidence-{fingerprint(raw)[:24]}.json")
-    if not path.exists():
+    if derived(path) != raw:
         save_record(path, raw)
     return path.name
 
@@ -689,11 +803,13 @@ def preserve_raw(job, post, evidence, transcript, media_relative, index, ocr):
 def synthesis(config, client, timings, metadata, evidence, flags):
     settings = config.intelligence
     available = max(256, (config.ollama.context - config.ollama.output_tokens) * 2)
-    chunks, limited = synthesis_chunks(
+    chunks = synthesis_chunks(
         evidence, min(settings.evidence_chars, available * 3), min(settings.chunk_chars, available)
     )
-    if limited:
+    if chunks.limited:
         flags.add("text_evidence_budget_limited")
+    if chunks.line_divided:
+        flags.add("long_line_divided")
     original = {entry.id: entry.raw for entry in evidence}
     knowledge = {key: [] for key in KNOWLEDGE_SCHEMA["properties"] if key != "category"}
     knowledge["category"] = "other"
@@ -701,7 +817,7 @@ def synthesis(config, client, timings, metadata, evidence, flags):
     knowledge["title"] = ""
     categories = Counter()
     vocabulary = " ".join(entry.normalized for entry in evidence)
-    for index, chunk in enumerate(chunks, 1):
+    for index, (chunk, spans) in enumerate(zip(chunks.texts, chunks.spans, strict=True), 1):
         chunk = {name: model_text(value) for name, value in chunk.items()}
 
         def draft():
@@ -722,26 +838,29 @@ def synthesis(config, client, timings, metadata, evidence, flags):
                 if isinstance(client, ProviderRouter)
                 else config.ollama.model
             )
+            info = _check_provider(client, synth_model, operation="synthesis")
+
+            def parts(settings):
+                return [
+                    SCHEMA_VERSION,
+                    EXTRACT_PROMPT,
+                    SYNTHESIS_SCHEMA,
+                    metadata,
+                    chunk,
+                    settings,
+                    info,
+                    *_provider_cache_key(client, "synthesis"),
+                ]
+
             result = timings.cached(
                 f"synthesis chunk {index}",
                 f"synthesis-{index}.json",
-                fingerprint(
-                    [
-                        SCHEMA_VERSION,
-                        EXTRACT_PROMPT,
-                        SYNTHESIS_SCHEMA,
-                        metadata,
-                        chunk,
-                        asdict(config.ollama),
-                        _check_provider(client, synth_model, operation="synthesis"),
-                        *_provider_cache_key(client, "synthesis"),
-                    ]
-                ),
+                inference_signatures(config, info, parts),
                 draft,
             )
             title = result["title"]
             result = {key: value for key, value in result.items() if key != "title"}
-            grounded, rejected = ground(result, chunk, original)
+            grounded, rejected = ground(result, chunk, original, spans)
         except AKBError:
             flags.add("synthesis_retry_required")
             break
@@ -838,6 +957,7 @@ def run_source(
     reprocess: bool = False,
     fresh: bool = False,
     fence: Callable[[], None] | None = None,
+    acquiring: Callable[[], AbstractContextManager] = nullcontext,
 ) -> dict:
     key = post["id"]
     platform = post.get("platform", "instagram")
@@ -864,8 +984,8 @@ def run_source(
         ) == "relevant" and previous.get("status") == "irrelevant"
         if not (reprocess or newly_relevant or previous.get("extraction") == "import"):
             return previous
-    elif managed_child(job, "review.json").is_file():
-        previous = read_record(managed_child(job, "review.json"))
+    else:
+        previous = derived(managed_child(job, "review.json")) or None
     job.mkdir(parents=True, exist_ok=True)
     timings = Timings(job, progress, fresh=fresh)
     try:
@@ -880,6 +1000,7 @@ def run_source(
             prior=previous,
             reassessed=reassessed,
             fence=fence,
+            acquiring=acquiring,
         )
     finally:
         timings.save()
@@ -897,6 +1018,7 @@ def extract_source(
     prior=None,
     reassessed=None,
     fence: Callable[[], None] | None = None,
+    acquiring: Callable[[], AbstractContextManager] = nullcontext,
 ):
     manual = post.get("platform") == "manual"
     confirmed = override is not None and override["decision"] == "relevant"
@@ -956,11 +1078,22 @@ def extract_source(
         ]
         frames, index, ocr = frame_evidence(config, client, timings, pictures, evidence, flags)
     elif not manual:
-        media = collect_media(conn, config, post, timings, client, route, flags, offline=offline)
+        media = collect_media(
+            conn,
+            config,
+            post,
+            timings,
+            client,
+            route,
+            flags,
+            offline=offline,
+            acquiring=acquiring,
+        )
     if media is not None:
         earlier = managed_child(timings.job, prior["evidence"]) if prior else None
         if earlier is not None and earlier.is_file():
-            stored = read_record(earlier)
+            # Earlier evidence replaces only the media that a cleanup removed.
+            stored = read_record(earlier) if removed_media(media) else None
         transcript, frames, index, ocr = media_evidence(
             config, client, timings, media, evidence, flags, stored
         )
@@ -1014,7 +1147,9 @@ def extract_source(
             and "synthesis_retry_required" not in flags
         ):
             flags.add("referenced_resource_unavailable")
-        if "synthesis_retry_required" in flags:
+        unread = "ocr_backend_unavailable" in flags and not (evidence or observations)
+        if "synthesis_retry_required" in flags or unread:
+            # An image that no step could read holds no knowledge yet.
             status = "incomplete"
         elif manual or (meaningful and (decision != "insufficient" or media is not None)):
             status = "complete"
@@ -1046,7 +1181,7 @@ def extract_source(
         observations=observations,
         visuals=visuals,
         models=list(client.checked.values()),
-        providers=getattr(client, "provenance_history", ()),
+        providers=timings.provenance,
         extraction="inference",
     )
     if confirmed and not manual:

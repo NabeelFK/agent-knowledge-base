@@ -14,8 +14,8 @@ from akb.importers.tiktok import TIKTOK_HOSTS, parse_tiktok_export
 from akb.library import IMAGE_SUFFIXES, read_file
 from akb.network_safety import safe_fetch_public_bytes, safe_resolve_redirect
 from akb.paths import SOURCE_ID, managed_child
-from akb.queue_service import require_source_reconciled
-from akb.storage import json_text, merge_post, now, upgraded
+from akb.queue_service import ACTIVE_STATES, require_source_reconciled
+from akb.storage import checkpointed, json_text, merge_post, now, queued, upgraded
 
 GITHUB_API_HOSTS = frozenset({"api.github.com"})
 MAX_ATTACH_IMAGES = 24
@@ -68,6 +68,20 @@ def _merge_source_payload(existing: dict[str, Any], incoming: dict[str, Any]) ->
     return merged
 
 
+def _resolved_alias(conn: sqlite3.Connection | None, normalized: NormalizedSource) -> str | None:
+    """Find the source that an earlier resolution of this exact short link led to."""
+    if conn is None or normalized.identity_resolved:
+        return None
+    row = conn.execute(
+        """SELECT id FROM sources WHERE id != ? AND instr(payload, ?) > 0
+        AND json_extract(payload, '$.identity_resolved') = 1
+        AND EXISTS (SELECT 1 FROM json_each(payload, '$.provenance') AS entry
+            WHERE json_extract(entry.value, '$.resolved_from') = ?) LIMIT 1""",
+        (normalized.source_id, normalized.source_id, normalized.source_id),
+    ).fetchone()
+    return row["id"] if row is not None else None
+
+
 def _store_normalized(
     conn: sqlite3.Connection, payload: dict[str, Any], *, in_transaction: bool = False
 ) -> tuple[str, str]:
@@ -102,19 +116,19 @@ def register_url(
     adapter, normalized = detect_url(url)
     imported_at = now()
     payload = normalized.to_payload(origin=origin, imported_at=imported_at)
+    # A short link that was resolved before belongs to its canonical source.
+    payload["id"] = _resolved_alias(conn, normalized) or normalized.source_id
     if dry_run or conn is None:
         exists = False
         if conn is not None:
             exists = (
-                conn.execute(
-                    "SELECT 1 FROM sources WHERE id = ?", (normalized.source_id,)
-                ).fetchone()
+                conn.execute("SELECT 1 FROM sources WHERE id = ?", (payload["id"],)).fetchone()
                 is not None
             )
         return {
             "dry_run": True,
             "action": "would_reconcile" if exists else "would_create",
-            "source_id": normalized.source_id,
+            "source_id": payload["id"],
             "platform": normalized.platform,
             "adapter": adapter.spec.id,
             "kind": normalized.kind,
@@ -136,7 +150,7 @@ def register_url(
         "kind": normalized.kind,
         "original_url": normalized.original_url,
         "canonical_url": normalized.canonical_url,
-        "identity_resolved": normalized.identity_resolved,
+        "identity_resolved": normalized.identity_resolved or sid != normalized.source_id,
         "availability": payload["availability"],
         "network_accessed": False,
     }
@@ -203,6 +217,37 @@ def _source_has_derived_state(
     return False
 
 
+def _move_queue_history(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
+    """Keep jobs and submissions with their source when its ID changes.
+
+    Job IDs, states, attempts and dispatch markers stay as they are. A checkpoint of the old
+    payload no longer matches the new one, so the worker does not reuse it.
+    """
+    if not queued(conn):
+        return
+    # The target may have its own uncertain job. Merging must not change what that job used.
+    require_source_reconciled(conn, new_id, processor_locked=True)
+    active = ", ".join(f"'{state}'" for state in sorted(ACTIVE_STATES))
+    clash = conn.execute(
+        f"""SELECT a.id AS old_job, b.id AS new_job, a.job_type FROM processing_jobs AS a
+        JOIN processing_jobs AS b ON b.source_id = ? AND b.job_type = a.job_type
+        WHERE a.source_id = ? AND a.state IN ({active}) AND b.state IN ({active}) LIMIT 1""",
+        (new_id, old_id),
+    ).fetchone()
+    if clash is not None:
+        raise RequestError(
+            f"Both sources have an active {clash['job_type']} job ('{clash['old_job']}' and "
+            f"'{clash['new_job']}'). Cancel one with 'akb queue cancel', then resolve the link "
+            "again.",
+            "duplicate_active_job",
+        )
+    tables = ["processing_jobs", "inbox_submissions"]
+    if checkpointed(conn):
+        tables.append("job_checkpoints")
+    for table in tables:
+        conn.execute(f"UPDATE {table} SET source_id = ? WHERE source_id = ?", (new_id, old_id))
+
+
 def _reconcile_id_migration(
     conn: sqlite3.Connection,
     old_id: str,
@@ -230,6 +275,7 @@ def _reconcile_id_migration(
                 "references, or workspace artifacts; manual review required.",
                 "reconciliation_conflict",
             )
+        _move_queue_history(conn, old_id, new_id)
         old_data = json.loads(old_row["payload"])
         target_row = conn.execute("SELECT payload FROM sources WHERE id = ?", (new_id,)).fetchone()
         if target_row is not None:
@@ -253,7 +299,9 @@ def _reconcile_id_migration(
                         "Reconciliation conflict: sources have conflicting manual relevance decisions.",
                         "reconciliation_conflict",
                     )
-                if old_dec and (not new_dec or new_dec["decision"] == "clear"):
+                if old_dec and (
+                    not new_dec or new_dec["decision"] in {"clear", old_dec["decision"]}
+                ):
                     conn.execute(
                         "UPDATE decisions SET source_id = ? WHERE source_id = ?",
                         (new_id, old_id),
@@ -335,7 +383,7 @@ def resolve_source(
             "Redirect did not resolve to a canonical TikTok URL.", "source_unavailable"
         )
     resolved_payload = normalized.to_payload(origin="url_resolution", imported_at=now())
-    resolved_payload["provenance"][0]["redirect_hops"] = hops
+    resolved_payload["provenance"][0].update(redirect_hops=hops, resolved_from=source_id)
     new_id, action = _reconcile_id_migration(conn, source_id, resolved_payload, workspace=workspace)
     return {
         "dry_run": False,
@@ -361,6 +409,8 @@ def acquire_source(
     row = conn.execute("SELECT payload FROM sources WHERE id = ?", (source_id,)).fetchone()
     if row is None:
         raise RequestError("No source matches that ID.", "not_found")
+    # New metadata would change what an uncertain job worked with.
+    require_source_reconciled(conn, source_id, processor_locked=not dry_run)
     data = json.loads(row["payload"])
     platform = data.get("platform", "instagram")
     if dry_run:

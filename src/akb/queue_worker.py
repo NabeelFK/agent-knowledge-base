@@ -1,16 +1,18 @@
-"""Phase 8.2 manual queue worker, durable checkpoints, lease heartbeat, and recovery."""
+"""Queue worker, durable checkpoints, lease heartbeat, and recovery."""
 
 from __future__ import annotations
 
 import errno
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,7 @@ from typing import Any
 from akb import inbox, library, notes, queries, reassessment, records, scheduler
 from akb.config import Config, load_config
 from akb.config_service import relevance_scope_fingerprint
-from akb.errors import AKBError, ProcessingError, RequestError
+from akb.errors import AKBError, LocalServiceError, ProcessingError, RequestError
 from akb.intelligence import pipeline
 from akb.intelligence.providers import (
     PROVIDER_SPECS,
@@ -29,6 +31,7 @@ from akb.intelligence.providers import (
 )
 from akb.paths import managed_child
 from akb.process_control import cancellation_check
+from akb.processing import next_request
 from akb.queue_service import (
     claim_job_by_id,
     complete_attempt,
@@ -49,6 +52,20 @@ CHECKPOINT_STAGES = (
     "evidence_extracted",
     "knowledge_published",
     "derived_finalized",
+)
+
+MAX_REPORTED_SKIPS = 200
+CLAIM_RACES = frozenset(
+    {"job_already_claimed", "job_not_eligible", "not_found", "reconciliation_required"}
+)
+# An incomplete result with one of these flags lacks an answer that a later attempt can supply.
+RETRY_FLAGS = (
+    "routing_backend_failed",
+    "synthesis_retry_required",
+    "speech_backend_unavailable",
+    "ocr_backend_unavailable",
+    "vision_backend_unavailable",
+    "vision_frame_failed",
 )
 
 STAGE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
@@ -376,6 +393,24 @@ class _LeaseHeartbeat:
                 self.last_error = sanitize_error(str(exc), max_len=80)
 
 
+def _retry_reason(record: dict[str, Any]) -> str:
+    """Name the failed operation behind an incomplete result, if trying again can help."""
+    if record.get("status") != "incomplete":
+        return ""
+    flags = set(record.get("review_flags") or ())
+    return next((flag for flag in RETRY_FLAGS if flag in flags), "")
+
+
+def _retry_delay(conn: sqlite3.Connection, config: Config, attempts: int, code: str = "") -> int:
+    """Back off between attempts, and wait for the shared media pause when it caused the stop."""
+    settings = config.inbox
+    delay = settings.retry_backoff_seconds * 2 ** max(0, attempts - 1)
+    delay = min(delay, settings.max_retry_backoff_seconds)
+    if code in {"rate_limited", "request_cooldown"}:
+        delay = max(delay, math.ceil(next_request(conn) - time.time()))
+    return delay
+
+
 def _ensure_manual_source_ready(
     conn: sqlite3.Connection,
     config: Config,
@@ -389,7 +424,7 @@ def _ensure_manual_source_ready(
         sub_row = conn.execute(
             """SELECT * FROM inbox_submissions
             WHERE source_id = ? AND staged_path != ''
-            ORDER BY created_at DESC LIMIT 1""",
+            ORDER BY created_at DESC, rowid DESC LIMIT 1""",
             (source_id,),
         ).fetchone()
         if sub_row is None:
@@ -445,10 +480,12 @@ class _WorkerAbort(Exception):
         *,
         defer_until: str = "",
         retryable: bool = False,
+        counted: bool = True,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.counted = counted
         self.defer_until = defer_until
         self.retryable = retryable
 
@@ -497,6 +534,7 @@ class _FencedTrackingClient:
         self.completed_dispatch_ids: list[str] = []
         self._dispatch_stack: list[tuple[str | None, str, str]] = []
         self._last_failure: tuple[ProviderError, dict[str, Any]] | None = None
+        self._local_seen = False
         self._uses_router_hooks = isinstance(inner, ProviderRouter)
         if self._uses_router_hooks:
             inner.workload_authorization = workload_auth
@@ -676,7 +714,30 @@ class _FencedTrackingClient:
 
     def check(self, model: str, *, vision: bool = False, operation: str = "default") -> dict:
         self._fence()
-        return self._inner.check(model, vision=vision, operation=operation)
+        selected = self.selected_for("vision" if vision else operation)
+        try:
+            info = self._inner.check(model, vision=vision, operation=operation)
+        except LocalServiceError as exc:
+            # Nothing was asked of the model. Hold all local work instead of using up its attempts.
+            observed = scheduler.record_provider_failure(
+                self._conn,
+                self._config,
+                selected,
+                error_code="service_unavailable",
+                error_summary=str(exc),
+                now_iso=self._now_iso,
+            )
+            raise _WorkerAbort(
+                "service_unavailable",
+                str(exc),
+                defer_until=observed["cooldown_until"],
+                retryable=True,
+                counted=False,
+            ) from None
+        if selected == "ollama" and not self._local_seen:
+            self._local_seen = True
+            scheduler.clear_local_outage(self._conn, selected, now_iso=self._now_iso)
+        return info
 
     def chat(self, *args, **kwargs) -> dict:
         self._fence()
@@ -865,6 +926,7 @@ def _execute_claimed_job(
     active_dispatch_id: str | None = None
     reused_stages: list[str] = []
     completed_stages: list[str] = []
+    retry_reason = ""
 
     def _fence(*, check_cancel=True) -> None:
         if heartbeat.ownership_lost.is_set():
@@ -875,6 +937,33 @@ def _execute_claimed_job(
             verify_active_ownership(conn, job_id, owner_id, lease_token, check_cancel=check_cancel)
         except RequestError as exc:
             raise _WorkerAbort(exc.code, str(exc)) from None
+
+    @contextmanager
+    def _media_dispatch() -> Iterator[None]:
+        """Mark one media request from just before it starts until its outcome is known."""
+        nonlocal active_dispatch_id
+        _fence()
+        active_dispatch_id = record_dispatch_intent(
+            conn,
+            job_id=job_id,
+            attempt_id=attempt_id,
+            operation="media_acquisition",
+            provider_id=post.get("platform", ""),
+        )
+        status = ""
+        # A timeout or an interruption leaves the marker active, so it becomes uncertain.
+        try:
+            yield
+            status = "persisted"
+        except ProcessingError as exc:
+            if exc.code == "download_timeout":
+                raise
+            status = "failed"
+            raise
+        finally:
+            if status:
+                update_dispatch_marker(conn, active_dispatch_id, status=status)
+                active_dispatch_id = None
 
     cancellation_token = cancellation_check.set(_fence)
     try:
@@ -949,13 +1038,16 @@ def _execute_claimed_job(
             client.settle_received(lambda: _fence(check_cancel=False))
             _fence(check_cancel=False)
             outcome_label = f"reassessed:{re_res['outcome']}"
+            failed = re_res["outcome"] == "failed"
             done = complete_attempt(
                 conn,
                 job_id,
                 owner_id,
                 lease_token,
-                outcome="completed",
+                outcome="retry_wait" if failed else "completed",
                 outcome_summary=outcome_label,
+                error_code="reassessment_failed" if failed else "",
+                retry_after_seconds=_retry_delay(conn, config, job["attempts"]),
             )
             return {
                 "job": done["job"],
@@ -1055,7 +1147,10 @@ def _execute_claimed_job(
             expected_input_digest=payload_digest,
             expected_config_fingerprint=None,
         )
-        skip_inference = kp_valid and not fresh
+        rec = None
+        if kp_valid and not fresh:
+            rec = records.current_record(records.job_path(config, source_id))
+        skip_inference = rec is not None
 
         if skip_inference:
             reused_stages.append("knowledge_published")
@@ -1068,9 +1163,6 @@ def _execute_claimed_job(
                 reused=True,
                 elapsed_s=time.perf_counter() - started,
             )
-            rec = records.current_record(records.job_path(config, source_id))
-            if rec is None:
-                skip_inference = False
 
         if not skip_inference:
             # Stage 3: provider_authorized
@@ -1130,19 +1222,6 @@ def _execute_claimed_job(
             # Stage 4: extraction & knowledge publication through existing pipeline.run_source
             _fence()
             mode = intelligence_mode(config)
-            if (
-                not no_download
-                and post.get("platform") in {"instagram", "tiktok"}
-                and post.get("kind") in {"reel", "video"}
-            ):
-                active_dispatch_id = record_dispatch_intent(
-                    conn,
-                    job_id=job_id,
-                    attempt_id=attempt_id,
-                    operation="media_acquisition",
-                    provider_id=post.get("platform", ""),
-                )
-
             if client_factory is not None:
                 raw_client = client_factory(config, workload_auth)
             else:
@@ -1192,17 +1271,14 @@ def _execute_claimed_job(
                     reprocess=(job["job_type"] == "reprocess"),
                     fresh=fresh,
                     fence=_fence,
+                    acquiring=_media_dispatch,
                 )
             except BaseException:
                 uncertain_id = client.mark_unpersisted_uncertain()
                 if uncertain_id is not None:
                     active_dispatch_id = uncertain_id
                 raise
-            if active_dispatch_id is not None:
-                update_dispatch_marker(
-                    conn, active_dispatch_id, status="persisted", quota_uncertain=False
-                )
-                active_dispatch_id = None
+            retry_reason = _retry_reason(rec)
             # Fence before recording publication checkpoints & derived SQLite updates
             _fence(check_cancel=False)
             job_dir = records.job_path(config, source_id)
@@ -1231,21 +1307,24 @@ def _execute_claimed_job(
             _, rec_sha = _artifact_sha256(config.workspace, rec_rel)
             provs = rec.get("providers") or []
             last_prov = provs[-1] if provs and isinstance(provs[-1], dict) else {}
+            # An unfinished result must not count as published, even if earlier knowledge exists.
             record_checkpoint(
                 conn,
                 job_id=job_id,
                 attempt_id=attempt_id,
                 source_id=source_id,
                 stage="knowledge_published",
-                status="completed",
+                status="failed" if retry_reason else "completed",
                 input_digest=payload_digest,
                 artifact_path=rec_rel,
                 artifact_sha256=rec_sha,
                 config_fingerprint=kp_cfg_fp,
                 provider_id=str(last_prov.get("provider", mode["operations"].get("synthesis", ""))),
                 model_id=str(last_prov.get("model", "")),
+                error_code=retry_reason,
             )
-            completed_stages.append("knowledge_published")
+            if not retry_reason:
+                completed_stages.append("knowledge_published")
             client.settle_received(lambda: _fence(check_cancel=False))
 
         # Stage 5: derived_finalized (SQLite records, resources, visuals, FTS5, optional note)
@@ -1294,8 +1373,13 @@ def _execute_claimed_job(
             job_id,
             owner_id,
             lease_token,
-            outcome="completed",
+            outcome="retry_wait" if retry_reason else "completed",
             outcome_summary=outcome_label,
+            error_code=retry_reason,
+            error_summary="A processing step gave no usable answer. Finished steps are kept."
+            if retry_reason
+            else "",
+            retry_after_seconds=_retry_delay(conn, config, job["attempts"]),
         )
         _emit_progress(
             on_progress,
@@ -1393,6 +1477,7 @@ def _execute_claimed_job(
                 error_summary=exc.message,
                 now_iso=now_iso,
                 eligible_at=exc.defer_until,
+                counted=exc.counted,
             )
             deferred = done["job"]["state"] == "retry_wait"
             return {
@@ -1509,6 +1594,7 @@ def _execute_claimed_job(
             outcome=target,
             error_code=code,
             error_summary=str(exc),
+            retry_after_seconds=_retry_delay(conn, config, job["attempts"], code),
         )
         return {
             "job": done["job"],
@@ -1626,7 +1712,8 @@ def run_queue(
     with processor_lock(config.workspace), database(config.database) as conn:
         db = require_checkpoint_schema(conn)
         seen_skipped: set[str] = set()
-        for _ in range(eff_limit):
+        raced: set[str] = set()
+        while len(results) < eff_limit:
             if stopping is not None and stopping():
                 break
             stamp = now_iso or now()
@@ -1638,36 +1725,62 @@ def run_queue(
                 unattended=unattended,
                 now_iso=stamp,
             )
-            decisions = (
-                [scheduler.evaluate_job_schedule(db, config, get_job(db, job_id), **options)]
-                if job_id is not None
-                else scheduler.candidate_schedules(db, config, **options)
-            )
             chosen_id = None
-            for ev in decisions:
-                if admit is not None and ev["decision"] in {"ready", "ready_local"}:
-                    ev = admit(ev)
-                if ev["decision"] in {"ready", "ready_local"} or (
-                    job_id is not None
-                    and admit is None
-                    and ev["decision"]
-                    not in {
-                        "deferred_cooldown",
-                        "deferred_eligible_at",
-                        "blocked_authentication",
-                        "blocked_billing",
-                    }
-                ):
-                    chosen_id = ev["job_id"]
+            position = None
+            while True:
+                # Every page is bounded. Continue past blocked jobs until one can run.
+                decisions, position = (
+                    (
+                        [
+                            scheduler.evaluate_job_schedule(
+                                db, config, get_job(db, job_id), **options
+                            )
+                        ],
+                        None,
+                    )
+                    if job_id is not None
+                    else scheduler.candidate_page(db, config, after=position, **options)
+                )
+                for ev in decisions:
+                    if ev["job_id"] in raced:
+                        continue
+                    if admit is not None and ev["decision"] in scheduler.READY:
+                        ev = admit(ev)
+                    if ev["decision"] in scheduler.READY or (
+                        job_id is not None
+                        and admit is None
+                        and ev["decision"]
+                        not in {
+                            "deferred_cooldown",
+                            "deferred_eligible_at",
+                            "blocked_authentication",
+                            "blocked_billing",
+                        }
+                    ):
+                        chosen_id = ev["job_id"]
+                        break
+                    if ev["job_id"] not in seen_skipped:
+                        seen_skipped.add(ev["job_id"])
+                        if len(skipped_schedule) < MAX_REPORTED_SKIPS:
+                            skipped_schedule.append(ev)
+                if chosen_id or position is None or (stopping is not None and stopping()):
                     break
-                if ev["job_id"] not in seen_skipped:
-                    seen_skipped.add(ev["job_id"])
-                    skipped_schedule.append(ev)
             if chosen_id is None or (stopping is not None and stopping()):
                 break
-            claim = claim_job_by_id(
-                db, chosen_id, worker_id, lease_seconds=config.inbox.lease_seconds, now_iso=stamp
-            )
+            try:
+                claim = claim_job_by_id(
+                    db,
+                    chosen_id,
+                    worker_id,
+                    lease_seconds=config.inbox.lease_seconds,
+                    now_iso=stamp,
+                )
+            except RequestError as exc:
+                # Another connection changed this job after its evaluation. Use the next one.
+                if job_id is not None or exc.code not in CLAIM_RACES:
+                    raise
+                raced.add(chosen_id)
+                continue
             res = _execute_claimed_job(
                 db,
                 config,
@@ -1696,4 +1809,5 @@ def run_queue(
         "elapsed_s": round(time.perf_counter() - started, 4),
         "results": results,
         "skipped_schedule": skipped_schedule,
+        "skipped_count": len(seen_skipped),
     }

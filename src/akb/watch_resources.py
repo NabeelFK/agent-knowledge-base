@@ -155,7 +155,7 @@ class ResourceObserver:
                     self._observe(name, path, policy.resource_seconds, measure, minimum)
                 )
 
-        if work["inference"] or work["visual_media"]:
+        if any(work.values()):
             observe("memory", None, self.memory, policy.min_memory_mib)
         observe(
             "workspace_disk",

@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import stat
+from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -582,12 +583,16 @@ def save_import(connection: sqlite3.Connection, result: ImportResult) -> tuple[i
     return inserted, len(result.posts) - inserted
 
 
-def candidates(connection: sqlite3.Connection, limit: int, now: float) -> list[sqlite3.Row]:
+def candidates(
+    connection: sqlite3.Connection, limit: int, now: float, *, held: Iterable[str] = ()
+) -> list[sqlite3.Row]:
+    """Choose sources for a media run, except those that another decision holds back."""
     return connection.execute(
         """SELECT * FROM sources
-        WHERE state = 'running' OR (state IN ('pending', 'retry') AND eligible_at <= ?)
+        WHERE (state = 'running' OR (state IN ('pending', 'retry') AND eligible_at <= ?))
+        AND id NOT IN (SELECT value FROM json_each(?))
         ORDER BY CASE state WHEN 'running' THEN 0 ELSE 1 END, rowid LIMIT ?""",
-        (now, limit),
+        (now, json.dumps(sorted(held)), limit),
     ).fetchall()
 
 

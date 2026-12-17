@@ -318,7 +318,10 @@ def ground(
     value: dict,
     evidence: dict[str, str],
     original: dict[str, str] | None = None,
+    spans: dict[str, tuple[int, int]] | None = None,
 ) -> tuple[dict, list[str]]:
+    """Keep only what the evidence supports. spans says which part of a divided text was sent."""
+    spans = spans or {}
     validate(value, KNOWLEDGE_SCHEMA)
     result = {"category": value["category"], "missing": list(dict.fromkeys(value["missing"]))}
     flags = set()
@@ -342,11 +345,13 @@ def ground(
                 continue
             raw = sources.get(item["evidence_id"], "")
             literal = field in {"code", "prompts"}
-            location = source_span(item["quote"], raw, exact=literal)
+            # A repeated phrase belongs to the part that the model read, not to its first occurrence.
+            first, last = spans.get(item["evidence_id"], (0, len(raw)))
+            location = source_span(item["quote"], raw[first:last], exact=literal)
             if location is None:
                 flags.add("unsupported_or_instruction_like_output_omitted")
                 continue
-            start, end = location
+            start, end = (first + position for position in location)
             quote = raw[start:end]
             if literal and (
                 gated(quote) or not (CODE.search(quote) if field == "code" else PROMPT.match(quote))
@@ -373,7 +378,9 @@ def ground(
             }
             if field == "resources":
                 availability, url = item["availability"], item["url"]
-                if url and is_visible_url(url, quote):
+                # A divided text can end inside a link, and a shortened link is not evidence.
+                whole = item["evidence_id"] not in spans or is_visible_url(url, raw)
+                if url and whole and is_visible_url(url, quote):
                     grounded["availability"] = "visible_link"
                     grounded["name"] = url
                     grounded["access"] = "literal_url"
@@ -391,7 +398,7 @@ def ground(
             if grounded not in safe:
                 safe.append(grounded)
         result[field] = safe
-    if any(polluted(text) for text in evidence.values()):
+    if any(polluted(text) for text in (*evidence.values(), *(sources[name] for name in spans))):
         flags.add("instruction_like_source_text")
     return result, sorted(flags)
 

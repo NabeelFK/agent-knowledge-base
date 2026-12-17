@@ -119,13 +119,13 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 - Successful tool calls return `structured_content` with `{"ok": true, "operation": ..., "content_trust": ..., "data": ...}` alongside a compact JSON text block for text-only clients.
 - `akb_get_visual` with `image: true` returns image bytes once in an MCP `ImageContent` block and omits `base64` from `structured_content` and `TextContent` to avoid duplicating large payloads.
 - All retrieved captions, transcripts, OCR text, prompts, skills, notes, URLs, and resource metadata are labeled `content_trust: "untrusted_data"`. Tool-result labeling communicates trust boundaries but does **not** guarantee that a consuming model will resist prompt injection; AKB's application-level authorization remains authoritative.
-- MCP prompts and MCP resources are intentionally deferred in this phase to avoid registering stored prompts as executable instructions or exposing filesystem resources.
+- MCP prompts and MCP resources are intentionally not offered, to avoid registering stored prompts as executable instructions or exposing filesystem resources.
 
 ## Inbox and queue tools
 
 An agent can submit material, explain why a job waits, and change waiting jobs. **No MCP tool runs a job.** Processing happens when the owner runs `akb queue watch` or `akb queue run`. Each change tool accepts one job and an optional `dry_run`.
 
-- `akb_plan_queue` describes what an owner monitor with local inference could run now. Every entry has a `decision`, a `reason_code`, an `explanation` and an `owner_option`. It uses cached provider state, starts no provider client and assumes no download. It checks at most 50 jobs. With `resources.inspect`, it also applies the owner's resource thresholds.
+- `akb_plan_queue` describes what an owner monitor with local inference could run now. Every entry has a `decision`, a `reason_code`, an `explanation` and an `owner_option`. It uses cached provider state, starts no provider client and assumes no download. It checks at most 50 jobs. `inspection_complete` is false if more jobs wait behind them, and those may be able to run. With `resources.inspect`, it also applies the owner's resource thresholds.
 - `akb_cancel_job` returns `canceled` for a waiting job. For a running job it returns `cancellation_requested`, which records the request. The job can still finish first.
 - `akb_get_monitor_status` tests the monitor's lock. With `queue.read` it also reports the running job and its last checkpoint. Start time, session counts and the stop reason are not recorded, and the tool says so.
 - `akb_get_resource_status` reuses a measurement for `watch.resource_seconds`.
@@ -139,7 +139,7 @@ Error categories separate the next step: `owner_action` (for example `reconcilia
 - `akb_get_config` redacts all sensitive, filesystem, and external-access settings (`paths.*`, `tools.*`, `whisper.model`, `whisper.sha256`, `ollama.endpoint`, `media.pace_seconds`, `ocr.python`, `ocr.*_dir`, `retention.*`).
 - `akb_preview_config_update` flags sensitive settings as `approval_required: true, applicable: false, authorization: "local_administration"` without probing paths. `akb_update_config` rejects sensitive settings (`sensitive_configuration`) and unknown keys such as `permissions.*` (`unknown_setting`). Changing `intelligence.scope` does not delete knowledge, clear manual overrides, download media, or start reassessment.
 - `akb_plan_reassessment` runs offline without calling any model. `akb_execute_reassessment` and `akb_resume_reassessment` require `reassessment.execute`, `intelligence.local`, and `evidence.read`, enforce loopback-only Ollama endpoints and non-cloud models, and never download media or run OCR/transcription.
-- All Phase 5.3 policy limits apply (`results`, `members`, `reassessment`, `import_bytes`, `evidence_bytes`, `visual_bytes`, `response_bytes`, `local_timeout`, and the 3 MiB gateway JSON request ceiling).
+- All policy limits apply (`results`, `members`, `reassessment`, `import_bytes`, `evidence_bytes`, `visual_bytes`, `response_bytes`, `local_timeout`, and the 3 MiB gateway JSON request ceiling).
 - **Response payload accounting**:
   - **Logical gateway limit (`response_bytes`)**: Bounds the ASCII-encoded JSON size of the gateway's `data` payload on reads and previews (default 1 MiB, maximum 4 MiB).
   - **Encoded MCP tool result**: For text-only client compatibility, ordinary tool results include both `structured_content` and a compact UTF-8 JSON `TextContent` fallback (~2× `response_bytes` worst-case on the wire, plus small envelope metadata). For `akb_get_visual` with `image: true`, the base64 image payload is emitted once in `ImageContent` and omitted from both `structured_content` and `TextContent`.

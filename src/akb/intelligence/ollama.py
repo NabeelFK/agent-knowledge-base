@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from akb.config import OllamaConfig
-from akb.errors import AKBError
+from akb.errors import AKBError, LocalServiceError
 from akb.process_control import checkpoint
 
 MAX_RESPONSE = 4 * 1024 * 1024
@@ -105,7 +105,7 @@ class Ollama:
             checkpoint()
             if attempt < self.config.retries:
                 time.sleep(min(2**attempt, 4))
-        raise AKBError(
+        raise LocalServiceError(
             "Local Ollama did not respond. Check the service or increase ollama.timeout."
         )
 

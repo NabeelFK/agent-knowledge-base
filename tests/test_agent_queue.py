@@ -1223,7 +1223,10 @@ class UncertainOutcomeTests(AgentQueueCase):
             self.assertEqual(outcome(self.call("reassessment.execute", limit=1)), held)
             self.update(job, state="blocked", lease_expires_at="")
         # A run that started earlier cannot continue into the held source either.
-        with patch("akb.reassessment.classify", side_effect=KeyboardInterrupt):
+        with (
+            patch("akb.reassessment.unreconciled_job", return_value=None),
+            patch("akb.reassessment.classify", side_effect=KeyboardInterrupt),
+        ):
             with self.assertRaises(KeyboardInterrupt):
                 reassessment.execute(
                     load_config(self.settings, environ={}),

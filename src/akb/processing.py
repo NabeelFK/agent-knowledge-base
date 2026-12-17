@@ -14,6 +14,7 @@ from akb.importers.tiktok import normalize_tiktok_url
 from akb.media import check_tool, download, extract_path
 from akb.models import configured_model
 from akb.paths import SOURCE_ID, managed_child, source_key
+from akb.queue_service import held_sources
 from akb.storage import candidates, processor_lock, write_json
 
 STAGING = re.compile(r"item-[a-z0-9_]{8}")
@@ -160,6 +161,8 @@ def process_one(
                 canonical_media_url = tt_url.canonical
             else:
                 raise ProcessingError("invalid_source_url")
+            # The plain media mode stores the download first. The caller transcribes it afterwards.
+            model = tools.model if mode == "media-and-transcript" else None
             delay = next_request(conn) - time.time()
             if delay > config.pace_seconds + 1:
                 raise ProcessingError("request_cooldown", retryable=True)
@@ -173,12 +176,12 @@ def process_one(
                 defer_requests(conn, time.time() + config.pace_seconds)
             download_seconds = round(time.perf_counter() - started, 4)
             extraction.update(
-                extract_path(tools.ffmpeg, tools.ffprobe, video, assets, config, tools.model)
+                extract_path(tools.ffmpeg, tools.ffprobe, video, assets, config, model)
             )
             extraction.setdefault("stage_seconds", {})["download"] = download_seconds
             if config.retention.keep_video:
                 video.replace(assets / f"video{video.suffix}")
-            if tools.model is not None:
+            if model is not None:
                 extraction.update(
                     {
                         "model_sha256": tools.model_sha256,
@@ -207,13 +210,16 @@ def run_batch(
     captions_only: bool = False,
     no_transcript: bool = False,
 ) -> list[tuple[str, str]]:
-    rows = candidates(connection, limit, time.time())
+    held = held_sources(connection, processor_locked=True)
+    rows = candidates(connection, limit, time.time(), held=held)
     tools = None
     outcomes = []
     for row in rows:
         post = json.loads(row["payload"])
-        key = source_key(post["shortcode"])
-        if key != row["id"]:
+        key = row["id"]
+        # Only Instagram IDs are derived from a shortcode.
+        instagram = post.get("platform", "instagram") == "instagram"
+        if key != (source_key(post["shortcode"]) if instagram else post.get("id")):
             raise AKBError("Stored source identifier is invalid.")
         mode = extraction_mode(post, captions_only, no_transcript)
         if mode != "captions-only" and not published(config.workspace, key).exists():

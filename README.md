@@ -69,7 +69,7 @@ Full-text search covers knowledge, prompts, resources and your own imports, with
 
 ## Manage your knowledge
 
-Use `akb queue watch` to discover and process durable inbox submissions from a foreground terminal. It runs local inference by default and allows media downloads only with `--allow-download`. Use `akb queue watch --dry-run` to preview work, or `akb queue watch --max-jobs 5 --exit-when-idle` for a bounded session. External inference stays with the explicitly authorized `akb queue run` workflow. With your permission, an AI agent can add items to the inbox and explain or manage waiting jobs. Only you can run them. [Inbox and queue monitoring](docs/inbox.md)
+Use `akb queue watch` to discover and process durable inbox submissions from a foreground terminal. It runs local inference by default and allows media downloads only with `--allow-download`. Use `akb queue watch --dry-run` to preview work, or `akb queue watch --max-jobs 5 --exit-when-idle` for a bounded session. External inference stays with the explicitly authorized `akb queue run` workflow. With your permission, an AI agent can add items to the inbox and explain or manage waiting jobs. Only you can run them. [Inbox and processing queue](docs/inbox.md) | [Recover queued work](docs/recovery.md)
 
 ```text
 akb add --file review-prompt.md --type prompt
@@ -141,6 +141,8 @@ Import, dry run, vault setup, and status work offline. Media mode retrieves publ
 The intelligence engine extracts quotes, resource references, and separately flagged visual observations. [Roadmap](ROADMAP.md) The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
 
 - [Configuration and troubleshooting](docs/configuration.md)
+- [Inbox and processing queue](docs/inbox.md)
+- [Recover queued work](docs/recovery.md)
 - [Local MCP server](docs/mcp.md)
 - [Portable agent skills](docs/agent-skills.md)
 - [Agent integrations](docs/agent-integrations.md)

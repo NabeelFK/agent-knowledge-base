@@ -1,7 +1,9 @@
 """Derive contextual evidence and select technical frames without rewriting originals."""
 
 import re
+import unicodedata
 from collections import Counter
+from dataclasses import dataclass, field
 
 from akb.intelligence.candidates import CODE, SETTING, TOOL, URL
 from akb.intelligence.evidence import Evidence
@@ -177,9 +179,64 @@ def technical_frames(frames: list[Frame], ocr: list[dict], limit: int) -> list[F
     return sorted(chosen, key=lambda frame: frame.seconds)
 
 
-def synthesis_chunks(
-    evidence: list[Evidence], total: int, chunk_limit: int
-) -> tuple[list[dict], bool]:
+MIN_PART = 64
+LINE_BREAKS = (
+    re.compile(r"[.!?][\"'”’)]?\s+"),
+    re.compile(r"\s+"),
+    re.compile(r"[;,}\])>|]"),
+)
+
+
+def breaks_character(text: str, at: int) -> bool:
+    """Tell whether a cut here separates code points that only mean something together."""
+    before, after = text[at - 1], text[at]
+    if before.isascii() and after.isascii():
+        return before == "\r" and after == "\n"
+    if not before.isascii():
+        # In wrongly decoded text, one character is a sequence that such bytes continue.
+        for encoding in ("latin-1", "cp1252"):
+            byte = after.encode(encoding, "ignore")
+            if byte and 0x80 <= byte[0] <= 0xBF:
+                return True
+    return (
+        unicodedata.category(after).startswith("M")
+        or "\u200d" in (before, after)
+        or "\u1160" <= after <= "\u11ff"
+        or "\U0001f3fb" <= after <= "\U0001f3ff"
+        or ("\U0001f1e6" <= before <= "\U0001f1ff" and "\U0001f1e6" <= after <= "\U0001f1ff")
+    )
+
+
+def part_end(text: str, start: int, room: int) -> int:
+    """End a part after the last whole line that fits, or inside a line that is too long itself."""
+    end = start + room
+    if end >= len(text):
+        return len(text)
+    for mark in ("\n", "\r"):
+        at = text.rfind(mark, start, end) + 1
+        if at > start and not breaks_character(text, at):
+            return at
+    middle = start + room // 2
+    for pattern in LINE_BREAKS:
+        found = [match.end() for match in pattern.finditer(text, middle, end)]
+        for at in reversed(found):
+            if not breaks_character(text, at):
+                return at
+    return next((at for at in range(end, middle, -1) if not breaks_character(text, at)), end)
+
+
+@dataclass
+class Chunks:
+    """Bounded model input. spans holds the raw position of each part of a divided text."""
+
+    texts: list[dict[str, str]] = field(default_factory=list)
+    spans: list[dict[str, tuple[int, int]]] = field(default_factory=list)
+    limited: bool = False
+    line_divided: bool = False
+
+
+def synthesis_chunks(evidence: list[Evidence], total: int, chunk_limit: int) -> Chunks:
+    """Divide evidence into requests of at most chunk_limit characters, and total for all of them."""
     # Keep captions and contextual speech ahead of highly repetitive OCR subtitles.
     ranked = [item for item in evidence if item.kind in {"caption", "speech_group"}]
     ranked.extend(
@@ -188,40 +245,70 @@ def synthesis_chunks(
             key=lambda item: -technical_score(item.raw),
         )
     )
+    result = Chunks()
     seen = set()
-    chunks: list[dict] = []
-    chunk: dict[str, str] = {}
-    used = limited = 0
+    used = 0
+
+    def add(item: Evidence, text: str, span: tuple[int, int] | None = None) -> bool:
+        nonlocal total, used
+        size = len(text) + len(item.id) + 12
+        if size > total:
+            return False
+        if not result.texts or used + size > chunk_limit or item.id in result.texts[-1]:
+            result.texts.append({})
+            result.spans.append({})
+            used = 0
+        result.texts[-1][item.id] = text
+        if span is not None:
+            result.spans[-1][item.id] = span
+        used += size
+        total -= size
+        return True
+
+    def part(item: Evidence, start: int, room: int) -> tuple[int, str]:
+        """Return the end of the next part and its display text, which must fit as well."""
+        size = room
+        while True:
+            end = part_end(item.raw, start, size)
+            raw = item.raw[start:end]
+            text = raw if item.kind == "ocr" else display_text(raw)
+            if len(text) <= room:
+                return end, text
+            size = max(1, size * room // len(text) - 1)
+
+    long: list[tuple[Evidence, int]] = []
     for item in ranked:
         text = item.normalized
         key = match_key(text).casefold()
         if not key or key in seen or (item.kind == "ocr" and len(key) < 8):
             continue
         seen.add(key)
-        # Never supply a clipped line as if it were complete evidence.
-        overhead = len(item.id) + 12
-        if len(text) + overhead > chunk_limit:
-            lines = text.splitlines(keepends=True)
-            text = ""
-            for line in lines:
-                if len(text) + len(line) + overhead > chunk_limit:
-                    break
-                text += line
-            limited = 1
-        size = len(text) + overhead
-        if not text or size > total:
-            limited = 1
+        room = chunk_limit - len(item.id) - 12
+        if len(text) <= room:
+            if not add(item, text):
+                result.limited = True
             continue
-        if chunk and used + size > chunk_limit:
-            chunks.append(chunk)
-            chunk = {}
-            used = 0
-        chunk[item.id] = text
-        used += size
-        total -= size
-    if chunk:
-        chunks.append(chunk)
-    return chunks, bool(limited)
+        end, text = part(item, 0, room)
+        long.append((item, end if add(item, text, (0, end)) else 0))
+    # The rest of a long text comes last, so it cannot displace shorter evidence.
+    for item, start in long:
+        while start < len(item.raw):
+            room = min(chunk_limit, total) - len(item.id) - 12
+            if room < MIN_PART:
+                result.limited = True
+                break
+            end, text = part(item, start, room)
+            if text.strip():
+                add(item, text, (start, end))
+            start = end
+    result.line_divided = any(
+        end < len(item.raw) and item.raw[end - 1] not in "\r\n"
+        for item, _ in long
+        for spans in result.spans
+        if item.id in spans
+        for end in (spans[item.id][1],)
+    )
+    return result
 
 
 def spelling_conflicts(evidence: list[Evidence]) -> list[dict]:

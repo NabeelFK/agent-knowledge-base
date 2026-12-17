@@ -492,7 +492,7 @@ def submit_file(
     sub_id = f"sub-{uuid.uuid4().hex[:24]}"
     # Reuse existing staged file if identical content hash already staged & valid
     prior = db.execute(
-        "SELECT id, staged_path, content_sha256 FROM inbox_submissions WHERE content_sha256 = ? AND staged_path != '' ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, staged_path, content_sha256 FROM inbox_submissions WHERE content_sha256 = ? AND staged_path != '' ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (digest,),
     ).fetchone()
     staged_rel = ""

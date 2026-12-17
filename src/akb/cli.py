@@ -32,6 +32,7 @@ from akb.permissions_cli import add_permissions_parser, permissions_command
 from akb.processing import extraction_mode, next_request, run_batch
 from akb.providers_cli import add_providers_parser, providers_command
 from akb.queries import report_error, update_index
+from akb.queue_service import held_sources
 from akb.records import job_path, save_record
 from akb.storage import candidates, database, processor_lock, save_import
 from akb.vault import initialize
@@ -245,6 +246,16 @@ def doctor(config: Config, args: argparse.Namespace) -> int:
     )
 
 
+def report_held(conn: sqlite3.Connection, *, processor_locked: bool) -> None:
+    """Say which work a direct run leaves out, because repeating it could duplicate a request."""
+    if held := len(held_sources(conn, processor_locked=processor_locked)):
+        print(
+            f"{held} source(s) left out, because an earlier queue outcome is uncertain. "
+            "Review 'akb queue status' and 'akb queue reconcile'.",
+            file=sys.stderr,
+        )
+
+
 def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
     if args.write_note and config.vault is None:
         raise AKBError("Configure paths.vault or AKB_VAULT before requesting notes.")
@@ -296,7 +307,16 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
     failed = False
     count = 0
     with processor_lock(config.workspace), database(config.database) as connection:
-        rows = selected(connection, config, args.limit, args.source_id, args.retry_errors)
+        rows = selected(
+            connection,
+            config,
+            args.limit,
+            args.source_id,
+            args.retry_errors,
+            processor_locked=True,
+        )
+        if args.source_id is None:
+            report_held(connection, processor_locked=True)
         if not rows:
             print("0 source(s) attempted.")
             return 0
@@ -405,7 +425,7 @@ def process(config: Config, args: argparse.Namespace) -> int:
     if args.dry_run:
         with database(config.database, readonly=True) as connection:
             rows = (
-                candidates(connection, args.limit or 10, time.time())
+                candidates(connection, args.limit or 10, time.time(), held=held_sources(connection))
                 if connection is not None
                 else []
             )
@@ -420,6 +440,7 @@ def process(config: Config, args: argparse.Namespace) -> int:
     if args.limit is None:
         raise AKBError("Supply --limit for processing, or use --dry-run.")
     with processor_lock(config.workspace), database(config.database) as connection:
+        report_held(connection, processor_locked=True)
         outcomes = run_batch(
             connection,
             config,

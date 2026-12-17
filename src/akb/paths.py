@@ -2,6 +2,7 @@ import hashlib
 import os
 import re
 import stat
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,6 +16,9 @@ SOURCE_ID = re.compile(
     r"|github-[a-f0-9]{24}"
     r"|web-[a-f0-9]{24}"
 )
+# Windows reports a changed location for a file that another process is deleting, such as a SQLite
+# journal. The whole check is repeated, so a real redirect is still refused.
+RESOLVE_ATTEMPTS = 12
 
 
 def source_key(shortcode: str) -> str:
@@ -76,14 +80,19 @@ def managed_child(parent: Path, name: str) -> Path:
     ):
         raise AKBError("Invalid Windows managed path component.")
     child = parent / name
-    try:
-        metadata = child.lstat()
-    except FileNotFoundError:
-        pass
-    else:
-        junction_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
-        if stat.S_ISLNK(metadata.st_mode) or getattr(metadata, "st_reparse_tag", 0) == junction_tag:
-            raise AKBError("Managed paths cannot be symbolic links or junctions.")
-    if child.resolve() != parent.resolve() / name:
-        raise AKBError("Managed paths cannot redirect outside their expected location.")
-    return child
+    for _ in range(RESOLVE_ATTEMPTS):
+        try:
+            metadata = child.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            junction_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+            if (
+                stat.S_ISLNK(metadata.st_mode)
+                or getattr(metadata, "st_reparse_tag", 0) == junction_tag
+            ):
+                raise AKBError("Managed paths cannot be symbolic links or junctions.")
+        if child.resolve() == parent.resolve() / name:
+            return child
+        time.sleep(0.002)
+    raise AKBError("Managed paths cannot redirect outside their expected location.")

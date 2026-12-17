@@ -1,6 +1,7 @@
 """Foreground continuous queue execution built on the bounded queue worker."""
 
 import hashlib
+import re
 import signal
 import sqlite3
 import threading
@@ -36,6 +37,12 @@ class StopRequest:
         if self.stop.is_set():
             self.cancel.set()
         self.stop.set()
+
+    def wait(self, seconds: float) -> None:
+        """Wait for a stop request. Windows runs signal handlers only between short waits."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0 and not self.stop.wait(min(left, 0.5)):
+            pass
 
 
 @contextmanager
@@ -74,8 +81,12 @@ def inspect_queue(
     no_download: bool,
     write_note: bool,
     max_selected: int = 1,
+    after: tuple | None = None,
 ) -> dict:
-    """Inspect the existing queue read-only, without starting a session or provider."""
+    """Inspect one page of the queue read-only, without starting a session or provider.
+
+    position continues a scan that found too little in this page. It is None at the end.
+    """
     stamp = instant.isoformat(timespec="seconds")
     allow_new = window_open(config.watch.window, instant.astimezone())
     result = {
@@ -86,6 +97,8 @@ def inspect_queue(
         "requires_owner_action": 0,
         "window_open": allow_new,
         "authorization": "manual_external_only",
+        "inspection_complete": True,
+        "position": None,
     }
     with database(config.database, readonly=True, timeout=0.25) as conn:
         if not queued(conn):
@@ -106,13 +119,16 @@ def inspect_queue(
         ).fetchone()[0]
         if not allow_new:
             return result
-        for ev in scheduler.candidate_schedules(
-            conn, config, no_download=no_download, unattended=True, now_iso=stamp
-        ):
+        page, result["position"] = scheduler.candidate_page(
+            conn, config, after=after, no_download=no_download, unattended=True, now_iso=stamp
+        )
+        result["inspection_complete"] = result["position"] is None
+        for ev in page:
             ev = admit(config, resources, ev, write_note=write_note)
-            if ev["decision"] in {"ready", "ready_local"}:
+            if ev["decision"] in scheduler.READY:
                 result["selected"].append(ev)
                 if len(result["selected"]) >= max_selected:
+                    result["inspection_complete"] = False
                     break
             else:
                 result["skipped"].append(ev)
@@ -124,13 +140,33 @@ def inspect_queue(
 
 
 def admit(config: Config, resources: ResourceObserver, ev: dict, *, write_note: bool) -> dict:
-    if ev["decision"] not in {"ready", "ready_local"}:
+    if ev["decision"] not in scheduler.READY:
         return ev
     condition = resources.evaluate(config, ev["remaining_work"], write_note=write_note)
     result = {**ev, "resources": condition}
     if not condition["ready"]:
         result.update(decision="deferred_resources", reason_code=condition["reason_code"])
     return result
+
+
+# Stages report themselves only when no cached result fits, so each entry is real work.
+STAGE_RESOURCES = {
+    "relevance review": "inference",
+    "caption review": "inference",
+    "visual evidence": "inference",
+    "synthesis chunk": "inference",
+    "media acquisition": "storage",
+    "speech from cached audio": "video_media",
+    "OCR": "visual_media",
+}
+
+
+def stage_work(stage: str) -> dict | None:
+    """Return what one processing stage needs, instead of what the whole job needed."""
+    need = STAGE_RESOURCES.get(re.sub(r" \d+$", "", stage))
+    if need is None:
+        return None
+    return {name: name == need for name in ("inference", "visual_media", "video_media")}
 
 
 def _waiting_state(plan: dict) -> str:
@@ -174,7 +210,7 @@ def watch(
     if not config.workspace.is_absolute():
         raise RequestError("Queue watch requires a resolved workspace.")
     request = stop or StopRequest()
-    wait = wait or request.stop.wait
+    wait = wait or request.wait
     observer = resources or ResourceObserver(monotonic=monotonic, utcnow=utcnow)
     workspace = config.workspace.resolve()
     vault = config.vault
@@ -193,6 +229,11 @@ def watch(
     last_event = None
     backoff = config.watch.poll_seconds
     stop_reason = ""
+    # A scan of a long queue continues page by page. A restart begins at the front again.
+    position = None
+    scan_started = utcnow()
+    waits: dict[tuple[str, str], dict] = {}
+    scan_next_at = None
 
     def emit(state: str, **details) -> dict:
         nonlocal last_event
@@ -231,13 +272,16 @@ def watch(
                             "Workspace or vault changed. Restart the queue monitor.",
                             "watch_restart_required",
                         )
-                instant = utcnow()
-                counts["polls"] += 1
+                if position is None:
+                    scan_started = utcnow()
+                    waits, scan_next_at = {}, None
+                    counts["polls"] += 1
                 try:
                     plan = inspect_queue(
                         config,
                         observer,
-                        instant=instant,
+                        instant=scan_started,
+                        after=position,
                         no_download=no_download,
                         write_note=write_note,
                     )
@@ -250,6 +294,19 @@ def watch(
                     for skipped in plan["skipped"]:
                         seen = deferred if skipped["decision"].startswith("deferred_") else blocked
                         seen.add(skipped["job_id"])
+                        # One example of each condition explains the wait for any queue length.
+                        waits.setdefault((skipped["decision"], skipped["reason_code"]), skipped)
+                    when = plan["next_eligible_at"]
+                    scan_next_at = min(filter(None, (scan_next_at, when)), default=None)
+                    if candidate is None and plan["position"] is not None:
+                        position = plan["position"]
+                        continue
+                    position = None
+                    plan = {
+                        **plan,
+                        "skipped": list(waits.values()),
+                        "next_eligible_at": scan_next_at,
+                    }
 
                 def progress(event):
                     details = dict(
@@ -263,18 +320,9 @@ def watch(
                     emit("processing", **details)
 
                 def check_stage(stage):
-                    if stage not in {
-                        "OCR",
-                        "media evidence",
-                        "Whisper",
-                        "synthesis inference",
-                        "relevance inference",
-                        "vision inference",
-                    }:
+                    if (work := stage_work(stage)) is None:
                         return None
-                    condition = observer.evaluate(
-                        config, candidate["remaining_work"], write_note=write_note
-                    )
+                    condition = observer.evaluate(config, work, write_note=write_note)
                     if not condition["ready"]:
                         retry_at = utcnow() + timedelta(seconds=config.watch.resource_seconds)
                         return condition["reason_code"], retry_at.isoformat(timespec="seconds")
@@ -313,6 +361,7 @@ def watch(
                             "job_already_claimed",
                             "job_not_eligible",
                             "not_found",
+                            "reconciliation_required",
                             "database_busy",
                         }:
                             raise

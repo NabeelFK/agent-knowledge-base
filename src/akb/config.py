@@ -117,7 +117,7 @@ class RetentionConfig:
 
 @dataclass(frozen=True)
 class InboxConfig:
-    """Durable inbox, processing queue, and scheduler defaults (Phase 8.1–8.3)."""
+    """Durable inbox, processing queue, and scheduler defaults."""
 
     default_priority: int = 50
     max_submission_bytes: int = 10 * 1024 * 1024

@@ -1,4 +1,4 @@
-"""Owner-controlled CLI for the persistent inbox and durable processing queue (Phase 8.1)."""
+"""Owner-controlled CLI for the persistent inbox and durable processing queue."""
 
 from __future__ import annotations
 
@@ -328,6 +328,7 @@ def watch_command(config: Config, args: argparse.Namespace) -> int:
             write_note=args.write_note,
             max_selected=config.inbox.max_schedule_inspect,
         )
+        del plan["position"]
         if args.json:
             emit({"dry_run": True, **plan})
         else:
@@ -338,6 +339,8 @@ def watch_command(config: Config, args: argparse.Namespace) -> int:
                 print(f"  {item['job_id']} {item['decision']} ({item['reason_code']})")
             if not plan["window_open"]:
                 print("The processing window is closed.")
+            elif not plan["inspection_complete"]:
+                print("More jobs follow. The monitor continues past this preview.")
         return 0
 
     target = config_path(args.config)
@@ -415,6 +418,11 @@ def queue_command(config: Config, args: argparse.Namespace) -> int:
                 print(
                     f"  [SKIP]  {item['job_id']}  {item['decision']} ({item['reason_code']})  "
                     f"source={item['source_id']}"
+                )
+            if not result["inspection_complete"]:
+                print(
+                    f"Checked {result['inspected']} of {result['waiting_jobs']} waiting jobs. "
+                    "A run continues past this preview until it finds work."
                 )
         return 0
 

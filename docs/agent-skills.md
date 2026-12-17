@@ -21,7 +21,7 @@ defined task. Ordinary coding, debugging, or general questions must not trigger 
 a topic exists in your vault.
 
 Client-specific invocation controls vary across coding agents (documented from upstream specs;
-end-to-end client verification is scheduled for Phase 5.6):
+not yet verified end to end in each client):
 
 - **Open Agent Skills standard (`agentskills.io`)**: Defines `name`, `description`, `compatibility`,
   `metadata`, and `references/`. It does not define a universal hard explicit-only lock.

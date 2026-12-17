@@ -6,7 +6,8 @@ external provider. Change one job at a time, and only when the user asks for tha
 ## Inspect
 
 - `akb_plan_queue` (optional `job_id`, `limit`): the best first call for "why is this waiting?".
-  Each entry has a `decision`, an `explanation`, and an `owner_option`.
+  Each entry has a `decision`, an `explanation`, and an `owner_option`. If `inspection_complete` is
+  false, more jobs wait behind the checked ones. Do not say that nothing can run.
 - `akb_list_jobs` (optional `state`, `job_type`, `source_id`, `min_priority`, `max_priority`,
   `limit`, `offset`), `akb_get_job` (required `job_id`), `akb_queue_stats`
 - `akb_get_job_attempts`, `akb_get_job_checkpoints` (required `job_id`): earlier outcomes, and

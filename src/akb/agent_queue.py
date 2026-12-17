@@ -345,6 +345,7 @@ def _plan(ctx, conn, args):
         "provider_state": "cached",
         "waiting_jobs": total,
         "inspected": len(ready) + len(waiting),
+        "inspection_complete": found["inspection_complete"],
         "ready_count": len(ready),
         "waiting_count": len(waiting),
         "ready": [_explained(conn, config, entry) for entry in ready[:limit]],

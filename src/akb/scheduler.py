@@ -1,9 +1,12 @@
-"""Phase 8.3 provider-aware scheduling, error classification, cooldowns, and live authorization."""
+"""Provider-aware scheduling, error classification, cooldowns, and live authorization."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -289,6 +292,21 @@ def record_provider_success(
         (provider_id, scope_key),
     ).fetchone()
     return dict(row)
+
+
+def clear_local_outage(
+    conn: sqlite3.Connection, provider_id: str, *, now_iso: str | None = None
+) -> None:
+    """End a recorded outage once the local service answers. Ordinary checks write nothing."""
+    if (
+        scheduled(conn)
+        and conn.execute(
+            """SELECT 1 FROM provider_runtime_state
+        WHERE provider_id = ? AND scope_key = 'default' AND consecutive_failures > 0""",
+            (provider_id,),
+        ).fetchone()
+    ):
+        record_provider_success(conn, provider_id, now_iso=now_iso)
 
 
 def record_provider_failure(
@@ -902,34 +920,83 @@ def evaluate_job_schedule(
     }
 
 
-def candidate_schedules(
+READY = frozenset({"ready", "ready_local"})
+# Evaluate a few candidates per read transaction. Releasing it between groups lets writers in, and
+# grouping avoids one file lock for every statement.
+EVALUATION_GROUP = 25
+
+
+@contextmanager
+def _reading(conn: sqlite3.Connection):
+    """Hold one short read snapshot, unless the caller already has a transaction."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        conn.rollback()
+
+
+def candidate_page(
     conn: sqlite3.Connection,
     config: Config,
     *,
+    after: tuple | None = None,
     workload_auth: WorkloadAuthorization | None = None,
     no_download: bool = False,
     unattended: bool = False,
     now_iso: str | None = None,
-):
-    """Share the bounded, priority-ordered eligible scan between workers and observers."""
+) -> tuple[Iterator[dict[str, Any]], tuple | None]:
+    """Return one bounded page of eligible jobs in priority order, and where the next page starts.
+
+    The position is the sort key of the last job in the page. It is not stored and grants nothing.
+    None means that no eligible job follows. Keep now_iso the same for all pages of one scan.
+    """
     stamp = now_iso or now()
+    size = 4 * config.inbox.max_schedule_inspect
+    later = ""
+    params: list[Any] = [stamp]
+    if after is not None:
+        later = """AND (priority < ? OR (priority = ?
+            AND (eligible_at, created_at, id) > (?, ?, ?)))"""
+        params += [after[0], *after]
     rows = conn.execute(
-        """SELECT * FROM processing_jobs
-        WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
+        f"""SELECT * FROM processing_jobs
+        WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ? {later}
         ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
         LIMIT ?""",
-        (stamp, 4 * config.inbox.max_schedule_inspect),
+        (*params, size + 1),
     ).fetchall()
-    for row in rows:
-        yield evaluate_job_schedule(
-            conn,
-            config,
-            dict(row),
-            workload_auth=workload_auth,
-            no_download=no_download,
-            unattended=unattended,
-            now_iso=stamp,
-        )
+    more = len(rows) > size
+    rows = rows[:size]
+    position = None
+    if more:
+        position = tuple(rows[-1][key] for key in ("priority", "eligible_at", "created_at", "id"))
+
+    def evaluate():
+        pending = deque(rows)
+        while pending:
+            found = []
+            with _reading(conn):
+                while pending and len(found) < EVALUATION_GROUP:
+                    entry = evaluate_job_schedule(
+                        conn,
+                        config,
+                        dict(pending.popleft()),
+                        workload_auth=workload_auth,
+                        no_download=no_download,
+                        unattended=unattended,
+                        now_iso=stamp,
+                    )
+                    found.append(entry)
+                    if entry["decision"] in READY:
+                        break
+            # The caller may measure resources or claim the job, so no snapshot stays open.
+            yield from found
+
+    return evaluate(), position
 
 
 def build_schedule_plan(
@@ -961,6 +1028,9 @@ def build_schedule_plan(
             "ready_count": 0,
             "deferred_count": 0,
             "blocked_count": 0,
+            "inspected": 0,
+            "waiting_jobs": 0,
+            "inspection_complete": True,
             "selected": [],
             "skipped": [],
             "provider_runtime": get_provider_runtime(None, now_iso=stamp),
@@ -972,6 +1042,7 @@ def build_schedule_plan(
         if row is None:
             raise RequestError(f"Processing job '{job_id}' was not found.", "not_found")
         candidates = [dict(row)]
+        waiting = 1
     else:
         inspect = min(config.inbox.max_schedule_inspect, max_inspect or 200)
         rows = db.execute(
@@ -982,6 +1053,10 @@ def build_schedule_plan(
             (inspect,),
         ).fetchall()
         candidates = [dict(r) for r in rows]
+        waiting = db.execute(
+            """SELECT COUNT(*) FROM processing_jobs
+            WHERE state IN ('queued','deferred','retry_wait','blocked')"""
+        ).fetchone()[0]
 
     selected: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -1001,7 +1076,7 @@ def build_schedule_plan(
         )
         # Check missing staged file for disclosure
         sub = db.execute(
-            "SELECT * FROM inbox_submissions WHERE source_id = ? AND staged_path != '' ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM inbox_submissions WHERE source_id = ? AND staged_path != '' ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (job["source_id"],),
         ).fetchone()
         missing_artifacts: list[str] = []
@@ -1012,7 +1087,7 @@ def build_schedule_plan(
                 missing_artifacts.append(f"{exc.code}:{sub['staged_path']}")
         ev["missing_artifacts"] = missing_artifacts
 
-        if ev["decision"] in {"ready", "ready_local"}:
+        if ev["decision"] in READY:
             ready_count += 1
             if len(selected) < eff_limit:
                 selected.append(ev)
@@ -1031,6 +1106,10 @@ def build_schedule_plan(
         "ready_count": ready_count,
         "deferred_count": deferred_count,
         "blocked_count": blocked_count,
+        # An incomplete inspection says nothing about the jobs that follow.
+        "inspected": len(candidates),
+        "waiting_jobs": waiting,
+        "inspection_complete": len(candidates) >= waiting,
         "selected": selected,
         "skipped": skipped,
         "provider_runtime": get_provider_runtime(db, now_iso=stamp),

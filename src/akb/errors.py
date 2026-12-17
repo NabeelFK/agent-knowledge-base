@@ -2,6 +2,10 @@ class AKBError(Exception):
     """An error with a message suitable for CLI output."""
 
 
+class LocalServiceError(AKBError):
+    """A local service did not answer. The same request can succeed later."""
+
+
 class RequestError(AKBError):
     """A request that cannot be answered as written, such as an unknown ID or an empty query."""
 

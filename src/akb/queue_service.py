@@ -722,6 +722,18 @@ def _reconciliation_sql(conn: sqlite3.Connection, job: str) -> str:
     return f"({job}.state != 'running' AND ({job}.blocked_reason IN ({reasons}) {dispatch}))"
 
 
+def held_sources(conn: sqlite3.Connection | None, *, processor_locked: bool = False) -> set[str]:
+    """Return every source that unreconciled_job would hold, with one query."""
+    if not queued(conn):
+        return set()
+    interrupted = "OR job.state = 'running'" if processor_locked else ""
+    rows = conn.execute(
+        f"""SELECT DISTINCT job.source_id FROM processing_jobs AS job
+        WHERE {_reconciliation_sql(conn, "job")} {interrupted}"""
+    )
+    return {row["source_id"] for row in rows}
+
+
 def unreconciled_job(
     conn: sqlite3.Connection | None, source_id: str, *, processor_locked: bool = False
 ) -> str | None:
@@ -748,9 +760,14 @@ def require_source_reconciled(
 ) -> None:
     blocker = unreconciled_job(conn, source_id, processor_locked=processor_locked)
     if blocker is not None:
+        origin = (
+            "An external request may have completed or may still run."
+            if has_unresolved_dispatch(conn, blocker)
+            else "Its worker stopped before it recorded a result."
+        )
         raise RequestError(
-            f"Job '{blocker}' for this source has an uncertain outcome. The owner must run "
-            f"'akb queue reconcile {blocker}' before processing can continue.",
+            f"Job '{blocker}' for this source has an uncertain outcome. {origin} The owner must "
+            f"run 'akb queue reconcile {blocker}' before processing can continue.",
             "reconciliation_required",
         )
 
@@ -777,7 +794,12 @@ def reconcile_job(
     if not needs_recon:
         raise RequestError(
             f"Job '{job_id}' (state='{job['state']}', blocked_reason='{job['blocked_reason']}') "
-            "does not require lease/execution reconciliation.",
+            "does not require lease/execution reconciliation."
+            + (
+                f" Its lease ends at {job['lease_expires_at']}."
+                if job["state"] == "running"
+                else ""
+            ),
             "reconciliation_not_required",
         )
     uncertain_dispatches: list[dict[str, Any]] = []
@@ -1133,8 +1155,12 @@ def complete_attempt(
     retry_after_seconds: int = 0,
     eligible_at: str | None = None,
     now_iso: str | None = None,
+    counted: bool = True,
 ) -> dict[str, Any]:
-    """Finalize a claimed attempt and transition the job atomically after verifying ownership."""
+    """Finalize a claimed attempt and transition the job atomically after verifying ownership.
+
+    An uncounted attempt stays in the history but does not use up the job's allowance.
+    """
     db = require_queue_schema(conn)
     if outcome not in {"completed", "retry_wait", "blocked", "failed", "canceled"}:
         raise RequestError(f"Unsupported attempt outcome '{outcome}'.", "invalid_request")
@@ -1166,7 +1192,10 @@ def complete_attempt(
             final_state = "blocked"
             if clean_blocked not in RECONCILIATION_REASONS:
                 clean_blocked = "external_outcome_uncertain"
-        if final_state == "retry_wait" and row["attempts"] >= row["max_attempts"]:
+        allowed = row["max_attempts"]
+        if final_state == "retry_wait" and not counted:
+            allowed += 1
+        if final_state == "retry_wait" and row["attempts"] >= allowed:
             final_state = "failed"
         eligible = stamp
         if final_state == "retry_wait":
@@ -1181,7 +1210,8 @@ def complete_attempt(
             """UPDATE processing_jobs
             SET state = ?, updated_at = ?, eligible_at = ?,
                 last_error_code = ?, last_error_summary = ?, blocked_reason = ?,
-                outcome_summary = ?, owner_id = '', lease_token = '', lease_expires_at = ''
+                outcome_summary = ?, owner_id = '', lease_token = '', lease_expires_at = '',
+                max_attempts = ?
             WHERE id = ?""",
             (
                 final_state,
@@ -1191,6 +1221,7 @@ def complete_attempt(
                 clean_err,
                 clean_blocked,
                 clean_summary,
+                allowed,
                 job_id,
             ),
         )

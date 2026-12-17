@@ -59,7 +59,7 @@ Each file is validated for supported image extensions and PNG/JPEG/WEBP magic by
 - `yt-dlp` is invoked with `--ignore-config --no-plugin-dirs --no-cookies --no-cookies-from-browser --use-extractors <Instagram|TikTok> --retries 0 --socket-timeout 20`.
 - **Residual limitations**: Pre-request DNS checks do not eliminate OS/network-level DNS rebinding, and validating the initial URL does not constrain every downstream CDN hop performed inside external `yt-dlp`.
 
-## Permissions and Phase 8 integration boundary
+## Permissions and shared entry points
 
 - `sources.register` (offline URL registration only, `akb_register_source` in MCP) and `sources.acquire` (network-gated, direct-CLI-only) are excluded from `disabled`, `read-only`, and `knowledge-editor` profiles.
-- Shared ingestion functions in `akb.ingestion` (`register_url`, `import_tiktok`, `resolve_source`, `acquire_source`, `attach_source_images`) provide stable offline/network-separated entry points for future Phase 8 persistent inbox, Phase 9 capture, and Phase 12.1 integrations without writing directly to SQLite.
+- Shared ingestion functions in `akb.ingestion` (`register_url`, `import_tiktok`, `resolve_source`, `acquire_source`, `attach_source_images`) provide stable offline/network-separated entry points for the inbox and later capture integrations, without writing directly to SQLite.

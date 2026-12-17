@@ -20,6 +20,16 @@ Each `extractions/<source-id>/` directory has atomic checkpoints for routing, OC
 
 The version 2 raw evidence preserves original captions, transcript text, OCR confidences and polygons, and frame timestamps. Derived line groups retain links to their parent evidence. The transcript has no segment timestamps. `candidates.json` preserves potentially valuable excerpts outside the model's evidence budget. `knowledge.json` stores validated source-scoped statements, resource availability, and review flags. Offsets map normalized display text to its original source span. Direct visual observations retain frame IDs and review status. Long excerpts are split at list items and blank lines. A sentence that depends on the previous one carries that sentence as context. Restatements across the caption and speech are merged unless a number or negation differs. OCR text never supports a claim or recommendation directly and appears as on-screen text to verify. Titles must use terms found in the source. Grounding checks the source wording. Assessing the creator's claims and the visual interpretation still requires review.
 
+## Inbox and queue
+
+`inbox_submissions` records what was submitted, and `processing_jobs` holds at most one active job per source and kind. `processing_attempts` keeps each try, `job_checkpoints` its finished stages with file hashes, and `job_dispatch_markers` every external request. `provider_runtime_state` caches cooldowns.
+
+A worker claims one job with a lease and renews it from a separate connection. It checks ownership and cancellation before each stage and before anything is published. `scheduler.py` evaluates one bounded page of jobs at a time in short read transactions. The position of the next page is the sort key of the last job. It lives only in memory, so a restart begins at the front.
+
+Knowledge is published in a fixed order: evidence file, knowledge file, stage record, search index, notes. Each file is replaced atomically. After an interruption, the stage record and the file hash decide whether only the later steps are needed. Otherwise the fingerprinted results in `extractions/<source-id>/` prevent repeated model requests.
+
+If a request was recorded but its result was not, or a worker disappeared, `queue_service.require_source_reconciled` stops every path that could repeat the work, inside and outside the queue. [Inbox and processing queue](inbox.md) | [Recovery](recovery.md)
+
 ## Knowledge management
 
 JSON records under `extractions/` remain the source of truth for derived knowledge. SQLite adds the state that spans sources or comes from the user, and an index for lookups. `akb sync` rebuilds the derived part.
@@ -81,6 +91,9 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `config_edit.py`, `config_file.py` | Verified TOML edits and local file persistence |
 | `permissions.py`, `permissions_cli.py`, `operations.py` | Owner policy, profiles, resource limits and operation inventory |
 | `authorization.py`, `agent_operations.py`, `access_paths.py` | Trusted setup, centralized dispatch, approvals and filesystem boundaries |
+| `inbox.py`, `inbox_cli.py`, `queue_service.py` | Submissions, staged files, job states, leases and reconciliation |
+| `scheduler.py`, `queue_worker.py` | Job selection, cooldowns, execution, stage records and recovery |
+| `queue_watch.py`, `watch_resources.py`, `process_control.py` | Foreground monitor, resource checks and owned child processes |
 | `queue_contracts.py`, `agent_queue.py` | One definition of each agent inbox and queue operation, and the adapters that call the owner's queue services |
 | `mcp_tools.py`, `mcp_server.py` | Optional local stdio MCP server, tool schemas, and gateway dispatch |
 | `skill_assets.py`, `skills/akb/` | Packaged portable agent skill (`SKILL.md`) and progressive reference guides |
