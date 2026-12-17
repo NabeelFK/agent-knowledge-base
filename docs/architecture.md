@@ -36,7 +36,9 @@ If a request was recorded but its result was not, or a worker disappeared, `queu
 
 A cut JSON object cannot be parsed, and an attachment carries its checksum. AKB therefore recognizes complete files by their content and needs no waiting time. The folder is changed only after the database commit. One lock per workspace keeps two scans apart.
 
-Files were chosen over a network receiver, because a folder also works while the computer is off and needs no open port, pairing or firewall rule. The format does not depend on the folder, so another transport can deliver the same object. [Format and security](capture.md)
+Files were chosen over a network receiver, because a folder needs no open port, pairing or firewall rule, and files wait there while AKB is not running. The format does not depend on the folder, so another transport can deliver the same object.
+
+The folder is meant for local programs. Capture from a phone or another computer is planned through a private Discord channel that the user owns. It is optional and not implemented. [Format, security and plans](capture.md)
 
 ## Knowledge management
 

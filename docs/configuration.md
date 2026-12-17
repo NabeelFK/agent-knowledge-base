@@ -115,7 +115,7 @@ These thresholds apply to the monitor. The manual queue command retains its exis
 
 ## Capture folder
 
-`[capture].directory` is the folder that receives [capture files](capture.md) from your other devices. Capture is off while it is unset. The folder must exist and lie outside the workspace. A running monitor picks up a new value. Agents cannot read or change it.
+`[capture].directory` is a folder on your computer that receives [capture files](capture.md) from your scripts and other programs. Folder capture is off while it is unset. The folder must exist and lie outside the workspace. A running monitor picks up a new value. Agents cannot read or change it.
 
 ## Search
 

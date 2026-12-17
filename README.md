@@ -86,16 +86,16 @@ Import your own text, images and links, track resources that creators offer or w
 
 ## Capture from other devices
 
-Choose a folder, for example one that your phone and computer already synchronize. AKB turns the capture files in it into inbox submissions, also if they arrived while the computer was off.
+Choose a folder on your computer. AKB turns the capture files that your scripts or other programs write there into inbox submissions, also if they were written while AKB was not running.
 
 ```text
-akb config set capture.directory "D:/Sync/AKB Capture"
+akb config set capture.directory "D:/AKB Capture"
 akb capture create --url https://github.com/owner/repo
 akb capture scan
 akb capture status
 ```
 
-Capturing never downloads or processes anything by itself. The file format is documented for your own scripts. Ready-made phone and browser clients are planned. [Capture from other devices](docs/capture.md)
+Capturing never downloads or processes anything by itself. The file format is documented for your own scripts. Capture from a phone or another computer is not available yet. It is planned through a private Discord channel that you own, as an option that you turn on yourself. [Capture from other devices](docs/capture.md)
 
 ## Extraction behavior
 

@@ -1,8 +1,10 @@
 # Capture from other devices
 
-Another device writes a small file into a folder. AKB picks it up and adds it to the [inbox](inbox.md). The folder can be synchronized by a service that you already use, so you can capture while your computer is off.
+AKB collects small capture files from a folder on your computer and adds them to the [inbox](inbox.md). Your own scripts and other programs can write these files. This page describes the folder and the file format.
 
-AKB has no ready-made iPhone, Android or browser client yet. This page describes the folder and the file format that such a client needs. The format was tested with synthetic files on Windows and Linux, not with phones or synchronization services.
+**Capture from a phone or another computer is not available yet.** [What is planned](#planned-capture-from-a-phone-or-another-computer)
+
+The format was tested with synthetic files on Windows and Linux, not with phones or synchronization services.
 
 - [Set up the folder](#set-up-the-folder)
 - [What happens to a file](#what-happens-to-a-file)
@@ -10,6 +12,7 @@ AKB has no ready-made iPhone, Android or browser client yet. This page describes
 - [Fix a capture that does not arrive](#fix-a-capture-that-does-not-arrive)
 - [File format](#file-format)
 - [Write a client](#write-a-client)
+- [Planned: capture from a phone or another computer](#planned-capture-from-a-phone-or-another-computer)
 - [Security](#security)
 - [Limitations](#limitations)
 
@@ -18,16 +21,16 @@ AKB has no ready-made iPhone, Android or browser client yet. This page describes
 Capture is off until you choose a folder. Create it first. It must be outside the AKB workspace.
 
 ```text
-akb config set capture.directory "D:/Sync/AKB Capture"
+akb config set capture.directory "D:/AKB Capture"
 akb capture status
 akb queue watch
 ```
 
 `akb queue watch` collects new files whenever it looks for work. Without the monitor, use `akb capture scan`. Both only add submissions to the queue. Downloads, external providers and processing keep their own rules.
 
-If a service synchronizes the folder, set the folder to stay on your computer ("Always keep on this device" in OneDrive and iCloud for Windows). AKB does not open files that exist only in the cloud, because that would start a download.
+AKB reads any folder on your computer, but it does not support or test a particular synchronization service. If a service synchronizes the folder anyway, set the folder to stay on your computer ("Always keep on this device" in OneDrive and iCloud for Windows). AKB does not open files that exist only in the cloud, because that would start a download.
 
-Try it without a phone:
+Try it:
 
 ```text
 akb capture create --url https://github.com/owner/repo --note "Try this"
@@ -49,12 +52,12 @@ Every command accepts `--json`. To add something directly on the computer that r
 
 | State | Where the item is | What it means |
 | --- | --- | --- |
-| Created | On the other device | Nothing has reached AKB |
+| Created | With the program that wrote it | Nothing has reached AKB |
 | Delivered | In the capture folder | AKB has not read it, for example because it is not running |
 | Accepted | In the AKB inbox | Stored permanently. The capture file is removed |
 | Queued, completed | In the [queue](inbox.md#job-states) | Processing waits, runs or is finished |
 
-A client can only confirm the first state. Synchronization happens while both devices are on and connected, or through the service's own storage. Your computer receives nothing while it is off.
+A client can only confirm that it wrote the file. AKB collects it the next time it looks at the folder.
 
 AKB removes a capture file only after the submission is stored. If AKB stops in between, the file is still there. The next scan recognizes it and only removes it. The database and the folder cannot change in one step, so a file can briefly exist in both places. It never causes a second submission.
 
@@ -105,7 +108,7 @@ Processing every captured video automatically, after you allow it once, is plann
 
 These files wait in the folder. The monitor looks at an incomplete file again only after it changes. `stalled` marks files that have waited for more than a day.
 
-A file that can never be accepted moves to the `rejected` folder inside the capture folder, so you can see it on your other devices as well. Correct it, check it with `akb capture validate`, and move it back. AKB does not empty this folder.
+A file that can never be accepted moves to the `rejected` folder inside the capture folder, so you can see it next to the others. Correct it, check it with `akb capture validate`, and move it back. AKB does not empty this folder.
 
 ## File format
 
@@ -159,18 +162,34 @@ The file lies next to the capture file. Its name is the capture ID with one of t
 
 Do not resolve links or download media. AKB recognizes short links and tracking parameters itself.
 
-| Platform | Planned way | Still to be tested on real devices |
-| --- | --- | --- |
-| iPhone, iPad | A shortcut in the share sheet that writes the file to iCloud Drive | What Instagram and TikTok pass on, the file name that is saved, checksums of images, errors without storage |
-| Android | A share target that writes to a folder chosen by the user | Whether an existing free app is enough, background synchronization |
-| Desktop browser | A button that saves the current address | How a page can write to the folder without broad permissions |
-| Other programs | Write the same file, or call `akb capture create` | |
+A program on the same computer can also call `akb capture create`.
 
 If a share contains text with a link, put the link into `url`. A link inside `text` is stored as plain text.
 
+## Planned: capture from a phone or another computer
+
+Nothing in this section works yet, and details can change.
+
+AKB will receive items through a private Discord channel that you own. Items wait there while your computer is off. AKB collects them when it runs and adds them to the same inbox.
+
+- **Optional.** It is off until you set it up. Local capture and everything else work without a Discord account.
+- **Your own channel.** You create the server, the channel and its access. AKB runs no server and opens no port.
+- **Limited access.** The part that receives can only read, and setup limits it to that one channel. Each phone that uses the Shortcut gets its own access, which you can revoke alone.
+- **Not for confidential material.** Discord can read what you send through it.
+
+| Platform | Planned way | Still open |
+| --- | --- | --- |
+| iPhone, iPad | A ready-made Shortcut in the share sheet | What Instagram and TikTok pass on |
+| Android | Share or paste with the Discord app | Whether sharing works well enough on real devices |
+| Other computers | Paste into the channel with the Discord app or website | Whether a browser button is worthwhile |
+
+The planned file types are the ones in [Attachments](#attachments). Uploaded videos are not included. Links to videos are.
+
+Before this becomes available, the project has to confirm what Discord's developer rules require for storing, processing and deleting captured messages.
+
 ## Security
 
-- **Anyone who can write to the folder can submit items.** This includes people you share the folder with. The service that synchronizes it can read every capture until AKB removes it, and may keep deleted versions.
+- **Anyone who can write to the folder can submit items.** This includes people you share the folder with. If a service synchronizes it, that service can read every capture until AKB removes it, and may keep deleted versions.
 - A capture can add material to the queue, and nothing else. The format has no field for commands, paths, providers, permissions, downloads or approvals.
 - Captured text is treated as untrusted evidence, like all imported content.
 - AKB checks a URL without opening it. Local addresses, addresses with a password and unusual ports are refused.
@@ -182,6 +201,7 @@ These checks limit what a file can do. They do not isolate AKB from other progra
 
 ## Limitations
 
+- Capture from a phone or another computer is not available yet.
 - A captured Reel or TikTok link needs your decision before AKB processes the video. [Videos from Instagram and TikTok](#videos-from-instagram-and-tiktok)
 - AKB checks that a capture file is unchanged before it removes the file. A program that replaces the file between these two steps can lose the replacement.
 - While a job runs, the monitor does not look at the folder. New files wait until the job ends.

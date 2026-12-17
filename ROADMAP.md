@@ -10,7 +10,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Durable local inbox, SQLite processing queue, provider-aware scheduler, and bounded manual queue worker (`akb inbox`, `akb queue plan|run|checkpoints|reconcile`, `akb providers runtime|clear-cooldown`) with atomic file staging, deduplication, durable stage checkpoints, cooldowns, live per-dispatch authorization, stale-worker publication fencing, queued reassessment, and explicit expired-lease reconciliation (`docs/inbox.md`)
 - Foreground continuous queue monitoring (`akb queue watch`) with interruptible idle waiting, local resource thresholds, optional processing windows, structured progress, and graceful shutdown
 - Queue recovery: jobs behind any number of blocked ones are found, finished steps are reused after an interruption, short links keep their jobs when resolved, and work with an uncertain external outcome waits for your decision in every command
-- A capture folder that other devices can write to (`akb capture`), with a documented file format, repeat-safe delivery, offline use through any synchronized folder, and collection by the queue monitor (`docs/capture.md`)
+- A local capture folder for your scripts and other programs (`akb capture`), with a documented file format, repeat-safe delivery, and collection by the queue monitor (`docs/capture.md`)
 - Shared source adapter and unified ingestion architecture (`akb sources adapters|detect|add|resolve|acquire|attach-images`) for Instagram, TikTok, GitHub, and public web references
 - Instagram saved posts and collections from an official export, plus individual Instagram URL ingestion with automatic deduplication
 - Official TikTok saved-content exports (JSON, TXT, safe ZIP; favorites separated from likes), individual TikTok URLs, short-URL reconciliation, and public TikTok video processing
@@ -73,7 +73,10 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 
 **Continuous capture**
 - Optional background processing with the existing queue monitor, started manually or at user login. You choose it during setup, it needs no administrator rights, and you can inspect, stop or remove it at any time without losing knowledge
-- Ready-made sharing from iPhone and Android, and capture from a desktop browser, built on the capture folder
+- Optional capture from your phone and other computers through a private Discord channel that you own. Items wait in Discord while your computer is off. You create the channel and its access yourself, AKB runs no server, and everything else works without a Discord account. Its release depends on confirming what Discord's developer rules require
+- Sharing from the iPhone share sheet with a ready-made Shortcut. Sharing from Android is planned through the Discord app and still needs testing on real devices
+- Capture from a desktop browser
+- A command that shows and, after your confirmation, removes what came from Discord, without touching notes you edited or sources you also added in another way
 - Automatic download and local processing of the videos you capture, after you allow it once
 
 **Choice of intelligence provider**
