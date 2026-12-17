@@ -40,7 +40,9 @@ Files were chosen over a network receiver, because a folder needs no open port, 
 
 The folder is meant for local programs. Capture from a phone or another computer is planned through a private Discord channel that the user owns. It is optional and not available yet. [Format, security and plans](capture.md)
 
-The receiving part exists, but a constant in `discord_api.py` keeps it from connecting. Its tests use a simulated Discord. `discord_sync.py` records messages in two tables and does not add them to the inbox yet. It reads from the newest page back to the last known message, because the order of Discord's `after` parameter is not documented for a backlog. Each page and the new position are stored in one transaction, and no transaction is open during a request. The position moves only when a walk is complete. An empty page or an empty message can also mean a missing permission, so AKB reads a known message again before it trusts one.
+The Discord release gate prevents live access. The API and attachment tests use simulated responses. `discord_sync.py` reads from the newest page back to the last known message and records each page with the position of the walk in one transaction. The cursor advances when the walk completes. An empty page or an empty message can also mean a missing permission, so AKB reads a known message again before trusting one.
+
+`discord_delivery.py` translates ledger items into the same capture submissions used by the local folder. It records per-item progress, waits for the inbox commit before accepting an item, and clears the ledger payload when all parts have been accepted. For attachments it records the SHA-256 before submission. Recovery can reuse verified staged bytes or recognize an accepted file even after its download URL expires. Private source provenance links each submission to its original message. The monitor runs at most one Discord pass at a time alongside local queue work and shares the Discord lock with owner commands.
 
 `credentials.py` keeps the bot token in the store of the operating system. There is no fallback to a file.
 
@@ -109,6 +111,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `capture.py`, `capture_cli.py` | Capture format, folder scans and repeatable delivery into the inbox |
 | `credentials.py` | Bot token in the store of the operating system |
 | `discord_api.py`, `discord_sync.py`, `discord_cli.py` | Discord client that cannot connect yet, durable record of one channel, owner commands |
+| `discord_delivery.py`, `discord_attachment.py` | Capture translation, inbox recovery and bounded acquisition from simulated CDN responses |
 | `scheduler.py`, `queue_worker.py` | Job selection, cooldowns, execution, stage records and recovery |
 | `queue_watch.py`, `watch_resources.py`, `process_control.py` | Foreground monitor, resource checks and owned child processes |
 | `queue_contracts.py`, `agent_queue.py` | One definition of each agent inbox and queue operation, and the adapters that call the owner's queue services |

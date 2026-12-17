@@ -188,7 +188,11 @@ AKB will receive items through a private Discord channel that you own. Items wai
 
 The planned file types are the ones in [Attachments](#attachments). Uploaded videos are not included. Links to videos are.
 
-Still missing: adding the messages and their attachments to the inbox, collecting them while the monitor runs, and tests with the real service. Before this becomes available, the project also has to confirm what Discord's developer rules require for storing, processing and deleting captured messages.
+Simulated tests cover text, links and attachments reaching the existing inbox, including collection by the queue monitor. A message with several links or files can create several submissions. Text alongside a link or file becomes a note. When it exceeds the note limit, the note points to the full text retained in source provenance.
+
+An unsupported file, an oversized file or a file that fails validation can be reported without blocking other submissions from the message. Temporary failures get bounded retries. The owner-only status command reports recorded delivery problems and retry times. Discord message and channel IDs and signed attachment URLs are excluded from the agent inbox view.
+
+Live transport validation and the review of Discord's developer rules are still pending. If Discord removes a message before collection, AKB cannot recover it. AKB uses the first collected version of each message and ignores later edits.
 
 ## Security
 

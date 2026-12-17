@@ -138,7 +138,7 @@ How far each source is tested:
 | Source | Tested with |
 | --- | --- |
 | Windows Credential Manager | The real store |
-| macOS Keychain | Simulated system libraries only |
+| macOS Keychain | Simulated system libraries and the real Keychain on a macOS CI runner |
 | Linux keyring | A stand-in for `secret-tool` only |
 | `systemd` | A credential file in a test folder, not a running service |
 | `environment` | Real processes on Windows and Linux |
