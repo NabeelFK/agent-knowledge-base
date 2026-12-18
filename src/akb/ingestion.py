@@ -492,6 +492,10 @@ def attach_source_images(
         raise RequestError(
             f"Supply between 1 and {MAX_ATTACH_IMAGES} image files.", "invalid_request"
         )
+    from akb import inbox
+
+    for path in files:
+        inbox.reject_held_path(config, path, conn)
     row = conn.execute("SELECT payload FROM sources WHERE id = ?", (source_id,)).fetchone()
     if row is None:
         raise RequestError("No source matches that ID.", "not_found")

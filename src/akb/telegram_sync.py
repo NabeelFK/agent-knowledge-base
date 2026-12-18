@@ -1,12 +1,11 @@
 """Durable Telegram update, inbox delivery and receipt state."""
 
-import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
-from akb import capture, inbox, ingestion
+from akb import capture, inbox, ingestion, telegram_privacy
 from akb.credentials import TELEGRAM_TOKEN
 from akb.errors import RequestError
 from akb.queue_service import redact
@@ -16,7 +15,7 @@ from akb.telegram_api import TelegramError, positive_id
 BATCH = 10
 MAX_PENDING = 500
 MAX_ATTEMPTS = 4
-OFFSET_LIFETIME = 24 * 60 * 60
+OFFSET_LIFETIME = telegram_privacy.UPDATE_SECONDS
 FILE_ID = re.compile(r"[A-Za-z0-9_-]{1,512}")
 FILE_TOKEN = re.compile(TELEGRAM_TOKEN.pattern.encode("ascii"))
 PAUSE_CODES = {"telegram_authentication_failed", "telegram_poll_conflict"}
@@ -147,12 +146,18 @@ def record_updates(conn, state, updates, token, now):
     bot, user = state["bot_id"], state["user_id"]
     inserted = 0
     with conn:
+        cutoff = telegram_privacy.replay_cutoff(conn)
         for update in updates:
             record = parts_for(update, user, token)
             if not record:
                 continue
             message, date, parts = record
-            if not parts:
+            if (
+                not parts
+                or date <= cutoff
+                or date <= now - telegram_privacy.RETENTION_SECONDS
+                or telegram_privacy.is_deleted(conn, bot, user, message)
+            ):
                 continue
             inserted += conn.execute(
                 """INSERT OR IGNORE INTO telegram_messages(bot_id,user_id,message_id,sent_at,parts,state)
@@ -187,8 +192,9 @@ def _save_message(conn, row, parts, state, *, attempts=0, due=0, reason=""):
 def _hold_part(conn, config, client, row, parts, index, stopping):
     part = parts[index]
     kind, ext = part["kind"], part.get("ext", ".txt")
-    key = f"telegram:{row['bot_id']}:{row['user_id']}:{row['message_id']}:{index}"
-    identity = "telegram-" + hashlib.sha256(key.encode()).hexdigest()[:32]
+    identity = telegram_privacy.part_identity(
+        row["bot_id"], row["user_id"], row["message_id"], index
+    )
     sub_id = capture.delivery_id(identity, "akb-capture:telegram")
     manifest = {
         "akb_capture": capture.FORMAT,
@@ -213,7 +219,10 @@ def _hold_part(conn, config, client, row, parts, index, stopping):
             if accepted is not None:
                 return sub_id
             data = inbox.resume_delivery_file(
-                config, inbox.Delivery(sub_id, digest, digest, {}), ext
+                config,
+                inbox.Delivery(sub_id, digest, digest, {}),
+                ext,
+                folder=inbox.telegram_staging_folder(config, sub_id, ext),
             )
         if data is None:
             data = client.download(
@@ -337,11 +346,13 @@ def synchronize(conn, config, client, *, clock, stopping):
             "Run 'akb telegram setup' for the configured user.", "telegram_not_set_up"
         )
     bot, user = state["bot_id"], state["user_id"]
+    telegram_privacy.require_consent(conn, user)
     if str(bot) != client.token.reveal().split(":", 1)[0]:
         raise RequestError(
             "The stored bot differs from the paired bot.", "telegram_identity_changed"
         )
     now = clock()
+    telegram_privacy.maintain(conn, config, now)
     received, reason = 0, ""
     if now < state["eligible_at"]:
         return {"received": 0, "states": counts(conn, bot, user), "reason_code": state["reason"]}

@@ -635,6 +635,7 @@ def create(config: Config, directory: Path, *, file: Path | None = None, **field
     }
     data = b""
     if file is not None:
+        inbox.reject_held_path(config, file)
         data, suffix, digest = inbox._check_safe_local_file(
             file, max_bytes=config.inbox.max_submission_bytes
         )

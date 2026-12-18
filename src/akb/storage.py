@@ -35,7 +35,7 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 9
+VERSION = 10
 KNOWLEDGE_VERSION = 2
 ORGANIZATION_VERSION = 4
 QUEUE_VERSION = 5
@@ -509,6 +509,30 @@ COMMIT;
 """
 TELEGRAM_TABLES = {"telegram_connection", "telegram_messages"}
 
+TELEGRAM_LIFECYCLE_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS telegram_privacy (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    consent_user_id INTEGER,
+    notice TEXT,
+    consented_at REAL,
+    replay_before REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS telegram_tombstones (
+    capture_key TEXT PRIMARY KEY,
+    expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS telegram_tombstone_expiry ON telegram_tombstones(expires_at);
+CREATE TABLE IF NOT EXISTS telegram_cleanup (submission_id TEXT PRIMARY KEY);
+PRAGMA user_version = 10;
+COMMIT;
+"""
+TELEGRAM_LIFECYCLE_TABLES = {"telegram_privacy", "telegram_tombstones", "telegram_cleanup"}
+
+
+def telegram_lifecycle(connection: sqlite3.Connection | None) -> bool:
+    return connection is not None and connection.execute("PRAGMA user_version").fetchone()[0] >= 10
+
 
 def upgraded(connection: sqlite3.Connection) -> bool:
     """Report whether the knowledge tables exist. Read-only previews can open older files."""
@@ -612,6 +636,7 @@ def database(
                 + SCHEDULER_SCHEMA
                 + REMOTE_SCHEMA
                 + TELEGRAM_SCHEMA
+                + TELEGRAM_LIFECYCLE_SCHEMA
             )
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
@@ -624,6 +649,7 @@ def database(
             or (version >= 7 and not SCHEDULER_TABLES.issubset(tables))
             or (version >= 8 and not REMOTE_TABLES.issubset(tables))
             or (version >= 9 and not TELEGRAM_TABLES.issubset(tables))
+            or (version >= 10 and not TELEGRAM_LIFECYCLE_TABLES.issubset(tables))
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
@@ -635,7 +661,8 @@ def database(
                 + (CHECKPOINT_SCHEMA if version < 6 else "")
                 + (SCHEDULER_SCHEMA if version < 7 else "")
                 + (REMOTE_SCHEMA if version < 8 else "")
-                + TELEGRAM_SCHEMA
+                + (TELEGRAM_SCHEMA if version < 9 else "")
+                + TELEGRAM_LIFECYCLE_SCHEMA
             )
         yield connection
     finally:

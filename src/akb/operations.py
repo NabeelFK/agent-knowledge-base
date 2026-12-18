@@ -458,9 +458,29 @@ OPERATIONS = MappingProxyType(
             agent=False,
         ),
         "telegram.disconnect": op(
-            "Remove the stored Telegram bot token.",
+            "Withdraw Telegram consent and remove the stored bot token.",
             "",
-            "credential.write",
+            "credential.write db.write",
+            agent=False,
+        ),
+        "telegram.notice": op("Read the Telegram privacy notice.", "", "", agent=False),
+        "telegram.consent": op(
+            "Accept the current Telegram privacy notice.", "", "db.write", agent=False
+        ),
+        "telegram.list": op("List held Telegram captures.", "", "db.read", agent=False),
+        "telegram.delete": op(
+            "Delete one held Telegram capture.", "", "db.write workspace.write", agent=False
+        ),
+        "telegram.expire": op(
+            "Expire Telegram holds and retry file cleanup.",
+            "",
+            "db.write workspace.write",
+            agent=False,
+        ),
+        "telegram.purge": op(
+            "Disconnect and delete local Telegram captures.",
+            "",
+            "credential.write db.write workspace.write",
             agent=False,
         ),
     }

@@ -26,7 +26,7 @@ from akb.queue_service import (
     require_queue_schema,
     sanitize_metadata,
 )
-from akb.storage import json_text, now, queued
+from akb.storage import database, json_text, now, queued
 
 INBOX_SCHEMA_VERSION = 1
 # Set by the agent gateway adapter, never by a caller. The CLI always records its own channel.
@@ -230,9 +230,9 @@ def _validated_file_bytes(data: bytes, ext: str, max_bytes: int) -> tuple[bytes,
     return data, ext, digest
 
 
-def _staging_path(config: Config, filename: str) -> Path:
+def _staging_path(config: Config, filename: str, *, folder: str = "staged") -> Path:
     staged_dir = managed_child(config.workspace, "inbox")
-    staged_dir = managed_child(staged_dir, "staged")
+    staged_dir = managed_child(staged_dir, folder)
     return managed_child(staged_dir, filename)
 
 
@@ -246,10 +246,15 @@ def _prior_staged_file(conn: sqlite3.Connection, digest: str) -> sqlite3.Row | N
 
 
 def resume_delivery_file(
-    config: Config, delivery: Delivery, ext: str, *, conn: sqlite3.Connection | None = None
+    config: Config,
+    delivery: Delivery,
+    ext: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+    folder: str = "staged",
 ) -> bytes | None:
     """Recover verified bytes and discard an incomplete write under the caller's delivery lock."""
-    target = _staging_path(config, delivery.submission_id + ext)
+    target = _staging_path(config, delivery.submission_id + ext, folder=folder)
     temp = managed_child(target.parent, f".{target.name}.tmp")
     try:
         data, _, digest = _check_safe_local_file(
@@ -290,10 +295,16 @@ def resume_delivery_file(
 
 
 def _atomic_stage_bytes(
-    config: Config, sub_id: str, ext: str, data: bytes, *, resumable: bool = False
+    config: Config,
+    sub_id: str,
+    ext: str,
+    data: bytes,
+    *,
+    resumable: bool = False,
+    folder: str = "staged",
 ) -> str:
     """Atomically publish immutable staged bytes into <workspace>/inbox/staged/<sub_id><ext>."""
-    dest = _staging_path(config, sub_id + ext)
+    dest = _staging_path(config, sub_id + ext, folder=folder)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if resumable:
         tmp_name = managed_child(dest.parent, f".{dest.name}.tmp")
@@ -317,7 +328,7 @@ def _atomic_stage_bytes(
         except OSError:
             pass
         raise
-    return f"inbox/staged/{sub_id}{ext}"
+    return f"inbox/{folder}/{sub_id}{ext}"
 
 
 def verify_staged_file(config: Config, submission: dict[str, Any]) -> dict[str, Any]:
@@ -327,10 +338,12 @@ def verify_staged_file(config: Config, submission: dict[str, Any]) -> dict[str, 
     if not rel:
         return {"verified": True, "has_staged_file": False}
     parts = Path(rel).parts
-    if len(parts) != 3 or parts[0] != "inbox" or parts[1] != "staged":
+    folders = {"staged"}
+    if submission.get("runtime_channel") == TELEGRAM_CHANNEL:
+        folders.add("telegram-held")
+    if len(parts) != 3 or parts[0] != "inbox" or parts[1] not in folders:
         raise RequestError("Invalid staged file locator.", "invalid_submission")
-    staged_dir = managed_child(managed_child(config.workspace, "inbox"), "staged")
-    target = managed_child(staged_dir, parts[2])
+    target = _staging_path(config, parts[2], folder=parts[1])
     try:
         lst = os.lstat(target)
     except FileNotFoundError:
@@ -480,6 +493,36 @@ def _record_submission_in_tx(
     return _row_to_submission(row)
 
 
+def telegram_staging_folder(config: Config, sub_id: str, ext: str) -> str:
+    # Recover legacy schema 9 files that were published before the receipt row was committed.
+    held = _staging_path(config, sub_id + ext, folder="telegram-held")
+    legacy = _staging_path(config, sub_id + ext)
+    if not held.exists() and not held.with_name(f".{held.name}.tmp").exists():
+        if legacy.exists() or legacy.with_name(f".{legacy.name}.tmp").exists():
+            return "staged"
+    return "telegram-held"
+
+
+def reject_held_path(config: Config, path: Path, conn: sqlite3.Connection | None = None) -> None:
+    from akb import telegram_privacy
+
+    try:
+        relative = path.resolve().relative_to(config.workspace.resolve() / "inbox")
+    except ValueError:
+        return
+    if relative.parts and relative.parts[0].lower() == "telegram-held":
+        raise RequestError("The file is held for Telegram compliance.", "telegram_compliance_hold")
+    if len(relative.parts) == 2 and relative.parts[0].lower() == "staged":
+        if conn is None:
+            with database(config.database, readonly=True) as existing:
+                if existing is not None:
+                    reject_held_path(config, path, existing)
+        elif telegram_privacy.legacy_file_held(conn, relative.name.lower()):
+            raise RequestError(
+                "The file is held for Telegram compliance.", "telegram_compliance_hold"
+            )
+
+
 def hold_telegram(
     conn: sqlite3.Connection,
     config: Config,
@@ -505,7 +548,8 @@ def hold_telegram(
                 "The capture identity conflicts with the inbox.", "capture_id_conflict"
             )
         return sub_id
-    staged = resume_delivery_file(config, delivery, ext)
+    folder = telegram_staging_folder(config, sub_id, ext)
+    staged = resume_delivery_file(config, delivery, ext, folder=folder)
     publish = staged is None
     if publish:
         if data is None:
@@ -514,9 +558,9 @@ def hold_telegram(
     _, _, digest = _validated_file_bytes(staged, ext, config.inbox.max_submission_bytes)
     if digest != delivery.content:
         raise RequestError("The capture checksum changed.", "changed_file_content")
-    rel = f"inbox/staged/{sub_id}{ext}"
+    rel = f"inbox/{folder}/{sub_id}{ext}"
     if publish:
-        rel = _atomic_stage_bytes(config, sub_id, ext, staged, resumable=True)
+        rel = _atomic_stage_bytes(config, sub_id, ext, staged, resumable=True, folder=folder)
     with conn:
         _record_submission_in_tx(
             conn,
@@ -669,6 +713,9 @@ def submit_file(
 
     content holds bytes that the caller already read and verified. Then only the name of path counts.
     """
+    if content is None:
+        # Pre-read content comes from a caller that already checked its own location.
+        reject_held_path(config, path, conn)
     limit = config.inbox.max_submission_bytes
     if content is None:
         data, ext, digest = _check_safe_local_file(path, max_bytes=limit, boundary=boundary)
@@ -1080,6 +1127,7 @@ def list_submissions(
     source_id: str | None = None,
     job_id: str | None = None,
     origin: str | None = None,
+    include_held: bool = True,
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -1092,6 +1140,9 @@ def list_submissions(
         raise RequestError("limit must be 1..500 and offset >= 0.", "invalid_request")
     clauses: list[str] = []
     params: list[Any] = []
+    if not include_held:
+        clauses.append("runtime_channel != ?")
+        params.append(TELEGRAM_CHANNEL)
     if status:
         clauses.append("status = ?")
         params.append(status)
@@ -1121,22 +1172,30 @@ def list_submissions(
     }
 
 
-def get_submission(conn: sqlite3.Connection | None, submission_id: str) -> dict[str, Any]:
+def get_submission(
+    conn: sqlite3.Connection | None, submission_id: str, *, include_held: bool = True
+) -> dict[str, Any]:
     db = require_queue_schema(conn)
     row = db.execute("SELECT * FROM inbox_submissions WHERE id = ?", (submission_id,)).fetchone()
-    if row is None:
+    if row is None or (not include_held and row["runtime_channel"] == TELEGRAM_CHANNEL):
         raise RequestError(f"Inbox submission '{submission_id}' was not found.", "not_found")
     return _row_to_submission(row)
 
 
-def inbox_stats(conn: sqlite3.Connection | None) -> dict[str, Any]:
+def inbox_stats(conn: sqlite3.Connection | None, *, include_held: bool = True) -> dict[str, Any]:
     db = require_queue_schema(conn)
+    excluded = "" if include_held else TELEGRAM_CHANNEL
     by_status = {s: 0 for s in sorted(SUBMISSION_STATUSES)}
-    for row in db.execute("SELECT status, COUNT(*) AS n FROM inbox_submissions GROUP BY status"):
+    for row in db.execute(
+        "SELECT status, COUNT(*) AS n FROM inbox_submissions WHERE (?='' OR runtime_channel!=?) GROUP BY status",
+        (excluded, excluded),
+    ):
         by_status[row["status"]] = row["n"]
     by_type = {t: 0 for t in sorted(SUBMISSION_TYPES)}
     for row in db.execute(
-        "SELECT submission_type, COUNT(*) AS n FROM inbox_submissions GROUP BY submission_type"
+        "SELECT submission_type, COUNT(*) AS n FROM inbox_submissions "
+        "WHERE (?='' OR runtime_channel!=?) GROUP BY submission_type",
+        (excluded, excluded),
     ):
         by_type[row["submission_type"]] = row["n"]
     unique_staged = db.execute(
@@ -1144,9 +1203,10 @@ def inbox_stats(conn: sqlite3.Connection | None) -> dict[str, Any]:
         FROM (
             SELECT staged_path, MAX(staged_bytes) AS bytes
             FROM inbox_submissions
-            WHERE staged_path != ''
+            WHERE staged_path != '' AND (?='' OR runtime_channel!=?)
             GROUP BY staged_path
-        )"""
+        )""",
+        (excluded, excluded),
     ).fetchone()
     return {
         "total": sum(by_status.values()),

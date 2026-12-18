@@ -209,14 +209,14 @@ def _read(ctx, action, args):
         if action == "inbox.list":
             page = ctx.page(args)
             filters = {key: args[key] for key in args if key not in page}
-            found = inbox.list_submissions(conn, **filters, **page)
+            found = inbox.list_submissions(conn, include_held=False, **filters, **page)
             items = [_submission(conn, item) for item in found["submissions"]]
             return {"submissions": items, "page": _page(page, found["total"], items)}
         if action == "inbox.get":
-            found = inbox.get_submission(conn, args["submission_id"])
+            found = inbox.get_submission(conn, args["submission_id"], include_held=False)
             return {**_submission(conn, found), "note": found["note"]}
         if action == "inbox.stats":
-            return inbox.inbox_stats(conn)
+            return inbox.inbox_stats(conn, include_held=False)
         if action == "queue.list":
             page = ctx.page(args)
             filters = {key: args[key] for key in args if key not in page}

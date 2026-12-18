@@ -6,7 +6,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from akb import queries, search
+from akb import inbox, queries, search
 from akb.config import RETENTION, Config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.pipeline import import_record
@@ -141,6 +141,7 @@ def supplied_text(value: str) -> Supplied:
 
 def add_command(config: Config, args: argparse.Namespace) -> int:
     if args.file is not None:
+        inbox.reject_held_path(config, args.file)
         supplied = read_file(args.file)
     elif args.url is not None:
         if args.source_url:
@@ -182,6 +183,7 @@ def resources_command(config: Config, args: argparse.Namespace) -> int:
                 "description": label(args.description, "--description", 1000),
             }
             if args.file is not None:
+                inbox.reject_held_path(config, args.file, conn)
                 supplied = read_file(args.file)
                 stored = store(config.workspace, supplied)
                 fields.update(filename=supplied.name, digest=supplied.digest)

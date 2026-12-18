@@ -12,11 +12,22 @@ from unittest.mock import patch
 from test_capture import PNG, Clock
 from test_queue_worker import _cfg
 
-from akb import capture, cli, credentials, inbox, queue_watch, storage, telegram_api, telegram_cli
+from akb import (
+    capture,
+    cli,
+    credentials,
+    inbox,
+    queue_watch,
+    storage,
+    telegram_api,
+    telegram_cli,
+    telegram_privacy,
+)
 from akb import telegram_sync as sync
 from akb.agent_operations import scoped_config
 from akb.config import CaptureConfig
 from akb.errors import RequestError
+from akb.paths import LockBusy
 from akb.queue_service import redact
 
 BOT, OWNER = 12345, 67890
@@ -122,6 +133,7 @@ class TelegramTests(unittest.TestCase):
         self.client = telegram_api.Client(credentials.parse_telegram_token(TOKEN), self.bot.request)
         with storage.database(self.cfg.database) as conn:
             sync.bind(conn, BOT, OWNER)
+            telegram_privacy.accept(conn, OWNER, telegram_privacy.NOTICE, NOW - 1)
 
     def run_pass(self):
         with storage.database(self.cfg.database) as conn:
@@ -168,7 +180,7 @@ class TelegramTests(unittest.TestCase):
     def test_replay_and_smaller_offset_after_inactivity(self):
         self.bot.updates = [message(450, 1, text="note")]
         self.run_pass()
-        self.now += 8 * 86400
+        self.now += 2 * 86400
         self.bot.updates = [message(5, 1, text="note"), message(6, 2, text="another note")]
         self.run_pass()
         self.assertEqual(self.bot.offsets, [None, None])
@@ -368,7 +380,7 @@ class TelegramTests(unittest.TestCase):
             patch.object(telegram_api, "HTTPSConnection", side_effect=AssertionError("network")),
         ):
             self.assertFalse(telegram_cli.status(self.cfg)["available"])
-            for operation in ("setup", "sync", "disconnect"):
+            for operation in ("setup", "sync"):
                 out, err = io.StringIO(), io.StringIO()
                 with redirect_stdout(out), redirect_stderr(err):
                     code = cli.main(["telegram", operation, "--json"])
@@ -376,6 +388,228 @@ class TelegramTests(unittest.TestCase):
                 self.assertIn("telegram_not_released", out.getvalue() + err.getvalue())
             with self.assertRaises(RequestError), telegram_api.live_request("GET", "/", None):
                 self.fail("live request unexpectedly entered")
+
+    def test_consent_is_versioned_user_bound_and_revoked_before_store_access(self):
+        self.bot.updates = [message(1, 1, text="synthetic held capture")]
+        self.run_pass()
+        with (
+            patch.object(credentials, "remove_telegram", side_effect=RequestError("Locked store")),
+            self.assertRaises(RequestError),
+        ):
+            telegram_cli._disconnect(self.cfg)
+        self.assertFalse(telegram_cli.status(self.cfg)["consented"])
+        self.assertEqual(len(self.rows("inbox_submissions")), 1)
+        previous = self.bot.calls[:]
+        with (
+            patch.object(telegram_api, "RELEASED", True),
+            patch.object(credentials, "prompt_token", side_effect=AssertionError("token prompt")),
+            patch.object(credentials, "load_telegram", side_effect=AssertionError("token read")),
+        ):
+            for action in (
+                lambda: telegram_cli._setup(self.cfg, True),
+                lambda: telegram_cli.run_sync(self.cfg),
+                self.run_pass,
+            ):
+                with self.assertRaises(RequestError) as error:
+                    action()
+                self.assertEqual(error.exception.code, "telegram_consent_required")
+        self.assertEqual(self.bot.calls, previous)
+        with storage.database(self.cfg.database) as conn:
+            with self.assertRaises(RequestError):
+                telegram_privacy.accept(conn, OWNER, "outdated", NOW)
+            telegram_privacy.accept(conn, OWNER + 1, telegram_privacy.NOTICE, NOW)
+        self.assertFalse(telegram_cli.status(self.cfg)["consented"])
+
+    def test_delete_a_message_recovers_locked_files_without_replay_or_local_loss(self):
+        self.bot.updates = [message(1, 1, caption="fixture caption", document=document())]
+        self.run_pass()
+        with storage.database(self.cfg.database) as conn:
+            local = inbox.submit_text(conn, self.cfg, "synthetic local capture")
+            entry = telegram_privacy.list_captures(conn)["captures"][0]
+            self.assertNotIn("fixture caption", str(entry))
+            ids = {part["submission"] for part in entry["parts"]}
+            held = [row for row in self.rows("inbox_submissions") if row["id"] in ids]
+            for row in held:
+                path = self.cfg.workspace / row["staged_path"]
+                self.assertEqual(path.parent.name, "telegram-held")
+                with self.assertRaises(RequestError) as error:
+                    inbox.submit_file(conn, self.cfg, path)
+                self.assertEqual(error.exception.code, "telegram_compliance_hold")
+                with self.assertRaises(RequestError):
+                    inbox.get_submission(conn, row["id"], include_held=False)
+            self.assertEqual(inbox.list_submissions(conn, include_held=False)["total"], 1)
+            self.assertEqual(inbox.inbox_stats(conn, include_held=False)["total"], 1)
+            path = self.cfg.workspace / held[-1]["staged_path"]
+            sidecar = path.with_name(f".{path.name}.tmp")
+            sidecar.write_bytes(b"synthetic partial")
+            unlink = Path.unlink
+
+            def locked(self, **args):
+                if self == sidecar:
+                    raise PermissionError("synthetic sharing violation")
+                return unlink(self, **args)
+
+            with patch.object(type(path), "unlink", locked):
+                result = telegram_privacy.maintain(conn, self.cfg, NOW, key=entry["capture_key"])
+            self.assertEqual(result["deleted_captures"], 1)
+            self.assertEqual(result["pending_file_cleanup"], 1)
+            self.assertTrue(sidecar.is_file())
+        self.assertEqual(
+            [row["id"] for row in self.rows("inbox_submissions")], [local["submission"]["id"]]
+        )
+        self.assertEqual(len(self.rows("processing_jobs")), 1)
+        self.bot.updates = [message(2, 1, caption="fixture caption", document=document())]
+        self.assertEqual(self.run_pass()["received"], 0)
+        self.assertFalse(self.rows("telegram_cleanup"))
+        self.assertFalse(sidecar.exists())
+        self.assertFalse(self.bot.receipts)
+        for row in held:
+            self.assertFalse((self.cfg.workspace / row["staged_path"]).exists())
+        # Once tombstones are pruned, the persisted time cutoff still rejects old messages.
+        self.now += telegram_privacy.REPLAY_SECONDS + 1
+        self.bot.updates = [message(1, 1, text="delayed fixture")]
+        self.assertEqual(self.run_pass()["received"], 0)
+        self.assertEqual(self.rows("telegram_tombstones"), [])
+
+    def test_purge_removes_interrupted_and_orphaned_files_and_keeps_replay_floor(self):
+        self.bot.updates = [message(1, 1, document=document())]
+        with patch.object(
+            inbox, "_record_submission_in_tx", side_effect=RuntimeError("interrupted")
+        ):
+            with self.assertRaises(RuntimeError):
+                self.run_pass()
+        held = self.cfg.workspace / "inbox" / "telegram-held"
+        orphan = held / ("sub-" + "f" * 24 + ".txt")
+        orphan.write_bytes(b"synthetic orphan")
+        self.assertEqual(len(list(held.iterdir())), 2)
+        with storage.database(self.cfg.database) as conn:
+            result = telegram_privacy.maintain(conn, self.cfg, NOW, purge=True)
+            self.assertEqual(result["deleted_captures"], 1)
+            self.assertEqual(result["pending_file_cleanup"], 0)
+            self.assertEqual(list(held.iterdir()), [])
+            self.assertIsNone(sync.connection(conn))
+            self.assertFalse(telegram_privacy.consented(conn, OWNER))
+            sync.bind(conn, BOT, OWNER)
+            telegram_privacy.accept(conn, OWNER, telegram_privacy.NOTICE, NOW + 1)
+        self.now += 2
+        self.bot.updates = [
+            message(1, 1, document=document()),
+            message(2, 3, date=NOW + 2, text="newly submitted fixture"),
+        ]
+        self.assertEqual(self.run_pass()["received"], 1)
+        self.assertEqual(len(self.rows("inbox_submissions")), 1)
+        self.assertEqual(self.rows("processing_jobs"), [])
+
+    def test_automatic_expiry_cleans_legacy_files_and_inspection_is_paginated(self):
+        with patch.object(inbox, "telegram_staging_folder", return_value="staged"):
+            self.bot.updates = [
+                message(1, 1, text="old fixture"),
+                message(2, 2, text="other fixture"),
+            ]
+            self.run_pass()
+        rows = self.rows("inbox_submissions")
+        with storage.database(self.cfg.database) as conn:
+            first = telegram_privacy.list_captures(conn, limit=1)
+            second = telegram_privacy.list_captures(conn, before=first["next_before"])
+            self.assertEqual(len(first["captures"]), 1)
+            self.assertEqual(len(second["captures"]), 1)
+            self.assertIsNone(second["next_before"])
+            held_path = self.cfg.workspace / rows[0]["staged_path"]
+            with self.assertRaises(RequestError):
+                inbox.reject_held_path(self.cfg, held_path, conn)
+        self.now += telegram_privacy.RETENTION_SECONDS
+        self.run_pass()
+        self.assertFalse(self.rows("inbox_submissions"))
+        self.assertFalse(self.rows("telegram_messages"))
+        self.assertFalse(held_path.exists())
+        self.assertFalse(self.bot.receipts)
+
+    def lifecycle(self, *argv):
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        telegram_cli.add_telegram_parser(parser.add_subparsers(dest="command"))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = telegram_cli.telegram_command(self.cfg, parser.parse_args(["telegram", *argv]))
+        return code, json.loads(out.getvalue())
+
+    def test_lifecycle_cli_entry_points_work_offline_and_refuse_unknown_keys(self):
+        self.bot.updates = [message(1, 1, text="synthetic lifecycle fixture")]
+        self.run_pass()
+        with (
+            patch.object(telegram_api, "HTTPSConnection", side_effect=AssertionError("network")),
+            patch.object(credentials, "remove_telegram") as remove,
+        ):
+            self.assertEqual(
+                self.lifecycle("notice", "--json")[1]["notice"], telegram_privacy.NOTICE
+            )
+            code, listed = self.lifecycle("list", "--json")
+            self.assertEqual(code, 0)
+            self.assertNotIn("synthetic lifecycle fixture", json.dumps(listed))
+            with self.assertRaises(RequestError) as error:
+                self.lifecycle("delete", "0" * 64, "--yes")
+            self.assertEqual(error.exception.code, "not_found")
+            with self.assertRaises(RequestError):
+                self.lifecycle("delete", "not-a-key", "--yes")
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.lifecycle("purge")
+            self.assertEqual(self.lifecycle("disconnect")[1]["consented"], False)
+            code, result = self.lifecycle("delete", listed["captures"][0]["capture_key"], "--yes")
+            self.assertEqual((code, result["deleted_captures"]), (0, 1))
+            self.assertEqual(
+                self.lifecycle("consent", "--accept-policy", telegram_privacy.NOTICE)[0], 0
+            )
+            self.assertTrue(telegram_cli.status(self.cfg)["consented"])
+            self.assertEqual(self.lifecycle("purge", "--yes")[1]["token_removed"], True)
+            self.assertEqual(remove.call_count, 2)
+        self.assertFalse(telegram_cli.status(self.cfg)["consented"])
+        self.assertFalse(self.rows("inbox_submissions"))
+        self.assertFalse(self.rows("telegram_connection"))
+
+    def test_expire_does_not_create_a_workspace_database(self):
+        self.cfg = replace(self.cfg, workspace=self.root / "absent")
+        code, result = self.lifecycle("expire")
+        self.assertEqual((code, result["deleted_captures"]), (0, 0))
+        self.assertFalse(self.cfg.database.exists())
+
+    def test_lifecycle_commands_wait_for_a_running_pass(self):
+        with telegram_cli._lock(self.cfg):
+            for action in (
+                lambda: telegram_cli._disconnect(self.cfg),
+                lambda: self.lifecycle("purge", "--yes"),
+                lambda: self.lifecycle("expire"),
+            ):
+                with self.assertRaises(LockBusy):
+                    action()
+        self.assertTrue(telegram_cli.status(self.cfg)["consented"])
+
+    def test_retention_applies_while_consent_is_withdrawn(self):
+        self.bot.updates = [message(1, 1, text="synthetic retained fixture")]
+        self.run_pass()
+        with patch.object(credentials, "remove_telegram"):
+            telegram_cli._disconnect(self.cfg)
+        clock = lambda: NOW + telegram_privacy.RETENTION_SECONDS  # noqa: E731
+        with (
+            patch.object(telegram_api, "RELEASED", True),
+            patch.object(credentials, "load_telegram", side_effect=AssertionError("token read")),
+            self.assertRaises(RequestError) as error,
+        ):
+            telegram_cli.run_sync(self.cfg, clock=clock)
+        self.assertEqual(error.exception.code, "telegram_consent_required")
+        self.assertFalse(self.rows("inbox_submissions"))
+        self.assertFalse(self.rows("telegram_messages"))
+
+    def test_held_files_are_refused_by_image_attachment(self):
+        self.bot.updates = [message(1, 1, document=document())]
+        self.run_pass()
+        held = self.cfg.workspace / self.rows("inbox_submissions")[0]["staged_path"]
+        from akb import ingestion
+
+        with storage.database(self.cfg.database) as conn:
+            with self.assertRaises(RequestError) as error:
+                ingestion.attach_source_images(conn, self.cfg, "manual-" + "0" * 24, [held])
+        self.assertEqual(error.exception.code, "telegram_compliance_hold")
 
     def test_pair_and_sync_with_mock_store_and_api(self):
         values = {}
@@ -449,6 +683,39 @@ class TelegramTests(unittest.TestCase):
 
 
 class TelegramMigrationTests(unittest.TestCase):
+    def test_schema_nine_upgrade_is_atomic_and_does_not_inherit_consent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "state.sqlite3"
+            with patch.object(storage, "TELEGRAM_LIFECYCLE_SCHEMA", ""):
+                with storage.database(path) as conn:
+                    sync.bind(conn, BOT, OWNER)
+                    with conn:
+                        conn.execute("UPDATE telegram_connection SET next_offset=43")
+                        conn.execute(
+                            """INSERT INTO telegram_messages
+                               (bot_id,user_id,message_id,sent_at,parts,state)
+                               VALUES (?,?,?,?,?,'pending')""",
+                            (BOT, OWNER, 1, NOW, '[{"kind":"text","text":"synthetic"}]'),
+                        )
+            broken = storage.TELEGRAM_LIFECYCLE_SCHEMA.replace(
+                "PRAGMA user_version = 10;", "SELECT nonexistent();"
+            )
+            with patch.object(storage, "TELEGRAM_LIFECYCLE_SCHEMA", broken):
+                with self.assertRaises(sqlite3.Error), storage.database(path):
+                    self.fail("Unexpected upgrade success")
+            with storage.database(path, readonly=True) as conn:
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+                self.assertFalse(telegram_privacy.consented(conn, OWNER))
+                tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema")}
+                self.assertTrue(storage.TELEGRAM_LIFECYCLE_TABLES.isdisjoint(tables))
+            with storage.database(path) as conn:
+                self.assertTrue(storage.telegram_lifecycle(conn))
+                self.assertEqual(sync.connection(conn)["next_offset"], 43)
+                self.assertEqual(
+                    conn.execute("SELECT message_id FROM telegram_messages").fetchone()[0], 1
+                )
+                self.assertFalse(telegram_privacy.consented(conn, OWNER))
+
     def test_additive_upgrade_and_rollback_from_schema_eight(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder).resolve() / "state.sqlite3"
@@ -480,7 +747,7 @@ class TelegramMigrationTests(unittest.TestCase):
                 names = {r[0] for r in conn.execute("SELECT name FROM sqlite_schema")}
                 self.assertTrue(storage.TELEGRAM_TABLES.isdisjoint(names))
             with storage.database(path) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
                 self.assertEqual(
                     conn.execute("SELECT channel_id FROM remote_channels").fetchone()[0], 1
                 )

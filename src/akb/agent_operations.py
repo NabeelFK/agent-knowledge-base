@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
-from akb import collections, ingestion, reassessment, retrieval, search
+from akb import collections, inbox, ingestion, reassessment, retrieval, search
 from akb.access_paths import Boundary, allowed_import, outside, read_bounded
 from akb.config import Config
 from akb.config_schema import SETTINGS
@@ -349,6 +349,7 @@ def manual_input(ctx, action, args):
         supplied = Supplied("url", validate_url(string(args, "url", 2048)).encode("utf-8"))
     elif action == "knowledge.import":
         path, boundary = allowed_import(string(args, "file", 4096), ctx.policy.imports)
+        inbox.reject_held_path(ctx.config, path)
         if path == ctx.config_file or path.suffix.lower() not in (
             TEXT_SUFFIXES.keys() | IMAGE_SUFFIXES
         ):

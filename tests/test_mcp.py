@@ -36,11 +36,25 @@ class MCPCoreTests(test_organization.OrganizationCase):
         }
         direct_only = {name for name, spec in OPERATIONS.items() if not spec.agent}
         approval_only = {name for name, spec in OPERATIONS.items() if spec.agent and spec.approval}
-        self.assertEqual(len(OPERATIONS), 83)
+        self.assertEqual(len(OPERATIONS), 89)
         self.assertEqual(len(agent_non_approval), 50)
         self.assertEqual(len(approval_only), 1)
-        self.assertEqual(len(direct_only), 32)
-        telegram = {"telegram.setup", "telegram.status", "telegram.sync", "telegram.disconnect"}
+        self.assertEqual(len(direct_only), 38)
+        telegram = {
+            f"telegram.{action}"
+            for action in (
+                "setup",
+                "status",
+                "sync",
+                "disconnect",
+                "notice",
+                "consent",
+                "list",
+                "delete",
+                "expire",
+                "purge",
+            )
+        }
         self.assertLessEqual(telegram, direct_only)
         self.assertEqual(len(TOOL_SPECS), 51)
         exposed_ops = {spec.operation for spec in TOOL_SPECS.values()}
