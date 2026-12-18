@@ -439,6 +439,30 @@ OPERATIONS = MappingProxyType(
             "credential.write",
             agent=False,
         ),
+        "telegram.setup": op(
+            "Pair a private Telegram bot and store its token.",
+            "external.fetch",
+            "external_network credential.write db.write",
+            agent=False,
+        ),
+        "telegram.status": op(
+            "Inspect local Telegram receiver state.",
+            "",
+            "db.read",
+            agent=False,
+        ),
+        "telegram.sync": op(
+            "Collect Telegram captures and send inbox acceptance receipts.",
+            "external.fetch",
+            "external_network credential.read db.write",
+            agent=False,
+        ),
+        "telegram.disconnect": op(
+            "Remove the stored Telegram bot token.",
+            "",
+            "credential.write",
+            agent=False,
+        ),
     }
 )
 assert all(set(operation.permissions) <= PERMISSIONS.keys() for operation in OPERATIONS.values())

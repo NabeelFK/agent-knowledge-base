@@ -183,6 +183,7 @@ class Config:
     watch: WatchConfig = WatchConfig()
     capture: CaptureConfig = CaptureConfig()
     discord: DiscordConfig = DiscordConfig()
+    telegram_user_id: str = ""
 
     @property
     def database(self) -> Path:
@@ -262,6 +263,7 @@ def config_from_settings(values: dict) -> Config:
         watch=WatchConfig(**section("watch")),
         capture=CaptureConfig(**section("capture")),
         discord=DiscordConfig(**section("discord")),
+        telegram_user_id=values["telegram.user_id"],
     )
 
 

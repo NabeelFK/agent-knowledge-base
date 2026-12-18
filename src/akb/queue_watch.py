@@ -13,7 +13,15 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akb import capture, discord_api, discord_cli, queue_worker, scheduler
+from akb import (
+    capture,
+    discord_api,
+    discord_cli,
+    queue_worker,
+    scheduler,
+    telegram_api,
+    telegram_cli,
+)
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.paths import LockBusy, file_lock, managed_child
@@ -238,10 +246,10 @@ def watch(
     waits: dict[tuple[str, str], dict] = {}
     scan_next_at = None
     memory = capture.Memory()
-    next_discord_poll = 0.0
-    discord_state: dict = {}
-    discord_pass: Future | None = None
-    discord_stop = threading.Event()
+    next_remote_poll = {"discord": 0.0, "telegram": 0.0}
+    remote_state: dict[str, dict] = {}
+    remote_passes: dict[str, Future] = {}
+    remote_stop = threading.Event()
 
     def emit(state: str, **details) -> dict:
         nonlocal last_event
@@ -310,54 +318,54 @@ def watch(
         details = {"waiting": len(waiting), "reason_codes": sorted(codes)}
         return {"captures": details}, found["remaining"] > 0
 
-    def collect_discord(executor: ThreadPoolExecutor) -> dict:
-        nonlocal next_discord_poll, discord_state, discord_pass
-        if discord_pass is not None and discord_pass.done():
+    def collect_remote(executor, name, enabled, interval, run, *args, **options):
+        pending = remote_passes.get(name)
+        if pending is not None and pending.done():
             try:
-                result = discord_pass.result()
-                discord_state = {"delivery": result["delivery"]} if result else {}
+                result = pending.result()
+                details = dict(result)
+                if name == "discord" and result:
+                    details = {"delivery": result["delivery"]}
                 if result.get("reason_code"):
-                    discord_state["reason_code"] = result["reason_code"]
+                    details["reason_code"] = result["reason_code"]
             except LockBusy:
-                discord_state = {"reason_code": "discord_busy"}
+                details = {"reason_code": f"{name}_busy"}
             except RequestError as exc:
-                discord_state = {"reason_code": exc.code}
+                details = {"reason_code": exc.code}
             except sqlite3.OperationalError as exc:
                 if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in {
                     sqlite3.SQLITE_BUSY,
                     sqlite3.SQLITE_LOCKED,
                 }:
                     raise
-                discord_state = {"reason_code": "database_busy"}
-            except OSError:
-                discord_state = {"reason_code": "discord_workspace_unavailable"}
-            except AKBError:
-                discord_state = {"reason_code": "discord_workspace_unavailable"}
-            discord_pass = None
-            next_discord_poll = monotonic() + DISCORD_POLL_SECONDS
-            if discord_state:
-                emit("discord_checked", discord=discord_state)
-        if not (discord_api.RELEASED and config.discord.channel_id and config.discord.sender_ids):
-            next_discord_poll = 0.0
-            discord_state = {}
-        elif discord_pass is None and monotonic() >= next_discord_poll and not reason():
+                details = {"reason_code": "database_busy"}
+            except (OSError, AKBError):
+                details = {"reason_code": f"{name}_workspace_unavailable"}
+            remote_passes.pop(name)
+            next_remote_poll[name] = monotonic() + interval
+            remote_state[name] = details
+            if details:
+                emit(f"{name}_checked", **{name: details})
+        if not enabled:
+            next_remote_poll[name] = 0.0
+            remote_state.pop(name, None)
+        elif name not in remote_passes and monotonic() >= next_remote_poll[name] and not reason():
             # A slow remote response should leave local capture scans and queue jobs runnable.
-            discord_pass = executor.submit(
-                discord_cli.run_sync,
+            remote_passes[name] = executor.submit(
+                run,
                 config,
-                1,
-                automatic=True,
+                *args,
                 clock=lambda: utcnow().timestamp(),
-                stopping=lambda: discord_stop.is_set() or bool(reason()),
+                stopping=lambda: remote_stop.is_set() or bool(reason()),
+                **options,
             )
-        return {"discord": discord_state} if discord_state else {}
 
     workspace.mkdir(parents=True, exist_ok=True)
     captures: dict = {}
     more_captures = False
     with (
         file_lock(managed_child(workspace, "watch.lock"), "A queue monitor is active."),
-        ThreadPoolExecutor(max_workers=1) as discord_executor,
+        ThreadPoolExecutor(max_workers=2) as remote_executor,
     ):
         emit("starting")
         try:
@@ -373,7 +381,25 @@ def watch(
                     waits, scan_next_at = {}, None
                     counts["polls"] += 1
                     captures, more_captures = collect()
-                    captures.update(collect_discord(discord_executor))
+                    collect_remote(
+                        remote_executor,
+                        "discord",
+                        discord_api.RELEASED
+                        and config.discord.channel_id
+                        and config.discord.sender_ids,
+                        DISCORD_POLL_SECONDS,
+                        discord_cli.run_sync,
+                        1,
+                        automatic=True,
+                    )
+                    collect_remote(
+                        remote_executor,
+                        "telegram",
+                        telegram_api.RELEASED and config.telegram_user_id,
+                        telegram_cli.POLL_SECONDS,
+                        telegram_cli.run_sync,
+                    )
+                    captures.update(remote_state)
                     # Taken after the collection, so this scan already sees the jobs it created.
                     scan_started = utcnow()
                 try:
@@ -492,12 +518,7 @@ def watch(
                     break
                 if more_captures and candidate is None:
                     continue
-                if (
-                    exit_when_idle
-                    and plan is not None
-                    and candidate is None
-                    and discord_pass is None
-                ):
+                if exit_when_idle and plan is not None and candidate is None and not remote_passes:
                     stop_reason = "no_runnable_work"
                     break
                 next_at = plan["next_eligible_at"] if plan else None
@@ -526,10 +547,11 @@ def watch(
                     delay = min(delay, max(0.25, seconds))
                 if waiting == "waiting_for_resources":
                     delay = min(delay, config.watch.resource_seconds)
-                if discord_pass is not None:
+                if remote_passes:
                     delay = min(delay, config.watch.poll_seconds)
-                if next_discord_poll > monotonic():
-                    delay = min(delay, next_discord_poll - monotonic())
+                for due in next_remote_poll.values():
+                    if due > monotonic():
+                        delay = min(delay, due - monotonic())
                 if max_runtime_seconds is not None:
                     delay = min(delay, max(0, max_runtime_seconds - (monotonic() - started)))
                 wait(delay)
@@ -540,6 +562,6 @@ def watch(
             emit("failed", stop_reason="workspace_or_configuration_error")
             raise
         finally:
-            discord_stop.set()
+            remote_stop.set()
         emit("stopping", stop_reason=stop_reason)
     return emit("stopped", stop_reason=stop_reason)

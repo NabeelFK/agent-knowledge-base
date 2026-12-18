@@ -1,5 +1,6 @@
 """Remote capture with a simulated Discord: credentials, client, synchronization and commands."""
 
+import ast
 import contextlib
 import ctypes
 import getpass
@@ -8,7 +9,6 @@ import json
 import os
 import pickle
 import random
-import re
 import sqlite3
 import stat
 import subprocess
@@ -1310,11 +1310,18 @@ class CommandTests(Case):
         self.assertFalse([i for i in gateway.discover() if "discord" in i["operation"]])
 
     def test_only_owner_capture_paths_use_discord(self):
+        def discord_import(node):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("akb.discord_"):
+                return True
+            return isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                item.name.rsplit(".", 1)[-1].startswith("discord_") for item in node.names
+            )
+
         source = Path(storage.__file__).parent
         users = {
             path.name
             for path in source.rglob("*.py")
-            if re.search(r"^\s*(from|import) .*discord_", path.read_text("utf-8"), re.M)
+            if any(discord_import(node) for node in ast.walk(ast.parse(path.read_text("utf-8"))))
         }
         self.assertEqual(
             users,
@@ -1398,6 +1405,11 @@ class MigrationTests(unittest.TestCase):
                     self.assertTrue(storage.REMOTE_TABLES.isdisjoint(tables))
                 with database(path) as conn:
                     self.assertTrue(storage.remote(conn))
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+                    self.assertEqual(
+                        conn.execute("SELECT * FROM telegram_connection").fetchall(), []
+                    )
+                    self.assertEqual(conn.execute("SELECT * FROM telegram_messages").fetchall(), [])
                     self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
                     for name in names:
                         rows = conn.execute(f'SELECT * FROM "{name}"').fetchall()
@@ -1411,7 +1423,12 @@ class MigrationTests(unittest.TestCase):
         with database(cfg.database) as conn:
             inbox.submit_text(conn, cfg, "Use a 280ms synthetic transition.", title="One")
             inbox.submit_url(conn, cfg, "https://github.com/example/synthetic")
-            for table in ("remote_messages", "remote_channels"):
+            for table in (
+                "remote_messages",
+                "remote_channels",
+                "telegram_messages",
+                "telegram_connection",
+            ):
                 conn.execute(f"DROP TABLE {table}")
             conn.execute("PRAGMA user_version = 7")
             conn.commit()
@@ -1424,7 +1441,7 @@ class MigrationTests(unittest.TestCase):
             names = [
                 row[0]
                 for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
-                if row[0] not in storage.REMOTE_TABLES
+                if row[0] not in storage.REMOTE_TABLES | storage.TELEGRAM_TABLES
             ]
             return {name: conn.execute(f'SELECT * FROM "{name}"').fetchall() for name in names}
         finally:
@@ -1448,6 +1465,7 @@ class MigrationTests(unittest.TestCase):
                 conn.set_trace_callback(trace)
                 return conn
             storage.sqlite3.connect = opened
+            storage.TELEGRAM_SCHEMA = ""
             with storage.database(Path(sys.argv[2])):
                 print(len(seen))
             """

@@ -63,9 +63,15 @@ _DISCORD_PATTERN = re.compile(
     r"|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{27,})",
     re.I,
 )
+_TELEGRAM_PATTERN = re.compile(
+    r"(?:\b(?:https?://)?api\.telegram\.org/(?:file/)?bot[^\s\"'<>]+"
+    r"|(?<![0-9])[0-9]{1,16}(?::|%3a)[A-Za-z0-9_-]{30,128})",
+    re.I,
+)
 
 
 def redact(text: str) -> str:
+    text = _TELEGRAM_PATTERN.sub("[redacted]", text)
     return _SECRET_PATTERN.sub("[redacted]", _DISCORD_PATTERN.sub("[redacted]", text))
 
 

@@ -117,6 +117,10 @@ These thresholds apply to the monitor. The manual queue command retains its exis
 
 `[capture].directory` is a folder on your computer that receives [capture files](capture.md) from your scripts and other programs. Folder capture is off while it is unset. The folder must exist and lie outside the workspace. A running monitor picks up a new value. Agents cannot read or change it.
 
+## Telegram
+
+`telegram.user_id` is the authorized numeric Telegram user ID, quoted as a string. It is empty by default and is owner-only. The bot token belongs in the OS credential store. Live access is gated. See [Telegram capture](telegram.md) for the commands and delivery limits.
+
 ## Discord
 
 These settings prepare [remote capture](capture.md#planned-capture-from-a-phone-or-another-computer). It is not available yet, so they have no effect. Agents cannot read or change them.

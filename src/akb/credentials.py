@@ -1,6 +1,7 @@
-"""Discord bot token in the credential store of the operating system, without a file fallback."""
+"""Store remote capture bot tokens in the OS credential store without a file fallback."""
 
 import ctypes
+import getpass
 import hashlib
 import os
 import re
@@ -8,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 from akb.errors import RequestError
@@ -16,6 +18,7 @@ ENVIRONMENT = "AKB_DISCORD_TOKEN"
 SYSTEMD_NAME = "akb-discord-token"
 SERVICE = "agent-knowledge-base"
 TOKEN = re.compile(r"[A-Za-z0-9._-]{40,256}")
+TELEGRAM_TOKEN = re.compile(r"[1-9][0-9]{0,15}:[A-Za-z0-9_-]{30,128}")
 MAX_INPUT = 4096
 TOOL_SECONDS = 60
 NOT_FOUND = 1168
@@ -152,7 +155,7 @@ class SecretServiceStore:
         if found is None or not os.path.isabs(found):
             raise unavailable(
                 "No credential store was found. Install secret-tool (package libsecret-tools or "
-                "libsecret) and a keyring, or set discord.credential_source for a headless system."
+                "libsecret) and a keyring. Discord also supports explicitly configured headless credentials."
             )
         self._tool = found
 
@@ -185,7 +188,8 @@ class SecretServiceStore:
         return None
 
     def write(self, account: str, value: str) -> None:
-        code, _, _ = self._run("store", "--label=AKB Discord bot", account=account, value=value)
+        label = "AKB Telegram bot" if account.startswith("telegram-bot-") else "AKB Discord bot"
+        code, _, _ = self._run("store", f"--label={label}", account=account, value=value)
         if code or self.read(account) != value:
             raise unavailable("The keyring did not keep the bot token. Unlock it and try again.")
 
@@ -202,11 +206,11 @@ def system_store():
     return KeychainStore() if MACOS else SecretServiceStore()
 
 
-def account(workspace: Path) -> str:
+def account(workspace: Path, *, provider: str = "discord") -> str:
     """Name the entry after the workspace, so that two workspaces keep separate tokens."""
     identity = os.path.normcase(str(workspace.resolve()))
     digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()[:24]
-    return f"discord-bot-{digest}"
+    return f"{provider}-bot-{digest}"
 
 
 def systemd_credential() -> str | None:
@@ -379,7 +383,10 @@ class KeychainStore:
             query = self._dictionary(owned, self._entry(account))
             change = self._dictionary(owned, secret)
             if not self._call(self._security.SecItemUpdate, query, change):
-                entry = self._entry(account) | {"kSecAttrLabel": "AKB Discord bot"} | secret
+                label = (
+                    "AKB Telegram bot" if account.startswith("telegram-bot-") else "AKB Discord bot"
+                )
+                entry = self._entry(account) | {"kSecAttrLabel": label} | secret
                 self._call(self._security.SecItemAdd, self._dictionary(owned, entry), None)
         finally:
             self._release(owned)
@@ -396,7 +403,7 @@ class KeychainStore:
 def require_supported() -> None:
     if not SUPPORTED:
         raise RequestError(
-            "Capture through Discord is not supported on this operating system yet.",
+            "Remote capture credentials are not supported on this operating system yet.",
             "credential_store_unsupported",
         )
 
@@ -419,3 +426,40 @@ def save(workspace: Path, token: Secret) -> None:
 
 def remove(workspace: Path) -> None:
     system_store().delete(account(workspace))
+
+
+def parse_telegram_token(text: str) -> Secret:
+    value = text.strip()
+    if not TELEGRAM_TOKEN.fullmatch(value):
+        raise RequestError("Enter a Telegram BotFather token.", "invalid_credential")
+    return Secret(value)
+
+
+def prompt_token(from_stdin, parse, prompt):
+    if from_stdin:
+        text = sys.stdin.read(MAX_INPUT)
+        # PowerShell 5.1 can pipe a byte order mark whose spelling depends on the code page.
+        return parse(re.sub(r"^[^\x00-\x7f]{1,3}", "", text))
+    if sys.stdin.isatty():
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                return parse(getpass.getpass(prompt))
+            except (getpass.GetPassWarning, EOFError):
+                pass
+    raise RequestError(
+        "No terminal can hide the bot token. Use --token-stdin.", "invalid_credential"
+    )
+
+
+def load_telegram(workspace: Path) -> Secret | None:
+    text = system_store().read(account(workspace, provider="telegram"))
+    return parse_telegram_token(text) if text else None
+
+
+def save_telegram(workspace: Path, token: Secret) -> None:
+    system_store().write(account(workspace, provider="telegram"), token.reveal())
+
+
+def remove_telegram(workspace: Path) -> None:
+    system_store().delete(account(workspace, provider="telegram"))

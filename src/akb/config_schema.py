@@ -122,6 +122,7 @@ CONSTRAINTS = {
     "retention": {"allowed": ["keep"], "pattern": "[0-9]{1,4}d"},
     "model_component": {"format": "One local directory name"},
     "discord_id": {"format": "Discord ID in quotes, or empty"},
+    "telegram_id": {"format": "Positive Telegram user ID in quotes, or empty"},
     "discord_id_list": {"format": "Discord IDs in quotes", "max_items": MAX_DISCORD_SENDERS},
     "credential_source": {"allowed": list(CREDENTIAL_SOURCES)},
 }
@@ -673,6 +674,14 @@ SETTINGS = MappingProxyType(
             sensitive=True,
             affects_processing=False,
         ),
+        "telegram.user_id": string(
+            "Numeric user ID authorized to send captures to the Telegram bot in private.",
+            "",
+            "telegram_id",
+            sensitive=True,
+            external_access=True,
+            affects_processing=False,
+        ),
         **{
             f"retention.{name}": string(
                 f"Retention period for {name}.",
@@ -804,6 +813,9 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
                 return tuple(dict.fromkeys(value))
             case "discord_id":
                 if value and not discord_id(value):
+                    raise ValueError
+            case "telegram_id":
+                if value and (not re.fullmatch(r"[1-9][0-9]{0,15}", value) or int(value) >= 2**52):
                     raise ValueError
             case "discord_id_list":
                 if len(value) > MAX_DISCORD_SENDERS or not all(map(discord_id, value)):

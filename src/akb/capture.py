@@ -79,6 +79,10 @@ class Attachment:
     sha256: str
 
 
+def delivery_id(identity: str, namespace: str = "akb-capture") -> str:
+    return f"sub-{hashlib.sha256(f'{namespace}:{identity}'.encode()).hexdigest()[:24]}"
+
+
 @dataclass(frozen=True)
 class Capture:
     id: str
@@ -116,7 +120,7 @@ class Capture:
             else "akb-capture"
         )
         return inbox.Delivery(
-            f"sub-{hashlib.sha256(f'{namespace}:{self.id}'.encode()).hexdigest()[:24]}",
+            delivery_id(self.id, namespace),
             hashlib.sha256(json_text(basis).encode()).hexdigest(),
             content,
             {key: value for key, value in details.items() if value} | (provenance or {}),

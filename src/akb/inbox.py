@@ -34,6 +34,7 @@ AGENT_CHANNEL = "agent"
 # Set by the capture service. A capture file proves nothing about who wrote it, so it cannot raise
 # the priority of existing work or replace a job that used all of its attempts.
 CAPTURE_CHANNEL = "capture"
+TELEGRAM_CHANNEL = "telegram"
 LIMITED_CHANNELS = frozenset({AGENT_CHANNEL, CAPTURE_CHANNEL})
 TEXT_SUFFIXES = frozenset({".txt", ".md", ".markdown"})
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
@@ -238,8 +239,9 @@ def _staging_path(config: Config, filename: str) -> Path:
 def _prior_staged_file(conn: sqlite3.Connection, digest: str) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT id, staged_path, content_sha256 FROM inbox_submissions WHERE content_sha256 = ? "
-        "AND staged_path != '' ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (digest,),
+        "AND runtime_channel != ? AND staged_path != '' "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (digest, TELEGRAM_CHANNEL),
     ).fetchone()
 
 
@@ -476,6 +478,64 @@ def _record_submission_in_tx(
     )
     row = db.execute("SELECT * FROM inbox_submissions WHERE id = ?", (sub_id,)).fetchone()
     return _row_to_submission(row)
+
+
+def hold_telegram(
+    conn: sqlite3.Connection,
+    config: Config,
+    delivery: Delivery,
+    kind: str,
+    ext: str,
+    data: bytes | None,
+) -> str:
+    """Accept a transport item without registering a source or queuing it for processing.
+
+    The transport holds its single-writer lock and durably pins the checksum before calling.
+    An interrupted staging write can be reused when the same delivery is tried again.
+    """
+    sub_id = delivery.submission_id
+    row = conn.execute("SELECT * FROM inbox_submissions WHERE id = ?", (sub_id,)).fetchone()
+    if row is not None:
+        if (
+            row["runtime_channel"] != TELEGRAM_CHANNEL
+            or row["submission_type"] != kind
+            or row["content_sha256"] != delivery.content
+        ):
+            raise RequestError(
+                "The capture identity conflicts with the inbox.", "capture_id_conflict"
+            )
+        return sub_id
+    staged = resume_delivery_file(config, delivery, ext)
+    publish = staged is None
+    if publish:
+        if data is None:
+            raise RequestError("The staged capture is missing.", "staged_missing")
+        staged = data
+    _, _, digest = _validated_file_bytes(staged, ext, config.inbox.max_submission_bytes)
+    if digest != delivery.content:
+        raise RequestError("The capture checksum changed.", "changed_file_content")
+    rel = f"inbox/staged/{sub_id}{ext}"
+    if publish:
+        rel = _atomic_stage_bytes(config, sub_id, ext, staged, resumable=True)
+    with conn:
+        _record_submission_in_tx(
+            conn,
+            sub_id=sub_id,
+            submission_type=kind,
+            status="accepted",
+            source_id="",
+            job_id="",
+            original_ref="",
+            normalized_ref="",
+            content_sha256=digest,
+            staged_path=rel,
+            staged_bytes=len(staged),
+            origin=TELEGRAM_CHANNEL,
+            runtime_channel=TELEGRAM_CHANNEL,
+            requested_operation="hold",
+            registration_outcome="telegram_compliance_hold",
+        )
+    return sub_id
 
 
 def submit_url(

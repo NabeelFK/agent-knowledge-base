@@ -38,6 +38,7 @@ from akb.queries import report_error, update_index
 from akb.queue_service import held_sources, redact
 from akb.records import job_path, save_record
 from akb.storage import candidates, database, processor_lock, save_import
+from akb.telegram_cli import add_telegram_parser, telegram_command
 from akb.vault import initialize
 
 
@@ -166,6 +167,7 @@ def parser() -> argparse.ArgumentParser:
     add_inbox_parsers(commands)
     add_capture_parser(commands)
     add_discord_parser(commands)
+    add_telegram_parser(commands)
     commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
@@ -519,6 +521,8 @@ def dispatch(args: argparse.Namespace, config: Config) -> int:
         return capture_command(config, args)
     elif args.command == "discord":
         return discord_command(config, args)
+    elif args.command == "telegram":
+        return telegram_command(config, args)
     elif args.command == "queue":
         return queue_command(config, args)
     elif args.command == "retry":

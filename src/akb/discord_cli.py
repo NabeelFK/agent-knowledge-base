@@ -1,11 +1,7 @@
 """Owner-only commands for the private Discord channel."""
 
 import argparse
-import getpass
-import re
-import sys
 import time
-import warnings
 from collections.abc import Callable
 
 from akb import credentials, discord_api, discord_attachment, discord_delivery, discord_sync
@@ -84,23 +80,9 @@ def lock(config: Config):
 
 
 def ask_token(from_stdin: bool) -> credentials.Secret:
-    if from_stdin:
-        text = sys.stdin.read(credentials.MAX_INPUT)
-        # PowerShell 5.1 can send a byte order mark first. Its spelling depends on the code page.
-        return credentials.parse_token(re.sub(r"^[^\x00-\x7f]{1,3}", "", text))
-    if not sys.stdin.isatty():
-        raise RequestError(
-            "No terminal is available for the bot token. Use --token-stdin.", "invalid_credential"
-        )
-    with warnings.catch_warnings():
-        # Python would otherwise continue and show the token while it is typed.
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        try:
-            return credentials.parse_token(getpass.getpass("Discord bot token (hidden): "))
-        except (getpass.GetPassWarning, EOFError):
-            raise RequestError(
-                "This terminal cannot hide the bot token. Use --token-stdin.", "invalid_credential"
-            ) from None
+    return credentials.prompt_token(
+        from_stdin, credentials.parse_token, "Discord bot token (hidden): "
+    )
 
 
 def missing(source: str) -> RequestError:
