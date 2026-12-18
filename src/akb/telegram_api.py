@@ -1,6 +1,7 @@
 """Gated HTTPS client for the hosted Telegram Bot API."""
 
 import json
+import os
 import re
 import time
 from contextlib import contextmanager
@@ -9,7 +10,10 @@ from http.client import HTTPException, HTTPSConnection
 from akb.credentials import Secret, parse_telegram_token
 from akb.errors import RequestError
 
-RELEASED = False
+# Live access stays closed. Only an owner who runs a personal trial opens it, for one process,
+# with AKB_TELEGRAM_LIVE_TRIAL=1. Telegram-derived processing stays on hold either way.
+TRIAL_VARIABLE = "AKB_TELEGRAM_LIVE_TRIAL"
+RELEASED = os.environ.get(TRIAL_VARIABLE) == "1"
 HOST = "api.telegram.org"
 POLL_TIMEOUT = 5
 NETWORK_TIMEOUT = 8
@@ -231,12 +235,13 @@ class Client:
             raise TelegramError("telegram_incomplete_response", temporary=True)
         return data
 
-    def receipt(self, user_id, message_id):
+    def receipt(self, user_id, message_id, text=None):
+        """Reply to one message. Without text, confirm acceptance; otherwise explain a failure."""
         result = self._call(
             "sendMessage",
             {
                 "chat_id": user_id,
-                "text": "Accepted into the AKB inbox. Processing is on hold.",
+                "text": text or "Accepted into the AKB inbox. Processing is on hold.",
                 "reply_parameters": {"message_id": message_id},
             },
         )

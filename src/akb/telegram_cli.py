@@ -2,17 +2,21 @@
 
 import getpass
 import json
+import os
 import sys
 import time
 import warnings
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from akb import credentials, telegram_api, telegram_privacy, telegram_sync
 from akb.errors import RequestError
-from akb.paths import file_lock, managed_child
+from akb.paths import LockBusy, file_lock, managed_child
 from akb.storage import database
 
-POLL_SECONDS = 30
+# Each pass long-polls Telegram for up to telegram_api.POLL_TIMEOUT seconds, so receipts follow
+# a message within seconds. Telegram errors keep their own cooldown in telegram_sync.
+POLL_SECONDS = 1
 MAX_EXPORT = 16384
 
 
@@ -21,6 +25,7 @@ def add_telegram_parser(commands):
     actions = root.add_subparsers(dest="telegram_action", required=True)
     for action, help_text in (
         ("setup", "Verify a bot and store its token in the OS credential store"),
+        ("identify", "Show the numeric IDs of people who wrote to your bot, storing nothing"),
         ("status", "Inspect the local receiver state"),
         ("notice", "Read the Telegram data and consent notice"),
         ("consent", "Record acceptance of the current Telegram notice"),
@@ -35,7 +40,7 @@ def add_telegram_parser(commands):
     ):
         command = actions.add_parser(action, help=help_text)
         command.add_argument("--json", action="store_true")
-        if action == "setup":
+        if action in {"setup", "identify"}:
             command.add_argument(
                 "--token-stdin", action="store_true", help="Read the token from stdin"
             )
@@ -52,6 +57,12 @@ def add_telegram_parser(commands):
             command.add_argument("--before", type=int, default=0)
         if action == "show":
             command.add_argument("submission_id")
+            command.add_argument(
+                "--output",
+                type=Path,
+                help="Write the part to this new file. Windows PowerShell 5.1 redirection "
+                "re-encodes output and damages images.",
+            )
         if action == "delete":
             command.add_argument("capture_key")
         if action == "delete":
@@ -65,11 +76,26 @@ def add_telegram_parser(commands):
             )
 
 
-def _lock(config):
+# A running receiver holds the lock through its long poll. Owner commands wait for that pass
+# to end. The receiver itself never waits and retries on its next pass.
+LOCK_WAIT_SECONDS = 15
+
+
+@contextmanager
+def _lock(config, wait=None):
     config.workspace.mkdir(parents=True, exist_ok=True)
-    return file_lock(
-        managed_child(config.workspace, "telegram.lock"), "A Telegram command is active."
-    )
+    path = managed_child(config.workspace, "telegram.lock")
+    deadline = time.monotonic() + (LOCK_WAIT_SECONDS if wait is None else wait)
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(file_lock(path, "A Telegram command is active."))
+                break
+            except LockBusy:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.2)
+        yield
 
 
 def _ready(conn, config):
@@ -84,7 +110,7 @@ def run_sync(config, *, clock=time.time, stopping=lambda: False):
     telegram_api.require_released()
     if not config.telegram_user_id:
         raise RequestError("Configure telegram.user_id first.", "telegram_not_configured")
-    with _lock(config), database(config.database) as conn:
+    with _lock(config, wait=0), database(config.database) as conn:
         if not stopping():
             # Retention, pending file cleanup and an interrupted key erasure also complete
             # after consent is withdrawn.
@@ -102,6 +128,32 @@ def run_sync(config, *, clock=time.time, stopping=lambda: False):
         return telegram_sync.synchronize(
             conn, config, client, vault, clock=clock, stopping=stopping
         )
+
+
+def identify(config, from_stdin):
+    """Read pending private messages to the bot and return only their senders' numeric IDs.
+
+    The user ID that setup needs is not shown in the Telegram app. Nothing is stored, and the
+    updates stay unconfirmed, so no message is consumed. Message content is never returned.
+    """
+    telegram_api.require_released()
+    token = credentials.prompt_token(
+        from_stdin, credentials.parse_telegram_token, "Telegram bot token (hidden): "
+    )
+    # The receiver's lock keeps this request from competing with a running monitor's poll.
+    with _lock(config):
+        updates = telegram_api.Client(token, request=telegram_api.live_request).updates(None)
+    found = set()
+    for update in updates:
+        message = update.get("message")
+        if not isinstance(message, dict):
+            continue
+        chat, sender = message.get("chat"), message.get("from")
+        if not isinstance(chat, dict) or chat.get("type") != "private":
+            continue
+        if isinstance(sender, dict) and telegram_api.positive_id(sender.get("id")):
+            found.add(sender["id"])
+    return {"user_ids": sorted(found)}
 
 
 def _setup(config, from_stdin):
@@ -303,12 +355,31 @@ def telegram_command(config, args):
             with database(config.database, readonly=True) as conn:
                 result = telegram_privacy.list_captures(conn, limit=args.limit, before=args.before)
         case "show":
-            _show(config, args.submission_id)
-            return 0
+            if args.output is None:
+                _show(config, args.submission_id)
+                return 0
+            # A new file only, readable by the owner: an existing one is never overwritten.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            try:
+                descriptor = os.open(args.output, flags, 0o600)
+            except FileExistsError:
+                raise RequestError(
+                    "Choose a file that does not exist yet.", "invalid_request"
+                ) from None
+            try:
+                with os.fdopen(descriptor, "wb") as handle:
+                    _show(config, args.submission_id, handle)
+            except BaseException:
+                # Only the file created above is removed, so no partial decryption remains.
+                args.output.unlink(missing_ok=True)
+                raise
+            result = {"written": True}
         case "delete" | "expire" | "purge":
             result = _maintain(config, args.telegram_action, args)
         case "setup":
             result = _setup(config, args.token_stdin)
+        case "identify":
+            result = identify(config, args.token_stdin)
         case "sync":
             result = run_sync(config)
         case "disconnect":

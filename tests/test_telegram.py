@@ -287,16 +287,21 @@ class TelegramTests(EncryptedCase):
         other = str(BOT + 1) + ":" + "synthetic_" * 4
         self.bot.file = PNG + other.encode()
         self.bot.updates = [message(1, 1, document=document(size=len(self.bot.file)))]
+        self.assertEqual(self.run_pass()["states"], {"receipt": 1})
         self.assertEqual(self.run_pass()["states"], {"failed": 1})
         self.assertEqual(self.rows("telegram_captures")[0]["reason"], "telegram_capture_credential")
         self.assertEqual(self.rows("inbox_submissions"), [])
         held = self.cfg.workspace / "inbox" / "telegram-held"
         self.assertEqual(list(held.iterdir()) if held.exists() else [], [])
-        self.assertFalse(self.bot.receipts)
+        # The owner is told to revoke the token, and the notice repeats none of it.
+        (notice,) = self.bot.receipts
+        self.assertIn("Revoke that token through BotFather", notice["text"])
+        self.assertNotIn(other, json.dumps(notice))
 
     def test_token_split_across_download_chunks_is_refused(self):
         self.bot.file = b"x" * (65536 - 10) + TOKEN.encode() + b"\n"
         self.bot.updates = [message(1, 1, document=document("note.txt", len(self.bot.file)))]
+        self.assertEqual(self.run_pass()["states"], {"receipt": 1})
         self.assertEqual(self.run_pass()["states"], {"failed": 1})
         self.assertEqual(self.rows("telegram_captures")[0]["reason"], "telegram_capture_credential")
         self.assertEqual(self.rows("inbox_submissions"), [])
@@ -371,20 +376,35 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(self.bot.calls.count("file"), 1)
         self.assertEqual(len(self.bot.receipts), 2)
 
-    def test_partial_failure_keeps_accepted_caption_without_a_receipt(self):
+    def test_partial_failure_keeps_accepted_caption_and_explains_the_rest(self):
         self.bot.updates = [
             message(1, 1, caption="keep this", document=document("../bad.png")),
             message(2, 2, document=document("broken.png")),
         ]
         self.bot.file_path = "documents/../image.png"
+        self.assertEqual(self.run_pass()["states"], {"receipt": 2})
         self.assertEqual(self.run_pass()["states"], {"failed": 2})
         self.assertEqual(len(self.rows("inbox_submissions")), 1)
         self.assertNotIn("file", self.bot.calls)
-        self.assertFalse(self.bot.receipts)
+        notices = sorted(self.bot.receipts, key=lambda r: r["reply_parameters"]["message_id"])
+        self.assertTrue(notices[0]["text"].startswith("Partly saved: 1 of 2 parts"))
+        self.assertTrue(notices[1]["text"].startswith("Not saved in AKB."))
+        self.assertNotIn("keep this", json.dumps(notices))
+        # A notice is sent once. Later passes leave the failed captures alone.
+        self.run_pass()
+        self.assertEqual(len(self.bot.receipts), 2)
         self.assertEqual(
             {r["reason"] for r in self.rows("telegram_captures")},
             {"invalid_attachment", "attachment_unsafe_url"},
         )
+
+    def test_an_unsupported_video_is_explained_without_storing_it(self):
+        self.bot.updates = [message(1, 1, video={"file_id": "synthetic_video", "file_size": 9})]
+        self.run_pass()
+        self.assertEqual(self.run_pass()["states"], {"failed": 1})
+        self.assertEqual(self.rows("inbox_submissions"), [])
+        (notice,) = self.bot.receipts
+        self.assertIn("Videos, audio and stickers are not supported yet", notice["text"])
 
     def test_attachment_partial_response_retries_with_fresh_file_path(self):
         self.bot.updates = [
@@ -461,7 +481,9 @@ class TelegramTests(EncryptedCase):
             message(3, 3, text=TOKEN),
         ]
         self.bot.errors["file"] = Response(302, b"", {"Location": "https://example.com/" + TOKEN})
+        self.assertEqual(self.run_pass()["states"], {"receipt": 3})
         self.assertEqual(self.run_pass()["states"], {"failed": 3})
+        self.assertNotIn(TOKEN, json.dumps(self.bot.receipts))
         self.assertFalse(self.rows("inbox_submissions"))
         self.assertNotIn(TOKEN, json.dumps(self.payloads()))
         self.assertNotIn(TOKEN, json.dumps(telegram_cli.status(self.cfg)))
@@ -722,8 +744,8 @@ class TelegramTests(EncryptedCase):
         self.assertEqual((code, result["deleted_captures"]), (0, 0))
         self.assertFalse(self.cfg.database.exists())
 
-    def test_lifecycle_commands_wait_for_a_running_pass(self):
-        with telegram_cli._lock(self.cfg):
+    def test_lifecycle_commands_report_a_pass_that_outlasts_the_wait(self):
+        with patch.object(telegram_cli, "LOCK_WAIT_SECONDS", 0), telegram_cli._lock(self.cfg):
             for action in (
                 lambda: telegram_cli._disconnect(self.cfg),
                 lambda: self.lifecycle("purge", "--yes"),
@@ -733,6 +755,28 @@ class TelegramTests(EncryptedCase):
                 with self.assertRaises(LockBusy):
                     action()
         self.assertTrue(telegram_cli.status(self.cfg)["consented"])
+
+    def test_lifecycle_commands_wait_for_a_long_poll_to_finish(self):
+        import threading
+
+        held, release = threading.Event(), threading.Event()
+
+        def receiver():
+            with telegram_cli._lock(self.cfg, wait=0):
+                held.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=receiver)
+        thread.start()
+        self.addCleanup(thread.join)
+        held.wait(5)
+        threading.Timer(0.5, release.set).start()
+        code, _ = self.lifecycle("expire")
+        self.assertEqual(code, 0)
+        # The receiver never waits: it reports busy and retries on its next pass.
+        with telegram_cli._lock(self.cfg), self.assertRaises(LockBusy):
+            with telegram_cli._lock(self.cfg, wait=0):
+                pass
 
     def test_retention_applies_while_consent_is_withdrawn(self):
         self.bot.updates = [message(1, 1, text="synthetic retained fixture")]
@@ -769,6 +813,33 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(out.getvalue(), PNG)
         with self.assertRaises(RequestError):
             telegram_cli._show(self.cfg, "sub-" + "0" * 24, io.BytesIO())
+
+    def test_show_writes_exact_bytes_to_a_new_file_only(self):
+        from argparse import Namespace
+
+        self.bot.updates = [message(1, 1, document=document())]
+        self.run_pass()
+        (row,) = self.rows("inbox_submissions")
+
+        def show(submission, target):
+            args = Namespace(
+                telegram_action="show", submission_id=submission, output=target, json=True
+            )
+            with redirect_stdout(io.StringIO()):
+                return telegram_cli.telegram_command(self.cfg, args)
+
+        target = self.root / "shown.png"
+        self.assertEqual(show(row["id"], target), 0)
+        self.assertEqual(target.read_bytes(), PNG)
+        # An existing file is never overwritten.
+        with self.assertRaises(RequestError):
+            show(row["id"], target)
+        self.assertEqual(target.read_bytes(), PNG)
+        # A failed decryption leaves no partial file behind.
+        missing = self.root / "missing.png"
+        with self.assertRaises(RequestError):
+            show("sub-" + "0" * 24, missing)
+        self.assertFalse(missing.exists())
 
     def test_pair_and_sync_with_mock_store_and_api(self):
         old_label = credentials.account(self.cfg.workspace, provider="discord")
@@ -831,6 +902,78 @@ class TelegramTests(EncryptedCase):
         self.assertTrue(finished.is_set())
         self.assertEqual(len(self.rows("inbox_submissions")), 1)
         self.assertEqual(self.rows("inbox_submissions")[0]["runtime_channel"], "capture")
+
+
+class PersonalTrialTests(unittest.TestCase):
+    """The owner's personal trial opens the gate for one process and finds the user ID."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cfg = _cfg(Path(folder.name).resolve())
+
+    def test_the_gate_opens_only_with_the_trial_variable(self):
+        # A separate process, because reloading the module would replace its error classes.
+        import os
+        import subprocess
+        import sys
+
+        source = str(Path(telegram_api.__file__).resolve().parents[1])
+        for value, expected in ((None, "False"), ("0", "False"), ("yes", "False"), ("1", "True")):
+            with self.subTest(value=value):
+                environ = {k: v for k, v in os.environ.items() if k != telegram_api.TRIAL_VARIABLE}
+                environ["PYTHONPATH"] = source
+                if value is not None:
+                    environ[telegram_api.TRIAL_VARIABLE] = value
+                found = subprocess.run(
+                    [sys.executable, "-c", "import akb.telegram_api as a; print(a.RELEASED)"],
+                    env=environ,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+                self.assertEqual(found, expected)
+
+    def test_identify_returns_private_sender_ids_only_and_confirms_nothing(self):
+        bot = Bot()
+        group = message(3, 12, text="group")
+        group["message"]["chat"] = {"id": -5, "type": "group"}
+        group["message"]["from"] = {"id": 444, "is_bot": False}
+        odd = message(4, 13, text="odd")
+        odd["message"]["from"] = "not an object"
+        bot.updates = [message(1, 10, text="hello"), message(2, 11, text="again"), group, odd]
+        with (
+            patch.object(telegram_api, "RELEASED", True),
+            patch.object(telegram_api, "live_request", bot.request),
+            patch.object(credentials, "prompt_token", return_value=credentials.Secret(TOKEN)),
+        ):
+            found = telegram_cli.identify(self.cfg, False)
+        self.assertEqual(found, {"user_ids": [OWNER]})
+        self.assertNotIn("hello", json.dumps(found))
+        # No offset is sent, so Telegram keeps every update pending for the real receiver.
+        self.assertEqual((bot.calls, bot.offsets), (["getUpdates"], [None]))
+
+    def test_identify_waits_for_a_running_pass_instead_of_competing(self):
+        bot = Bot()
+        with (
+            patch.object(telegram_api, "RELEASED", True),
+            patch.object(telegram_api, "live_request", bot.request),
+            patch.object(credentials, "prompt_token", return_value=credentials.Secret(TOKEN)),
+            patch.object(telegram_cli, "LOCK_WAIT_SECONDS", 0),
+            telegram_cli._lock(self.cfg),
+            self.assertRaises(LockBusy),
+        ):
+            telegram_cli.identify(self.cfg, False)
+        self.assertEqual(bot.calls, [])
+
+    def test_identify_stays_closed_without_the_gate(self):
+        with (
+            patch.object(telegram_api, "RELEASED", False),
+            patch.object(credentials, "prompt_token", side_effect=AssertionError("prompted")),
+        ):
+            with self.assertRaises(RequestError) as caught:
+                telegram_cli.identify(self.cfg, False)
+        self.assertEqual(caught.exception.code, "telegram_not_released")
 
 
 class TelegramMonitorTests(unittest.TestCase):

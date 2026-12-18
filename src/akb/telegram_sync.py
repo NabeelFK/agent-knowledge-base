@@ -386,6 +386,33 @@ def _hold_part(conn, config, client, vault, row, payload, index, stopping):
     return inbox.record_telegram_hold(conn, sub_id, kind, content, _locator(sub_id), size)
 
 
+# Fixed texts: a failure notice never repeats what the message contained.
+FAILURE_NOTICES = {
+    "unsupported_source_type": "AKB accepts links, text, and PNG, JPEG, WebP, text or Markdown "
+    "files. Videos, audio and stickers are not supported yet.",
+    "telegram_capture_credential": "It appears to contain a bot token, so nothing of it was "
+    "stored. Revoke that token through BotFather.",
+    "attachment_too_large": "The file is too large.",
+    "invalid_content": "The text is too long.",
+}
+
+
+def failure_notice(parts):
+    """Explain a capture that was not fully accepted, naming only the reason."""
+    accepted = sum("submission" in part for part in parts)
+    errors = list(dict.fromkeys(part["error"] for part in parts if "error" in part))
+    head = (
+        f"Partly saved: {accepted} of {len(parts)} parts are in the AKB inbox."
+        if accepted
+        else "Not saved in AKB."
+    )
+    reasons = [
+        FAILURE_NOTICES.get(code, f"AKB could not accept it ({code}). See 'akb telegram status'.")
+        for code in errors
+    ]
+    return " ".join([head, *reasons])
+
+
 def _deliver(conn, config, client, vault, row, now, stopping):
     payload = vault.open(row["payload"], payload_context(row["message_key"], row["submissions"]))
     parts = payload["parts"]
@@ -421,7 +448,9 @@ def _deliver(conn, config, client, vault, row, now, stopping):
         reason = next(part["reason"] for part in parts if part.get("due") == min(due))
         _save(conn, vault, row, payload, "pending", due=min(due), reason=reason)
     elif error := next((part["error"] for part in parts if "error" in part), ""):
-        _save(conn, vault, row, payload, "failed", reason=error)
+        # The owner hears about the failure once, through the receipt step, then it stays failed.
+        payload["notice"] = error
+        _save(conn, vault, row, payload, "receipt", reason=error)
     else:
         _save(conn, vault, row, payload, "receipt")
 
@@ -429,7 +458,10 @@ def _deliver(conn, config, client, vault, row, now, stopping):
 def _receipt(conn, client, vault, row, user, now):
     payload = vault.open(row["payload"], payload_context(row["message_key"], row["submissions"]))
     try:
-        client.receipt(user, payload["message_id"])
+        notice = payload.get("notice", "")
+        client.receipt(
+            user, payload["message_id"], failure_notice(payload["parts"]) if notice else None
+        )
     except TelegramError as error:
         if error.retry_after is not None or error.code in PAUSE_CODES | {"telegram_stopping"}:
             raise
@@ -446,7 +478,7 @@ def _receipt(conn, client, vault, row, user, now):
             reason=error.code,
         )
     else:
-        _save(conn, vault, row, payload, "sent")
+        _save(conn, vault, row, payload, "failed" if notice else "sent", reason=notice)
 
 
 def _cooldown(conn, state, error, now):

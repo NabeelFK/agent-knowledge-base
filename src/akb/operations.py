@@ -433,6 +433,12 @@ OPERATIONS = MappingProxyType(
             "external_network credential.write db.write",
             agent=False,
         ),
+        "telegram.identify": op(
+            "Show the numeric IDs of senders to your bot for a personal trial, storing nothing.",
+            "external.fetch",
+            "external_network",
+            agent=False,
+        ),
         "telegram.status": op(
             "Inspect local Telegram receiver state.",
             "",
