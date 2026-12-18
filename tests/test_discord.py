@@ -1405,7 +1405,7 @@ class MigrationTests(unittest.TestCase):
                     self.assertTrue(storage.REMOTE_TABLES.isdisjoint(tables))
                 with database(path) as conn:
                     self.assertTrue(storage.remote(conn))
-                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
                     self.assertEqual(
                         conn.execute("SELECT * FROM telegram_connection").fetchall(), []
                     )
@@ -1429,6 +1429,7 @@ class MigrationTests(unittest.TestCase):
                 "telegram_messages",
                 "telegram_connection",
                 *storage.TELEGRAM_LIFECYCLE_TABLES,
+                *storage.TELEGRAM_ENCRYPTED_TABLES,
             ):
                 conn.execute(f"DROP TABLE {table}")
             conn.execute("PRAGMA user_version = 7")
@@ -1446,6 +1447,7 @@ class MigrationTests(unittest.TestCase):
                 not in storage.REMOTE_TABLES
                 | storage.TELEGRAM_TABLES
                 | storage.TELEGRAM_LIFECYCLE_TABLES
+                | storage.TELEGRAM_ENCRYPTED_TABLES
             ]
             return {name: conn.execute(f'SELECT * FROM "{name}"').fetchall() for name in names}
         finally:
@@ -1471,6 +1473,7 @@ class MigrationTests(unittest.TestCase):
             storage.sqlite3.connect = opened
             storage.TELEGRAM_SCHEMA = ""
             storage.TELEGRAM_LIFECYCLE_SCHEMA = ""
+            storage.TELEGRAM_ENCRYPTED_SCHEMA = ""
             with storage.database(Path(sys.argv[2])):
                 print(len(seen))
             """

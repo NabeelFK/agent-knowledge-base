@@ -6,7 +6,10 @@ on:
       - .github/workflows/macos.yml
       - src/akb/credentials.py
       - src/akb/discord_*.py
+      - src/akb/telegram_*.py
       - tests/test_discord.py
+      - tests/test_telegram*.py
+      - pyproject.toml
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,7 +19,7 @@ concurrency:
 jobs:
   keychain:
     runs-on: macos-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,9 +27,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m pip install .
+      - run: python -m pip install ".[telegram]"
       - run: python -m unittest discover -s tests -p test_discord.py -v
         env:
-          # Writes and removes one synthetic entry in the Keychain of the runner.
+          # Writes and removes synthetic entries in the Keychain of the runner.
+          AKB_TEST_CREDENTIAL_STORE: '1'
+      # Telegram encryption keys: disposable synthetic entries, separate from bot tokens.
+      - run: python -m unittest discover -s tests -p test_telegram_crypto.py -v
+        env:
           AKB_TEST_CREDENTIAL_STORE: '1'
       - run: akb discord status

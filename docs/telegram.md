@@ -8,7 +8,9 @@ The receiver is designed for one owner-controlled BotFather bot per AKB installa
 
 The owner can prepare the numeric ID with `akb config set telegram.user_id <id>`. The ID is an owner-only setting. Keep the bot token out of configuration files, environment variables, command-line arguments, and shared material. The planned receiver uses Windows Credential Manager, macOS Keychain, or Linux Secret Service through `secret-tool`.
 
-Before connecting, read `akb telegram notice` and the bot operator's privacy policy. If you agree, record your consent with `akb telegram consent --accept-policy telegram-hold-v1`. The receiver requires consent for the configured account and current notice. New consent only covers newly sent messages. Version 9 pairings require explicit consent before reconnecting.
+Before connecting, read `akb telegram notice` and the bot operator's privacy policy. If you agree, record your consent with `akb telegram consent --accept-policy telegram-hold-v2`. The receiver requires consent for the configured account and current notice. New consent only covers newly sent messages. Earlier pairings require explicit consent before reconnecting.
+
+Telegram capture stores held content only in encrypted form and needs the optional encryption library: `pip install "agent-knowledge-base[telegram]"`. Core AKB works without it. Create the workspace encryption key with `akb telegram key init`, then make a passphrase-protected recovery export with `akb telegram key export --file <path outside the workspace>`. Setup and sync refuse to run without the library, without a matching key, or while unencrypted Telegram data from an earlier version remains. There is no plaintext fallback. See [encryption and key recovery](telegram-privacy.md#at-rest-encryption).
 
 | Command | Purpose |
 | --- | --- |
@@ -16,11 +18,15 @@ Before connecting, read `akb telegram notice` and the bot operator's privacy pol
 | `akb telegram setup` | Verify the bot identity and store its token using a hidden prompt. `--token-stdin` supports a trusted local credential source. |
 | `akb telegram sync` | Run one bounded poll and delivery pass. The queue monitor can run the same pass in the background. |
 | `akb telegram notice` and `akb telegram consent --accept-policy <id>` | Show the current local notice and explicitly accept it. |
-| `akb telegram list` | Inspect capture status and part IDs. Use `--before` with the returned cursor to see older entries. |
+| `akb telegram key init` | Create the workspace encryption key in the OS credential store, separately from the bot token. Repeating it changes nothing. |
+| `akb telegram key status` | Check that the key is present and matches the workspace. The key itself is never shown. |
+| `akb telegram key export --file <path>` and `akb telegram key import --file <path>` | Write or restore a passphrase-protected recovery export. Export refuses a path inside the workspace and an existing file. Import refuses a different workspace's key and never replaces another stored key. `--passphrase-stdin` supports a trusted local source. |
+| `akb telegram list` | Inspect capture status, expiry and part IDs without decrypting. Use `--before` with the returned cursor to see older entries. |
+| `akb telegram show <submission-id>` | Decrypt one held part to standard output for owner inspection. |
 | `akb telegram delete <capture-key> --yes` | Erase a capture and every local part of that Telegram message. |
 | `akb telegram expire` | Apply the seven-day hold limit and retry interrupted file cleanup, including while disconnected. |
-| `akb telegram disconnect` | Withdraw consent and remove the stored token. Held captures stay available for deletion. |
-| `akb telegram purge --yes` | Withdraw consent, clear the pairing, delete all local held captures, and remove the stored token. |
+| `akb telegram disconnect` | Withdraw consent and remove the stored token. The encryption key and held captures stay, so captures remain readable and deletable. |
+| `akb telegram purge` | Withdraw consent, clear the pairing, delete all local held captures, remove the stored token, and erase this workspace's encryption key. It shows the [purge warning](telegram-privacy.md#purge-and-key-erasure) and asks for confirmation. `--yes` skips the prompt for noninteractive use. Copies of the workspace share the key, and erasing the last recoverable key is irreversible. |
 
 All commands accept `--json`. Setup and sync are gated in this build. Lifecycle commands operate locally. The pairing record shown by status can persist after the token is removed and consent withdrawn. Local deletion leaves copies held by Telegram. See the [privacy and operator guide](telegram-privacy.md).
 
@@ -30,4 +36,4 @@ Telegram keeps unconsumed updates for at most 24 hours. Telegram's sent indicato
 
 The receiver records update work before acknowledging it to Telegram. The same Telegram message and part map to the same inbox submission. Supported attachments are PNG, JPEG, WebP, UTF-8 text, and Markdown, within the configured inbox limit and the hosted Bot API download limit. A bad attachment can leave a successfully accepted caption or URL in the inbox without a receipt for the full message. Inspect `akb telegram status` for the reason. [Telegram file limits](https://core.telegram.org/bots/api#getfile)
 
-Telegram submissions use a compliance hold. Newly staged content lives under `inbox/telegram-held`, with delivery provenance in the workspace database. Use `akb inbox get <submission-id>` to locate a held part for local inspection. Held parts are omitted from agent inbox tools and cannot be submitted by their held paths through standard import commands. The receiver creates no source record, processing job, search entry, inference request, or vault note from the held content. Keep held files in place and out of local capture folders. Copying held content elsewhere to import or process it bypasses the compliance hold and is unsupported. AKB identifies held content by its Telegram provenance, so an independently obtained copy of the same original source is not held. At-rest encryption and Telegram's AI-policy requirements remain unresolved.
+Telegram submissions use a compliance hold. Each held part is encrypted before it is written to `inbox/telegram-held`, and its delivery record is encrypted in the workspace database. Use `akb telegram show <submission-id>` to read a held part. Redirecting that output to a file creates an unencrypted copy outside the hold. Held parts are omitted from agent inbox tools and cannot be submitted by their held paths through standard import commands. The receiver creates no source record, processing job, search entry, inference request, or vault note from the held content. Keep held files in place and out of local capture folders. Copying held content elsewhere to import or process it bypasses the compliance hold and is unsupported. AKB identifies held content by its Telegram provenance, so an independently obtained copy of the same original source is not held. Telegram has not reviewed AKB's encryption, and its AI-policy requirements remain unresolved.

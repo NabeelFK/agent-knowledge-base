@@ -21,15 +21,41 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install ".[dev]"
+      # Includes the optional Telegram encryption library, so the encryption tests run.
+      - run: python -m pip install ".[dev,telegram]"
+      - run: python -c "from akb import telegram_crypto; assert telegram_crypto.available()"
       - run: python -m ruff check .
       - run: python -m ruff format --check .
       - run: python -m unittest discover -s tests -v
         env:
-          # Writes and removes one synthetic entry in the credential store of the runner.
+          # Writes and removes disposable synthetic entries in the credential store of the runner.
           AKB_TEST_CREDENTIAL_STORE: '1'
       - run: akb --help
       - run: akb doctor
+
+  core:
+    # Core AKB must work without the optional Telegram encryption library.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.11'
+          - os: windows-latest
+            python: '3.13'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install .
+      - run: python -c "from akb import telegram_crypto; assert not telegram_crypto.available()"
+      - run: python -m unittest discover -s tests -v
+      - run: akb --help
+      - run: akb doctor
+      - run: akb telegram status --json
 
   mcp:
     runs-on: ${{ matrix.os }}

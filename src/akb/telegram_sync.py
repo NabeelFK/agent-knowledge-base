@@ -1,6 +1,13 @@
-"""Durable Telegram update, inbox delivery and receipt state."""
+"""Durable, encrypted Telegram update, inbox delivery and receipt state.
 
+Every Telegram-derived payload is sealed with the workspace vault before it is written. Plaintext
+columns hold only keyed pseudonyms and scheduling state.
+"""
+
+import codecs
+import hashlib
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
@@ -8,8 +15,9 @@ from pathlib import PurePosixPath
 from akb import capture, inbox, ingestion, telegram_privacy
 from akb.credentials import TELEGRAM_TOKEN
 from akb.errors import RequestError
+from akb.intelligence.providers import _matches_image_signature
+from akb.paths import managed_child
 from akb.queue_service import redact
-from akb.storage import json_text
 from akb.telegram_api import TelegramError, positive_id
 
 BATCH = 10
@@ -19,26 +27,39 @@ OFFSET_LIFETIME = telegram_privacy.UPDATE_SECONDS
 FILE_ID = re.compile(r"[A-Za-z0-9_-]{1,512}")
 FILE_TOKEN = re.compile(TELEGRAM_TOKEN.pattern.encode("ascii"))
 PAUSE_CODES = {"telegram_authentication_failed", "telegram_poll_conflict"}
+# Long enough to hold any token or redaction pattern split across two download chunks.
+OVERLAP = 4096
+
+
+def payload_context(message_key, submissions):
+    """Bind a sealed payload to its row key and its plaintext part IDs, so neither can be swapped."""
+    return f"capture|{message_key}|{submissions}"
 
 
 def connection(conn):
-    return conn.execute("SELECT * FROM telegram_connection WHERE slot = 1").fetchone()
+    return conn.execute("SELECT * FROM telegram_link WHERE slot = 1").fetchone()
 
 
-def bind(conn, bot_id, user_id):
+def bind(conn, vault, bot_id, user_id):
     with conn:
         conn.execute(
-            """INSERT INTO telegram_connection(slot, bot_id, user_id) VALUES (1, ?, ?)
+            """INSERT INTO telegram_link(slot, bot_key, user_key) VALUES (1, ?, ?)
                ON CONFLICT(slot) DO UPDATE SET
-                 next_offset = CASE WHEN bot_id = excluded.bot_id THEN next_offset END,
-                 offset_at = CASE WHEN bot_id = excluded.bot_id THEN offset_at ELSE 0 END,
-                 reason = CASE WHEN reason = 'telegram_rate_limited' AND bot_id = excluded.bot_id
-                               THEN reason ELSE '' END,
-                 eligible_at = CASE WHEN reason = 'telegram_rate_limited' AND bot_id = excluded.bot_id
-                                    THEN eligible_at ELSE 0 END,
-                 bot_id = excluded.bot_id, user_id = excluded.user_id, failures = 0""",
-            (bot_id, user_id),
+                 cursor = CASE WHEN bot_key = excluded.bot_key THEN cursor END,
+                 reason = CASE WHEN reason = 'telegram_rate_limited'
+                               AND bot_key = excluded.bot_key THEN reason ELSE '' END,
+                 eligible_at = CASE WHEN reason = 'telegram_rate_limited'
+                                    AND bot_key = excluded.bot_key THEN eligible_at ELSE 0 END,
+                 bot_key = excluded.bot_key, user_key = excluded.user_key, failures = 0""",
+            (vault.identifier("bot", bot_id), vault.identifier("user", user_id)),
         )
+
+
+def cursor(vault, state):
+    if state["cursor"] is None:
+        return None, 0
+    value = vault.open(state["cursor"], "cursor|" + state["bot_key"])
+    return value["next_offset"], value["offset_at"]
 
 
 def _secret(text, token):
@@ -139,11 +160,15 @@ def parts_for(update, user_id, token):
     return message_id, date, parts
 
 
-def record_updates(conn, state, updates, token, now):
-    """Record recoverable work before a subsequent request may confirm the batch."""
+def _bot(token):
+    return int(token.split(":", 1)[0])
+
+
+def record_updates(conn, vault, state, updates, token, user, now):
+    """Record recoverable, encrypted work before a subsequent request may confirm the batch."""
     if not updates:
         return 0
-    bot, user = state["bot_id"], state["user_id"]
+    bot = _bot(token)
     inserted = 0
     with conn:
         cutoff = telegram_privacy.replay_cutoff(conn)
@@ -152,110 +177,218 @@ def record_updates(conn, state, updates, token, now):
             if not record:
                 continue
             message, date, parts = record
+            key = telegram_privacy.message_key(vault, bot, user, message)
             if (
                 not parts
                 or date <= cutoff
                 or date <= now - telegram_privacy.RETENTION_SECONDS
-                or telegram_privacy.is_deleted(conn, bot, user, message)
+                or telegram_privacy.is_deleted(conn, key)
             ):
                 continue
+            submissions = [
+                telegram_privacy.submission_for(vault, bot, user, message, index)
+                for index in range(len(parts))
+            ]
+            payload = {"message_id": message, "sent_at": date, "parts": parts}
+            listed = json.dumps(submissions)
             inserted += conn.execute(
-                """INSERT OR IGNORE INTO telegram_messages(bot_id,user_id,message_id,sent_at,parts,state)
-                   VALUES (?,?,?,?,?,'pending')""",
-                (bot, user, message, date, json_text(parts)),
+                """INSERT OR IGNORE INTO telegram_captures
+                   (message_key, expires_at, submissions, payload, state)
+                   VALUES (?,?,?,?,'pending')""",
+                (
+                    key,
+                    telegram_privacy.expires_at(date),
+                    listed,
+                    vault.seal(payload, payload_context(key, listed)),
+                ),
             ).rowcount
-        conn.execute(
-            "UPDATE telegram_connection SET next_offset = ?, offset_at = ? WHERE slot = 1",
-            (updates[-1]["update_id"] + 1, now),
+        sealed = vault.seal(
+            {"next_offset": updates[-1]["update_id"] + 1, "offset_at": now},
+            "cursor|" + state["bot_key"],
         )
+        conn.execute("UPDATE telegram_link SET cursor = ? WHERE slot = 1", (sealed,))
     return inserted
 
 
-def _save_message(conn, row, parts, state, *, attempts=0, due=0, reason=""):
+def _save(conn, vault, row, payload, state, *, attempts=0, due=0, reason=""):
     with conn:
         conn.execute(
-            """UPDATE telegram_messages SET parts=?, state=?, attempts=?, eligible_at=?, reason=?
-               WHERE bot_id=? AND user_id=? AND message_id=?""",
+            """UPDATE telegram_captures SET payload=?, state=?, attempts=?, eligible_at=?, reason=?
+               WHERE seq=?""",
             (
-                json_text(parts),
+                vault.seal(payload, payload_context(row["message_key"], row["submissions"])),
                 state,
                 attempts,
                 due,
                 reason,
-                row["bot_id"],
-                row["user_id"],
-                row["message_id"],
+                row["seq"],
             ),
         )
 
 
-def _hold_part(conn, config, client, row, parts, index, stopping):
-    part = parts[index]
-    kind, ext = part["kind"], part.get("ext", ".txt")
-    identity = telegram_privacy.part_identity(
-        row["bot_id"], row["user_id"], row["message_id"], index
-    )
-    sub_id = capture.delivery_id(identity, "akb-capture:telegram")
-    manifest = {
-        "akb_capture": capture.FORMAT,
-        "id": identity,
-        "created_at": (
-            datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=row["sent_at"])
-        ).isoformat(),
-        "client": "telegram",
-    }
-    if kind in {"text", "url"}:
-        item = capture.parse(json_text(manifest | {kind: part["text"]}).encode())
-        if kind == "url":
-            ingestion.register_url(None, item.url, dry_run=True, origin="telegram")
-        data = (item.url if kind == "url" else item.text).encode("utf-8")
-    else:
-        data = None
-        if digest := part.get("sha256"):
-            accepted = conn.execute(
-                "SELECT 1 FROM inbox_submissions WHERE id=? AND runtime_channel=? AND content_sha256=?",
-                (sub_id, inbox.TELEGRAM_CHANNEL, digest),
-            ).fetchone()
-            if accepted is not None:
-                return sub_id
-            data = inbox.resume_delivery_file(
-                config,
-                inbox.Delivery(sub_id, digest, digest, {}),
-                ext,
-                folder=inbox.telegram_staging_folder(config, sub_id, ext),
-            )
-        if data is None:
-            data = client.download(
-                part["file_id"], limit=config.inbox.max_submission_bytes, expected=part["size"]
-            )
-        if FILE_TOKEN.search(data) or (
-            ext in inbox.TEXT_SUFFIXES
-            and _secret(data.decode("utf-8", "replace"), client.token.reveal())
-        ):
+class _Scan:
+    """Validate attachment bytes as they stream past, holding only a bounded window."""
+
+    def __init__(self, ext, token, limit, writer):
+        self.ext, self.token, self.limit, self.writer = ext, token, limit, writer
+        self.digest, self.size, self.head, self.tail = hashlib.sha256(), 0, b"", b""
+        self.text = ext in inbox.TEXT_SUFFIXES
+        self.decoder = codecs.getincrementaldecoder("utf-8")() if self.text else None
+        self.window = ""
+
+    def __call__(self, chunk):
+        self.size += len(chunk)
+        if self.size > self.limit:
+            raise RequestError("The attachment exceeds the inbox limit.", "storage_limit_exceeded")
+        if FILE_TOKEN.search(self.tail + chunk):
             raise RequestError(
                 "The attachment contains a credential.", "telegram_capture_credential"
             )
-    _, _, digest = inbox._validated_file_bytes(data, ext, config.inbox.max_submission_bytes)
-    if kind == "file":
-        if part.get("sha256", digest) != digest:
-            raise RequestError("The attachment checksum changed.", "attachment_changed")
-        capture.parse(
-            json_text(
-                manifest | {"attachment": {"file": identity + ext, "sha256": digest}}
-            ).encode()
-        )
-        if "sha256" not in part:
-            part["sha256"] = digest
-            _save_message(conn, row, parts, "pending")
+        self.tail = (self.tail + chunk)[-OVERLAP:]
+        if len(self.head) < 16:
+            self.head = (self.head + chunk)[:16]
+        if self.text:
+            try:
+                decoded = self.decoder.decode(chunk)
+            except UnicodeDecodeError:
+                raise RequestError(
+                    "Submitted text/Markdown file must be valid UTF-8.", "invalid_submission"
+                ) from None
+            window = self.window + decoded
+            if _secret(window, self.token):
+                raise RequestError(
+                    "The attachment contains a credential.", "telegram_capture_credential"
+                )
+            self.window = window[-OVERLAP:]
+        self.digest.update(chunk)
+        self.writer.write(chunk)
+
+    def finish(self):
+        if not self.size:
+            raise RequestError("Submitted file is empty.", "invalid_submission")
+        if self.text:
+            try:
+                self.decoder.decode(b"", final=True)
+            except UnicodeDecodeError:
+                raise RequestError(
+                    "Submitted text/Markdown file must be valid UTF-8.", "invalid_submission"
+                ) from None
+        elif not _matches_image_signature(self.head, self.ext):
+            raise RequestError(
+                f"Submitted image header does not match '{self.ext}' format.",
+                "invalid_submission",
+            )
+        return self.digest.hexdigest()
+
+
+def _write_held(config, vault, sub_id, produce):
+    """Encrypt into a temporary sibling, then publish it. Plaintext never reaches the disk.
+
+    Each attempt draws a new random file key, so a retried write never reuses a nonce.
+    """
+    final = telegram_privacy.held_path(config, sub_id)
+    final.parent.mkdir(parents=True, exist_ok=True)
+    temp = managed_child(final.parent, f".{final.name}.tmp")
+    try:
+        with open(temp, "wb") as handle:
+            writer = vault.writer(handle, sub_id)
+            result = produce(writer)
+            writer.finish()
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, final)
+    except BaseException:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return result, final.stat().st_size
+
+
+def _verify_held(config, vault, sub_id, digest):
+    path = telegram_privacy.held_path(config, sub_id)
+    if not path.is_file():
+        return None
+    found = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in vault.read(handle, sub_id):
+                found.update(chunk)
+    except (OSError, RequestError):
+        return None
+    return path.stat().st_size if found.hexdigest() == digest else None
+
+
+def _locator(sub_id):
+    return f"inbox/{telegram_privacy.HELD}/{sub_id}{telegram_privacy.SEALED}"
+
+
+def _hold_part(conn, config, client, vault, row, payload, index, stopping):
+    parts = payload["parts"]
+    part = parts[index]
+    kind, ext = part["kind"], part.get("ext", ".txt")
+    sub_id = json.loads(row["submissions"])[index]
+    manifest = {
+        "akb_capture": capture.FORMAT,
+        "id": "telegram-" + sub_id.removeprefix("sub-"),
+        "created_at": (
+            datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=payload["sent_at"])
+        ).isoformat(),
+        "client": "telegram",
+    }
+    limit = config.inbox.max_submission_bytes
+    existing = conn.execute(
+        "SELECT content_sha256 FROM inbox_submissions WHERE id=? AND runtime_channel=?",
+        (sub_id, inbox.TELEGRAM_CHANNEL),
+    ).fetchone()
+    if kind in {"text", "url"}:
+        item = capture.parse(json.dumps(manifest | {kind: part["text"]}).encode())
+        if kind == "url":
+            ingestion.register_url(None, item.url, dry_run=True, origin="telegram")
+        data = (item.url if kind == "url" else item.text).encode("utf-8")
+        _, _, digest = inbox._validated_file_bytes(data, ".txt", limit)
+        content = vault.identifier("content", digest)
+        if existing is not None and existing[0] == content:
+            return sub_id
+        if stopping():
+            raise TelegramError("telegram_stopping", temporary=True)
+        _, size = _write_held(config, vault, sub_id, lambda writer: writer.write(data))
+    else:
+        digest = part.get("sha256")
+        if digest and existing is not None and existing[0] == vault.identifier("content", digest):
+            return sub_id
+        size = _verify_held(config, vault, sub_id, digest) if digest else None
+        if size is None:
+            token = client.token.reveal()
+
+            def produce(writer):
+                scan = _Scan(ext, token, limit, writer)
+                client.download(part["file_id"], limit=limit, expected=part["size"], sink=scan)
+                return scan.finish()
+
+            found, size = _write_held(config, vault, sub_id, produce)
+            if digest is not None and digest != found:
+                telegram_privacy.held_path(config, sub_id).unlink(missing_ok=True)
+                raise RequestError("The attachment checksum changed.", "attachment_changed")
+            digest = found
+            capture.parse(
+                json.dumps(
+                    manifest | {"attachment": {"file": manifest["id"] + ext, "sha256": digest}}
+                ).encode()
+            )
+            if "sha256" not in part:
+                part["sha256"] = digest
+                _save(conn, vault, row, payload, "pending")
+        content = vault.identifier("content", digest)
     if stopping():
         raise TelegramError("telegram_stopping", temporary=True)
-    return inbox.hold_telegram(
-        conn, config, inbox.Delivery(sub_id, digest, digest, {}), kind, ext, data
-    )
+    return inbox.record_telegram_hold(conn, sub_id, kind, content, _locator(sub_id), size)
 
 
-def _deliver(conn, config, client, row, now, stopping):
-    parts = json.loads(row["parts"])
+def _deliver(conn, config, client, vault, row, now, stopping):
+    payload = vault.open(row["payload"], payload_context(row["message_key"], row["submissions"]))
+    parts = payload["parts"]
     due = []
     for index, part in enumerate(parts):
         if stopping():
@@ -266,7 +399,7 @@ def _deliver(conn, config, client, row, now, stopping):
             due.append(part["due"])
             continue
         try:
-            sub = _hold_part(conn, config, client, row, parts, index, stopping)
+            sub = _hold_part(conn, config, client, vault, row, payload, index, stopping)
         except RequestError as error:
             if isinstance(error, TelegramError) and (
                 error.retry_after is not None or error.code in PAUSE_CODES | {"telegram_stopping"}
@@ -283,36 +416,37 @@ def _deliver(conn, config, client, row, now, stopping):
                 parts[index] = {"error": error.code}
         else:
             parts[index] = {"submission": sub}
-        _save_message(conn, row, parts, "pending")
+        _save(conn, vault, row, payload, "pending")
     if due:
         reason = next(part["reason"] for part in parts if part.get("due") == min(due))
-        _save_message(conn, row, parts, "pending", due=min(due), reason=reason)
+        _save(conn, vault, row, payload, "pending", due=min(due), reason=reason)
     elif error := next((part["error"] for part in parts if "error" in part), ""):
-        _save_message(conn, row, parts, "failed", reason=error)
+        _save(conn, vault, row, payload, "failed", reason=error)
     else:
-        _save_message(conn, row, parts, "receipt")
+        _save(conn, vault, row, payload, "receipt")
 
 
-def _receipt(conn, client, row, now):
-    parts = json.loads(row["parts"])
+def _receipt(conn, client, vault, row, user, now):
+    payload = vault.open(row["payload"], payload_context(row["message_key"], row["submissions"]))
     try:
-        client.receipt(row["user_id"], row["message_id"])
+        client.receipt(user, payload["message_id"])
     except TelegramError as error:
         if error.retry_after is not None or error.code in PAUSE_CODES | {"telegram_stopping"}:
             raise
         attempts = row["attempts"] + 1
         retry = error.temporary and attempts < MAX_ATTEMPTS
-        _save_message(
+        _save(
             conn,
+            vault,
             row,
-            parts,
+            payload,
             "receipt" if retry else "receipt_failed",
             attempts=attempts,
             due=now + 30 * 2 ** (attempts - 1) if retry else 0,
             reason=error.code,
         )
     else:
-        _save_message(conn, row, parts, "sent")
+        _save(conn, vault, row, payload, "sent")
 
 
 def _cooldown(conn, state, error, now):
@@ -324,67 +458,72 @@ def _cooldown(conn, state, error, now):
         delay = float("inf")
     with conn:
         conn.execute(
-            "UPDATE telegram_connection SET eligible_at=?, failures=?, reason=? WHERE slot=1",
+            "UPDATE telegram_link SET eligible_at=?, failures=?, reason=? WHERE slot=1",
             (now + delay, failures, error.code),
         )
 
 
-def counts(conn, bot, user):
+def counts(conn):
     return {
         row["state"]: row["count"]
         for row in conn.execute(
-            "SELECT state, COUNT(*) AS count FROM telegram_messages WHERE bot_id=? AND user_id=? GROUP BY state",
-            (bot, user),
+            "SELECT state, COUNT(*) AS count FROM telegram_captures GROUP BY state"
         )
     }
 
 
-def synchronize(conn, config, client, *, clock, stopping):
+def check_link(conn, config, vault, token=None):
+    """Confirm the pairing belongs to the configured account and, with a token, the same bot."""
     state = connection(conn)
-    if state is None or str(state["user_id"]) != config.telegram_user_id:
+    user = int(config.telegram_user_id) if config.telegram_user_id else 0
+    if state is None or state["user_key"] != vault.identifier("user", user):
         raise RequestError(
             "Run 'akb telegram setup' for the configured user.", "telegram_not_set_up"
         )
-    bot, user = state["bot_id"], state["user_id"]
-    telegram_privacy.require_consent(conn, user)
-    if str(bot) != client.token.reveal().split(":", 1)[0]:
+    if token is not None and state["bot_key"] != vault.identifier("bot", _bot(token)):
         raise RequestError(
             "The stored bot differs from the paired bot.", "telegram_identity_changed"
         )
+    return state, user
+
+
+def synchronize(conn, config, client, vault, *, clock, stopping):
+    telegram_privacy.require_consent(conn, config.telegram_user_id)
+    token = client.token.reveal()
+    state, user = check_link(conn, config, vault, token)
+    telegram_privacy.require_encrypted_ready(conn, config)
     now = clock()
     telegram_privacy.maintain(conn, config, now)
     received, reason = 0, ""
     if now < state["eligible_at"]:
-        return {"received": 0, "states": counts(conn, bot, user), "reason_code": state["reason"]}
+        return {"received": 0, "states": counts(conn), "reason_code": state["reason"]}
     try:
-        backlog = counts(conn, bot, user)
+        backlog = counts(conn)
         if not stopping() and backlog.get("pending", 0) + backlog.get("receipt", 0) < MAX_PENDING:
-            offset = (
-                state["next_offset"] if 0 <= now - state["offset_at"] < OFFSET_LIFETIME else None
-            )
+            offset, offset_at = cursor(vault, state)
+            offset = offset if 0 <= now - offset_at < OFFSET_LIFETIME else None
             received = record_updates(
-                conn, state, client.updates(offset), client.token.reveal(), clock()
+                conn, vault, state, client.updates(offset), token, user, clock()
             )
         rows = conn.execute(
-            """SELECT * FROM telegram_messages WHERE bot_id=? AND user_id=?
-               AND state IN ('pending','receipt') AND eligible_at<=?
-               ORDER BY eligible_at, message_id LIMIT ?""",
-            (bot, user, clock(), BATCH),
+            """SELECT * FROM telegram_captures WHERE state IN ('pending','receipt')
+               AND eligible_at<=? ORDER BY eligible_at, seq LIMIT ?""",
+            (clock(), BATCH),
         ).fetchall()
         for row in rows:
             if stopping():
                 break
             if row["state"] == "receipt":
-                _receipt(conn, client, row, clock())
+                _receipt(conn, client, vault, row, user, clock())
             else:
-                _deliver(conn, config, client, row, clock(), stopping)
+                _deliver(conn, config, client, vault, row, clock(), stopping)
         if state["reason"]:
             with conn:
                 conn.execute(
-                    "UPDATE telegram_connection SET eligible_at=0, failures=0, reason='' WHERE slot=1"
+                    "UPDATE telegram_link SET eligible_at=0, failures=0, reason='' WHERE slot=1"
                 )
     except TelegramError as error:
         if error.code != "telegram_stopping":
             _cooldown(conn, state, error, clock())
             reason = error.code
-    return {"received": received, "states": counts(conn, bot, user), "reason_code": reason}
+    return {"received": received, "states": counts(conn), "reason_code": reason}

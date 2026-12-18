@@ -35,7 +35,7 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 10
+VERSION = 11
 KNOWLEDGE_VERSION = 2
 ORGANIZATION_VERSION = 4
 QUEUE_VERSION = 5
@@ -530,6 +530,49 @@ COMMIT;
 TELEGRAM_LIFECYCLE_TABLES = {"telegram_privacy", "telegram_tombstones", "telegram_cleanup"}
 
 
+# Schema 11 keeps Telegram content encrypted. The schema 9 and 10 tables stay so that older
+# plaintext data can be detected and purged, but nothing new is written to them.
+TELEGRAM_ENCRYPTED_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS telegram_vault (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    workspace_id TEXT NOT NULL,
+    key_check TEXT,
+    created_at REAL NOT NULL DEFAULT 0,
+    erase_pending INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS telegram_link (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    bot_key TEXT NOT NULL,
+    user_key TEXT NOT NULL,
+    cursor BLOB,
+    eligible_at REAL NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS telegram_captures (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_key TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    submissions TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'receipt', 'sent', 'failed', 'receipt_failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    eligible_at REAL NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS telegram_capture_due ON telegram_captures(state, eligible_at, seq);
+CREATE INDEX IF NOT EXISTS telegram_capture_expiry ON telegram_captures(expires_at);
+PRAGMA user_version = 11;
+COMMIT;
+"""
+TELEGRAM_ENCRYPTED_TABLES = {"telegram_vault", "telegram_link", "telegram_captures"}
+
+
+def telegram_encrypted(connection: sqlite3.Connection | None) -> bool:
+    return connection is not None and connection.execute("PRAGMA user_version").fetchone()[0] >= 11
+
+
 def telegram_lifecycle(connection: sqlite3.Connection | None) -> bool:
     return connection is not None and connection.execute("PRAGMA user_version").fetchone()[0] >= 10
 
@@ -637,6 +680,7 @@ def database(
                 + REMOTE_SCHEMA
                 + TELEGRAM_SCHEMA
                 + TELEGRAM_LIFECYCLE_SCHEMA
+                + TELEGRAM_ENCRYPTED_SCHEMA
             )
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
@@ -650,6 +694,7 @@ def database(
             or (version >= 8 and not REMOTE_TABLES.issubset(tables))
             or (version >= 9 and not TELEGRAM_TABLES.issubset(tables))
             or (version >= 10 and not TELEGRAM_LIFECYCLE_TABLES.issubset(tables))
+            or (version >= 11 and not TELEGRAM_ENCRYPTED_TABLES.issubset(tables))
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
@@ -662,7 +707,8 @@ def database(
                 + (SCHEDULER_SCHEMA if version < 7 else "")
                 + (REMOTE_SCHEMA if version < 8 else "")
                 + (TELEGRAM_SCHEMA if version < 9 else "")
-                + TELEGRAM_LIFECYCLE_SCHEMA
+                + (TELEGRAM_LIFECYCLE_SCHEMA if version < 10 else "")
+                + TELEGRAM_ENCRYPTED_SCHEMA
             )
         yield connection
     finally:

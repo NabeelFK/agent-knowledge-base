@@ -1,7 +1,11 @@
 """Owner-only commands for the gated Telegram capture receiver."""
 
+import getpass
 import json
+import sys
 import time
+import warnings
+from pathlib import Path
 
 from akb import credentials, telegram_api, telegram_privacy, telegram_sync
 from akb.errors import RequestError
@@ -9,6 +13,7 @@ from akb.paths import file_lock, managed_child
 from akb.storage import database
 
 POLL_SECONDS = 30
+MAX_EXPORT = 16384
 
 
 def add_telegram_parser(commands):
@@ -19,10 +24,12 @@ def add_telegram_parser(commands):
         ("status", "Inspect the local receiver state"),
         ("notice", "Read the Telegram data and consent notice"),
         ("consent", "Record acceptance of the current Telegram notice"),
+        ("key", "Create, check, export or import the Telegram encryption key"),
         ("list", "List held Telegram captures and their local inbox IDs"),
+        ("show", "Write one decrypted held part to standard output"),
         ("delete", "Delete one Telegram capture and all of its parts"),
-        ("expire", "Apply local retention and retry pending file cleanup"),
-        ("purge", "Disconnect and delete local Telegram capture data"),
+        ("expire", "Apply local retention and retry pending cleanup"),
+        ("purge", "Disconnect, delete local Telegram captures and erase the encryption key"),
         ("sync", "Run one bounded capture pass"),
         ("disconnect", "Withdraw consent and remove the stored Telegram token"),
     ):
@@ -34,13 +41,28 @@ def add_telegram_parser(commands):
             )
         if action == "consent":
             command.add_argument("--accept-policy", required=True)
+        if action == "key":
+            command.add_argument("key_action", choices=("init", "status", "export", "import"))
+            command.add_argument("--file", type=Path, help="Recovery export file")
+            command.add_argument(
+                "--passphrase-stdin", action="store_true", help="Read the passphrase from stdin"
+            )
         if action == "list":
             command.add_argument("--limit", type=int, default=50)
             command.add_argument("--before", type=int, default=0)
+        if action == "show":
+            command.add_argument("submission_id")
         if action == "delete":
             command.add_argument("capture_key")
-        if action in {"delete", "purge"}:
+        if action == "delete":
             command.add_argument("--yes", action="store_true", required=True)
+        if action == "purge":
+            command.add_argument(
+                "--yes",
+                action="store_true",
+                help="Confirm without a prompt, for noninteractive use. "
+                + telegram_privacy.PURGE_WARNING,
+            )
 
 
 def _lock(config):
@@ -50,20 +72,25 @@ def _lock(config):
     )
 
 
+def _ready(conn, config):
+    """Fail closed before any token read or network request: consent, key, then plaintext."""
+    telegram_privacy.require_consent(conn, config.telegram_user_id)
+    vault = telegram_privacy.open_vault(conn)
+    telegram_privacy.require_encrypted_ready(conn, config)
+    return vault
+
+
 def run_sync(config, *, clock=time.time, stopping=lambda: False):
     telegram_api.require_released()
     if not config.telegram_user_id:
         raise RequestError("Configure telegram.user_id first.", "telegram_not_configured")
     with _lock(config), database(config.database) as conn:
         if not stopping():
-            # Retention and pending file cleanup also apply after consent is withdrawn.
-            telegram_privacy.maintain(conn, config, clock())
-        telegram_privacy.require_consent(conn, config.telegram_user_id)
-        state = telegram_sync.connection(conn)
-        if state is None or str(state["user_id"]) != config.telegram_user_id:
-            raise RequestError(
-                "Run 'akb telegram setup' for the configured user.", "telegram_not_set_up"
-            )
+            # Retention, pending file cleanup and an interrupted key erasure also complete
+            # after consent is withdrawn.
+            telegram_privacy.maintain(conn, config, clock(), erase=True)
+        vault = _ready(conn, config)
+        state, _ = telegram_sync.check_link(conn, config, vault)
         if stopping() or clock() < state["eligible_at"]:
             return {"received": 0, "states": {}, "reason_code": state["reason"]}
         token = credentials.load_telegram(config.workspace)
@@ -72,7 +99,9 @@ def run_sync(config, *, clock=time.time, stopping=lambda: False):
                 "No Telegram token is stored. Run 'akb telegram setup'.", "credential_missing"
             )
         client = telegram_api.Client(token, request=telegram_api.live_request, stopping=stopping)
-        return telegram_sync.synchronize(conn, config, client, clock=clock, stopping=stopping)
+        return telegram_sync.synchronize(
+            conn, config, client, vault, clock=clock, stopping=stopping
+        )
 
 
 def _setup(config, from_stdin):
@@ -80,7 +109,7 @@ def _setup(config, from_stdin):
     if not config.telegram_user_id:
         raise RequestError("Configure telegram.user_id first.", "telegram_not_configured")
     with _lock(config), database(config.database) as conn:
-        telegram_privacy.require_consent(conn, config.telegram_user_id)
+        vault = _ready(conn, config)
         token = credentials.prompt_token(
             from_stdin, credentials.parse_telegram_token, "Telegram bot token (hidden): "
         )
@@ -95,60 +124,92 @@ def _setup(config, from_stdin):
             )
         bot = telegram_api.Client(token, request=telegram_api.live_request).bot_id()
         credentials.save_telegram(config.workspace, token)
-        telegram_sync.bind(conn, bot, int(config.telegram_user_id))
+        telegram_sync.bind(conn, vault, bot, int(config.telegram_user_id))
     return {"paired": True}
 
 
 def status(config):
+    """Read only the workspace database. The credential store is never touched here."""
+    from akb import storage, telegram_crypto
+
     result = {
         "available": telegram_api.RELEASED,
         "configured": bool(config.telegram_user_id),
         "paired": False,
         "consented": False,
+        "encryption": {"library": telegram_crypto.available(), "initialized": False},
     }
     with database(config.database, readonly=True) as conn:
         if conn is None or conn.execute("PRAGMA user_version").fetchone()[0] < 9:
             return result
         result["consented"] = telegram_privacy.consented(conn, config.telegram_user_id)
+        result["plaintext_legacy"] = telegram_privacy.legacy_plaintext(conn, config)
+        if not storage.telegram_encrypted(conn):
+            return result
+        vault = conn.execute("SELECT * FROM telegram_vault WHERE slot=1").fetchone()
+        result["encryption"].update(
+            initialized=bool(vault is not None and vault["key_check"]),
+            erase_pending=bool(vault is not None and vault["erase_pending"]),
+        )
         state = telegram_sync.connection(conn)
-        if state is None or str(state["user_id"]) != config.telegram_user_id:
+        if state is None:
             return result
         due = state["eligible_at"]
         result.update(
             paired=True,
             reason_code=state["reason"],
             retry_at=due if 0 < due < float("inf") else None,
-            states=telegram_sync.counts(conn, state["bot_id"], state["user_id"]),
+            states=telegram_sync.counts(conn),
         )
         result["problems"] = [
             dict(row)
             for row in conn.execute(
-                """SELECT state, reason, eligible_at FROM telegram_messages
-               WHERE bot_id=? AND user_id=? AND reason!='' ORDER BY message_id DESC LIMIT 20""",
-                (state["bot_id"], state["user_id"]),
+                """SELECT state, reason, eligible_at FROM telegram_captures
+                   WHERE reason!='' ORDER BY seq DESC LIMIT 20"""
             )
         ]
     return result
 
 
 def _disconnect(config):
+    # The encryption key stays, so retained captures remain readable and deletable.
     with _lock(config):
         if config.database.exists():
             with database(config.database) as conn:
                 telegram_privacy.revoke(conn)
         credentials.remove_telegram(config.workspace)
-    return {"consented": False, "token_removed": True}
+    return {"consented": False, "token_removed": True, "encryption_key_kept": True}
+
+
+def _confirm_purge(args):
+    """Show the irreversible-purge warning, then ask unless --yes already confirmed it."""
+    if args.yes:
+        return
+    sys.stderr.write(telegram_privacy.PURGE_WARNING + "\n")
+    if not sys.stdin.isatty():
+        raise RequestError(
+            "Purge needs confirmation. Read the warning, then rerun with --yes.",
+            "telegram_purge_unconfirmed",
+        )
+    sys.stderr.write("Type 'purge' to erase the held captures and the key: ")
+    sys.stderr.flush()
+    if sys.stdin.readline(64).strip().lower() != "purge":
+        raise RequestError(
+            "Purge was not confirmed. Nothing changed.", "telegram_purge_unconfirmed"
+        )
 
 
 def _maintain(config, action, args):
+    if action == "purge":
+        _confirm_purge(args)
     key = args.capture_key if action == "delete" else None
-    if key is not None and (len(key) != 64 or any(char not in "0123456789abcdef" for char in key)):
+    if key is not None and not telegram_privacy.CAPTURE_KEY.fullmatch(key):
         raise RequestError("Use a capture key from 'akb telegram list'.", "invalid_capture_key")
     with _lock(config):
         if config.database.exists():
             with database(config.database) as conn:
                 result = telegram_privacy.maintain(
-                    conn, config, time.time(), key=key, purge=action == "purge"
+                    conn, config, time.time(), key=key, purge=action == "purge", erase=True
                 )
         elif key is not None:
             raise RequestError("No Telegram capture matches that key.", "not_found")
@@ -157,13 +218,71 @@ def _maintain(config, action, args):
                 "deleted_captures": 0,
                 "pending_file_cleanup": 0,
                 "pending_directory_scan": False,
+                "pending_key_erasure": False,
             }
         if key is not None and not result["deleted_captures"]:
             raise RequestError("No Telegram capture matches that key.", "not_found")
         if action == "purge":
             credentials.remove_telegram(config.workspace)
             result["token_removed"] = True
+            result["warning"] = telegram_privacy.PURGE_WARNING
     return result
+
+
+def _passphrase(from_stdin, confirm):
+    if from_stdin:
+        return sys.stdin.readline(1024).rstrip("\r\n")
+    if sys.stdin.isatty():
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                first = getpass.getpass("Recovery passphrase (hidden): ")
+                if confirm and getpass.getpass("Repeat the passphrase: ") != first:
+                    raise RequestError("The passphrases differ.", "telegram_passphrase_mismatch")
+                return first
+            except (getpass.GetPassWarning, EOFError):
+                pass
+    raise RequestError(
+        "No terminal can hide the passphrase. Use --passphrase-stdin.", "invalid_credential"
+    )
+
+
+def _key(config, args):
+    if args.key_action in {"export", "import"} and args.file is None:
+        raise RequestError("Name the recovery export with --file.", "invalid_request")
+    with _lock(config), database(config.database) as conn:
+        match args.key_action:
+            case "init":
+                return telegram_privacy.init_key(conn, time.time())
+            case "status":
+                return telegram_privacy.key_status(conn)
+            case "export":
+                telegram_privacy.open_vault(conn)
+                passphrase = _passphrase(args.passphrase_stdin, confirm=True)
+                return telegram_privacy.export_key(conn, config, args.file, passphrase)
+            case "import":
+                try:
+                    with open(args.file, "rb") as handle:
+                        data = handle.read(MAX_EXPORT + 1)
+                except OSError:
+                    raise RequestError(
+                        "The recovery export cannot be read.", "telegram_export_invalid"
+                    ) from None
+                if len(data) > MAX_EXPORT:
+                    raise RequestError(
+                        "The recovery export is too large.", "telegram_export_invalid"
+                    )
+                passphrase = _passphrase(args.passphrase_stdin, confirm=False)
+                return telegram_privacy.import_key(conn, data, passphrase)
+
+
+def _show(config, submission_id, out=None):
+    out = sys.stdout.buffer if out is None else out
+    with database(config.database, readonly=True) as conn:
+        if conn is None:
+            raise RequestError("No encrypted held part has that ID.", "not_found")
+        vault = telegram_privacy.open_vault(conn)
+        return telegram_privacy.show(conn, config, vault, submission_id, out)
 
 
 def telegram_command(config, args):
@@ -178,9 +297,14 @@ def telegram_command(config, args):
                     conn, config.telegram_user_id, args.accept_policy, time.time()
                 )
             result = {"consented": True, "notice": telegram_privacy.NOTICE}
+        case "key":
+            result = _key(config, args)
         case "list":
             with database(config.database, readonly=True) as conn:
                 result = telegram_privacy.list_captures(conn, limit=args.limit, before=args.before)
+        case "show":
+            _show(config, args.submission_id)
+            return 0
         case "delete" | "expire" | "purge":
             result = _maintain(config, args.telegram_action, args)
         case "setup":
@@ -190,4 +314,10 @@ def telegram_command(config, args):
         case "disconnect":
             result = _disconnect(config)
     print(json.dumps(result, indent=None if args.json else 2, sort_keys=True))
-    return int(bool(result.get("pending_file_cleanup") or result.get("pending_directory_scan")))
+    return int(
+        bool(
+            result.get("pending_file_cleanup")
+            or result.get("pending_directory_scan")
+            or result.get("pending_key_erasure")
+        )
+    )

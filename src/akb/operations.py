@@ -468,6 +468,18 @@ OPERATIONS = MappingProxyType(
             "Accept the current Telegram privacy notice.", "", "db.write", agent=False
         ),
         "telegram.list": op("List held Telegram captures.", "", "db.read", agent=False),
+        "telegram.key": op(
+            "Create, check, export or import the Telegram encryption key.",
+            "",
+            "credential.read credential.write db.write",
+            agent=False,
+        ),
+        "telegram.show": op(
+            "Decrypt one held Telegram part for the owner.",
+            "",
+            "credential.read db.read",
+            agent=False,
+        ),
         "telegram.delete": op(
             "Delete one held Telegram capture.", "", "db.write workspace.write", agent=False
         ),
@@ -478,7 +490,7 @@ OPERATIONS = MappingProxyType(
             agent=False,
         ),
         "telegram.purge": op(
-            "Disconnect and delete local Telegram captures.",
+            "Disconnect, delete local Telegram captures and erase the encryption key.",
             "",
             "credential.write db.write workspace.write",
             agent=False,

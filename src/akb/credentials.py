@@ -1,4 +1,7 @@
-"""Store remote capture bot tokens in the OS credential store without a file fallback."""
+"""Store remote capture bot tokens and the Telegram encryption key in the OS credential store.
+
+There is no file fallback.
+"""
 
 import ctypes
 import getpass
@@ -188,15 +191,20 @@ class SecretServiceStore:
         return None
 
     def write(self, account: str, value: str) -> None:
-        label = "AKB Telegram bot" if account.startswith("telegram-bot-") else "AKB Discord bot"
-        code, _, _ = self._run("store", f"--label={label}", account=account, value=value)
+        code, _, _ = self._run("store", f"--label={label(account)}", account=account, value=value)
         if code or self.read(account) != value:
-            raise unavailable("The keyring did not keep the bot token. Unlock it and try again.")
+            raise unavailable("The keyring did not keep the credential. Unlock it and try again.")
 
     def delete(self, account: str) -> None:
         self._run("clear", account=account)
         if self.read(account) is not None:
-            raise unavailable("The keyring did not remove the bot token. Unlock it and try again.")
+            raise unavailable("The keyring did not remove the credential. Unlock it and try again.")
+
+
+def label(account: str) -> str:
+    if account.startswith("telegram-key-"):
+        return "AKB Telegram encryption key"
+    return "AKB Telegram bot" if account.startswith("telegram-bot-") else "AKB Discord bot"
 
 
 def system_store():
@@ -383,10 +391,7 @@ class KeychainStore:
             query = self._dictionary(owned, self._entry(account))
             change = self._dictionary(owned, secret)
             if not self._call(self._security.SecItemUpdate, query, change):
-                label = (
-                    "AKB Telegram bot" if account.startswith("telegram-bot-") else "AKB Discord bot"
-                )
-                entry = self._entry(account) | {"kSecAttrLabel": label} | secret
+                entry = self._entry(account) | {"kSecAttrLabel": label(account)} | secret
                 self._call(self._security.SecItemAdd, self._dictionary(owned, entry), None)
         finally:
             self._release(owned)
@@ -463,3 +468,32 @@ def save_telegram(workspace: Path, token: Secret) -> None:
 
 def remove_telegram(workspace: Path) -> None:
     system_store().delete(account(workspace, provider="telegram"))
+
+
+# The encryption key is named after a random workspace ID stored in the database, never the path,
+# so a relocated workspace keeps its key and the bot token stays a separate entry.
+WORKSPACE_ID = re.compile(r"[0-9a-f]{32}")
+KEY_PREFIX = "akbtk1:"
+
+
+def key_account(workspace_id: str) -> str:
+    if not WORKSPACE_ID.fullmatch(workspace_id):
+        raise RequestError("The workspace key identifier is invalid.", "telegram_key_invalid")
+    return f"telegram-key-{workspace_id}"
+
+
+def load_telegram_key(workspace_id: str) -> Secret | None:
+    text = system_store().read(key_account(workspace_id))
+    if text is None:
+        return None
+    if not text.startswith(KEY_PREFIX):
+        raise RequestError("The stored Telegram encryption key is damaged.", "telegram_key_invalid")
+    return Secret(text)
+
+
+def save_telegram_key(workspace_id: str, key: Secret) -> None:
+    system_store().write(key_account(workspace_id), key.reveal())
+
+
+def remove_telegram_key(workspace_id: str) -> None:
+    system_store().delete(key_account(workspace_id))

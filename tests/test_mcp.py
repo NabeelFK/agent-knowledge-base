@@ -36,10 +36,10 @@ class MCPCoreTests(test_organization.OrganizationCase):
         }
         direct_only = {name for name, spec in OPERATIONS.items() if not spec.agent}
         approval_only = {name for name, spec in OPERATIONS.items() if spec.agent and spec.approval}
-        self.assertEqual(len(OPERATIONS), 89)
+        self.assertEqual(len(OPERATIONS), 91)
         self.assertEqual(len(agent_non_approval), 50)
         self.assertEqual(len(approval_only), 1)
-        self.assertEqual(len(direct_only), 38)
+        self.assertEqual(len(direct_only), 40)
         telegram = {
             f"telegram.{action}"
             for action in (
@@ -50,6 +50,8 @@ class MCPCoreTests(test_organization.OrganizationCase):
                 "notice",
                 "consent",
                 "list",
+                "key",
+                "show",
                 "delete",
                 "expire",
                 "purge",

@@ -251,10 +251,9 @@ def resume_delivery_file(
     ext: str,
     *,
     conn: sqlite3.Connection | None = None,
-    folder: str = "staged",
 ) -> bytes | None:
     """Recover verified bytes and discard an incomplete write under the caller's delivery lock."""
-    target = _staging_path(config, delivery.submission_id + ext, folder=folder)
+    target = _staging_path(config, delivery.submission_id + ext)
     temp = managed_child(target.parent, f".{target.name}.tmp")
     try:
         data, _, digest = _check_safe_local_file(
@@ -301,10 +300,9 @@ def _atomic_stage_bytes(
     data: bytes,
     *,
     resumable: bool = False,
-    folder: str = "staged",
 ) -> str:
     """Atomically publish immutable staged bytes into <workspace>/inbox/staged/<sub_id><ext>."""
-    dest = _staging_path(config, sub_id + ext, folder=folder)
+    dest = _staging_path(config, sub_id + ext)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if resumable:
         tmp_name = managed_child(dest.parent, f".{dest.name}.tmp")
@@ -328,7 +326,7 @@ def _atomic_stage_bytes(
         except OSError:
             pass
         raise
-    return f"inbox/{folder}/{sub_id}{ext}"
+    return f"inbox/staged/{sub_id}{ext}"
 
 
 def verify_staged_file(config: Config, submission: dict[str, Any]) -> dict[str, Any]:
@@ -338,12 +336,11 @@ def verify_staged_file(config: Config, submission: dict[str, Any]) -> dict[str, 
     if not rel:
         return {"verified": True, "has_staged_file": False}
     parts = Path(rel).parts
-    folders = {"staged"}
     if submission.get("runtime_channel") == TELEGRAM_CHANNEL:
-        folders.add("telegram-held")
-    if len(parts) != 3 or parts[0] != "inbox" or parts[1] not in folders:
+        raise RequestError("The file is held for Telegram compliance.", "telegram_compliance_hold")
+    if len(parts) != 3 or parts[0] != "inbox" or parts[1] != "staged":
         raise RequestError("Invalid staged file locator.", "invalid_submission")
-    target = _staging_path(config, parts[2], folder=parts[1])
+    target = _staging_path(config, parts[2])
     try:
         lst = os.lstat(target)
     except FileNotFoundError:
@@ -493,16 +490,6 @@ def _record_submission_in_tx(
     return _row_to_submission(row)
 
 
-def telegram_staging_folder(config: Config, sub_id: str, ext: str) -> str:
-    # Recover legacy schema 9 files that were published before the receipt row was committed.
-    held = _staging_path(config, sub_id + ext, folder="telegram-held")
-    legacy = _staging_path(config, sub_id + ext)
-    if not held.exists() and not held.with_name(f".{held.name}.tmp").exists():
-        if legacy.exists() or legacy.with_name(f".{legacy.name}.tmp").exists():
-            return "staged"
-    return "telegram-held"
-
-
 def reject_held_path(config: Config, path: Path, conn: sqlite3.Connection | None = None) -> None:
     from akb import telegram_privacy
 
@@ -523,44 +510,30 @@ def reject_held_path(config: Config, path: Path, conn: sqlite3.Connection | None
             )
 
 
-def hold_telegram(
+def record_telegram_hold(
     conn: sqlite3.Connection,
-    config: Config,
-    delivery: Delivery,
+    sub_id: str,
     kind: str,
-    ext: str,
-    data: bytes | None,
+    content_key: str,
+    staged_path: str,
+    staged_bytes: int,
 ) -> str:
-    """Accept a transport item without registering a source or queuing it for processing.
+    """Record an encrypted Telegram part without registering a source or queuing processing.
 
-    The transport holds its single-writer lock and durably pins the checksum before calling.
-    An interrupted staging write can be reused when the same delivery is tried again.
+    The receiver holds its single-writer lock, has already published the encrypted file, and
+    passes a keyed content digest, so the inbox never stores a plaintext hash of held content.
     """
-    sub_id = delivery.submission_id
     row = conn.execute("SELECT * FROM inbox_submissions WHERE id = ?", (sub_id,)).fetchone()
     if row is not None:
         if (
             row["runtime_channel"] != TELEGRAM_CHANNEL
             or row["submission_type"] != kind
-            or row["content_sha256"] != delivery.content
+            or row["content_sha256"] != content_key
         ):
             raise RequestError(
                 "The capture identity conflicts with the inbox.", "capture_id_conflict"
             )
         return sub_id
-    folder = telegram_staging_folder(config, sub_id, ext)
-    staged = resume_delivery_file(config, delivery, ext, folder=folder)
-    publish = staged is None
-    if publish:
-        if data is None:
-            raise RequestError("The staged capture is missing.", "staged_missing")
-        staged = data
-    _, _, digest = _validated_file_bytes(staged, ext, config.inbox.max_submission_bytes)
-    if digest != delivery.content:
-        raise RequestError("The capture checksum changed.", "changed_file_content")
-    rel = f"inbox/{folder}/{sub_id}{ext}"
-    if publish:
-        rel = _atomic_stage_bytes(config, sub_id, ext, staged, resumable=True, folder=folder)
     with conn:
         _record_submission_in_tx(
             conn,
@@ -571,9 +544,9 @@ def hold_telegram(
             job_id="",
             original_ref="",
             normalized_ref="",
-            content_sha256=digest,
-            staged_path=rel,
-            staged_bytes=len(staged),
+            content_sha256=content_key,
+            staged_path=staged_path,
+            staged_bytes=staged_bytes,
             origin=TELEGRAM_CHANNEL,
             runtime_channel=TELEGRAM_CHANNEL,
             requested_operation="hold",

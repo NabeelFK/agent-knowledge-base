@@ -1,35 +1,52 @@
-"""Local consent, retention, and recoverable deletion for held Telegram captures."""
+"""Local consent, encryption keys, retention, and recoverable deletion for held Telegram captures."""
 
 import hashlib
 import json
+import math
+import os
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
-from akb import capture, inbox, storage
+from akb import capture, credentials, inbox, storage, telegram_crypto
 from akb.errors import AKBError, RequestError
 
-NOTICE = "telegram-hold-v1"
+NOTICE = "telegram-hold-v2"
 RETENTION_SECONDS = 7 * 24 * 60 * 60
 REPLAY_SECONDS = 48 * 60 * 60
 UPDATE_SECONDS = 24 * 60 * 60
+HELD = "telegram-held"
+SEALED = ".akbt"
 SUBMISSION_ID = re.compile(r"sub-[0-9a-f]{24}")
-STAGED_NAME = re.compile(r"\.?(sub-[0-9a-f]{24})\.(txt|md|markdown|png|jpg|jpeg|webp)(?:\.tmp)?")
+STAGED_NAME = re.compile(
+    r"\.?(sub-[0-9a-f]{24})\.(txt|md|markdown|png|jpg|jpeg|webp|akbt)(?:\.tmp)?"
+)
+SEALED_NAME = re.compile(r"\.?sub-[0-9a-f]{24}\.akbt(?:\.tmp)?")
+CAPTURE_KEY = re.compile(r"[0-9a-f]{64}")
+PURGE_WARNING = (
+    "Warning: purge permanently erases this workspace's Telegram encryption key. Copies of this "
+    "workspace with the same workspace identity share that key, so their held captures become "
+    "unreadable too. Recovery exports and external backups are not destroyed. Together they can "
+    "restore purged captures, so delete them separately if they must not be recovered. If no "
+    "recovery export of the key remains, erasing it is irreversible."
+)
 
 
 def disclosure():
     return {
         "notice": NOTICE,
         "data": "Submitted URLs, text and files, Telegram account, bot and message identifiers, "
-        "file retrieval data and delivery state. The bot token goes in the OS credential store.",
-        "storage": "Held inbox files and delivery records stay in the selected local AKB workspace. "
-        "They are excluded from AI, processing, indexing and vault output.",
-        "retention": "Held records expire after seven days. Run 'akb telegram expire' when "
-        "the receiver is stopped. Short-lived deletion fingerprints prevent replay.",
+        "file retrieval data and delivery state. The bot token and a separate encryption key go "
+        "in the OS credential store.",
+        "storage": "Held captures and their delivery records are encrypted in the selected local "
+        "AKB workspace. They are excluded from AI, processing, indexing and vault output.",
+        "retention": "Held records expire seven days after sending, within the following hour. "
+        "Run 'akb telegram expire' when the receiver is stopped. Short-lived keyed deletion "
+        "fingerprints prevent replay.",
         "updates": "Telegram keeps unconsumed updates for up to 24 hours. A receipt confirms "
         "inbox acceptance only. Resend as a new message if you did not receive a receipt.",
         "withdrawal": "Use 'akb telegram disconnect' to withdraw consent and remove the stored "
-        "token, or 'akb telegram purge --yes' to also erase held captures. Local commands do "
-        "not remove Telegram copies. Revoke the token separately through BotFather.",
+        "token, or 'akb telegram purge --yes' to also erase held captures and the encryption "
+        "key. Local commands do not remove Telegram copies. Revoke the token through BotFather.",
         "policy": "Review docs/telegram-privacy.md and the bot operator's published policy.",
     }
 
@@ -67,7 +84,8 @@ def accept(conn, user, notice, now):
             _raise_cutoff(conn, now)
         conn.execute(
             """INSERT INTO telegram_privacy(slot,consent_user_id,notice,consented_at)
-               VALUES (1,?,?,?) ON CONFLICT(slot) DO UPDATE SET consent_user_id=excluded.consent_user_id,
+               VALUES (1,?,?,?) ON CONFLICT(slot) DO UPDATE SET
+               consent_user_id=excluded.consent_user_id,
                notice=excluded.notice, consented_at=excluded.consented_at""",
             (user, notice, now),
         )
@@ -82,17 +100,236 @@ def revoke(conn):
             )
 
 
-def capture_key(bot, user, message):
-    return hashlib.sha256(f"telegram:{bot}:{user}:{message}".encode()).hexdigest()
+# Encryption key lifecycle. The key never leaves the OS credential store except through an
+# explicit passphrase-protected export, and it is never printed.
 
 
-def part_identity(bot, user, message, index):
-    key = f"telegram:{bot}:{user}:{message}:{index}"
-    return "telegram-" + hashlib.sha256(key.encode()).hexdigest()[:32]
+def _vault_row(conn):
+    if not storage.telegram_encrypted(conn):
+        return None
+    return conn.execute("SELECT * FROM telegram_vault WHERE slot=1").fetchone()
 
 
-def submission_id(row, index):
-    return capture.delivery_id(part_identity(*_key(row), index), "akb-capture:telegram")
+def _key_problem(message, code):
+    return RequestError(message, code)
+
+
+def _check_erasure(row):
+    if row is not None and row["erase_pending"]:
+        raise _key_problem(
+            "A purge has not finished erasing the encryption key. Unlock the credential store "
+            "and run 'akb telegram purge --yes' again.",
+            "telegram_key_erasure_pending",
+        )
+
+
+def init_key(conn, now):
+    telegram_crypto.require()
+    row = _vault_row(conn)
+    _check_erasure(row)
+    if row is None:
+        with conn:
+            conn.execute(
+                "INSERT INTO telegram_vault(slot, workspace_id) VALUES (1, ?)",
+                (os.urandom(16).hex(),),
+            )
+        row = _vault_row(conn)
+    workspace = row["workspace_id"]
+    stored = credentials.load_telegram_key(workspace)
+    if row["key_check"]:
+        if stored is None:
+            raise _missing()
+        _verified(stored, row)
+        return {"initialized": True, "created": False}
+    # No key check yet: a key stored under this random workspace ID can only come from an
+    # earlier, interrupted initialization of this workspace, so adopting it loses nothing.
+    if stored is None:
+        stored = telegram_crypto.new_key()
+        credentials.save_telegram_key(workspace, stored)
+        if credentials.load_telegram_key(workspace) is None:
+            raise _key_problem(
+                "The credential store did not keep the key.", "telegram_key_unavailable"
+            )
+    vault = telegram_crypto.Vault(stored, workspace)
+    with conn:
+        conn.execute(
+            "UPDATE telegram_vault SET key_check=?, created_at=? WHERE slot=1 AND key_check IS NULL",
+            (vault.check, now),
+        )
+    return {"initialized": True, "created": True}
+
+
+def _missing():
+    return _key_problem(
+        "The Telegram encryption key is missing from the credential store. Import a recovery "
+        "export with 'akb telegram key import', or erase the unreadable captures with "
+        "'akb telegram purge --yes'. AKB never creates a replacement key automatically.",
+        "telegram_key_missing",
+    )
+
+
+def _verified(stored, row):
+    vault = telegram_crypto.Vault(stored, row["workspace_id"])
+    if vault.check != row["key_check"]:
+        raise _key_problem(
+            "The stored Telegram encryption key does not belong to this workspace.",
+            "telegram_key_mismatch",
+        )
+    return vault
+
+
+def open_vault(conn):
+    """Load the workspace keys or fail closed. Never creates or replaces a key."""
+    telegram_crypto.require()
+    row = _vault_row(conn)
+    _check_erasure(row)
+    if row is None or not row["key_check"]:
+        raise _key_problem(
+            "Create the Telegram encryption key with 'akb telegram key init'.",
+            "telegram_key_not_initialized",
+        )
+    stored = credentials.load_telegram_key(row["workspace_id"])
+    if stored is None:
+        raise _missing()
+    return _verified(stored, row)
+
+
+def key_status(conn):
+    row = _vault_row(conn)
+    result = {
+        "library": telegram_crypto.available(),
+        "initialized": bool(row is not None and row["key_check"]),
+        "erase_pending": bool(row is not None and row["erase_pending"]),
+        "stored": False,
+        "matches": False,
+    }
+    if result["initialized"] and result["library"] and not result["erase_pending"]:
+        stored = credentials.load_telegram_key(row["workspace_id"])
+        result["stored"] = stored is not None
+        if stored is not None:
+            try:
+                _verified(stored, row)
+                result["matches"] = True
+            except RequestError:
+                pass
+    return result
+
+
+def export_key(conn, config, target: Path, passphrase: str):
+    vault = open_vault(conn)
+    row = _vault_row(conn)
+    target = target.expanduser().absolute()
+    try:
+        target.resolve().relative_to(config.workspace.resolve())
+    except ValueError:
+        pass
+    else:
+        raise RequestError(
+            "Store the recovery export outside the workspace and away from its backups.",
+            "telegram_export_location",
+        )
+    stored = credentials.load_telegram_key(row["workspace_id"])
+    data = telegram_crypto.export_key(stored, row["workspace_id"], vault.check, passphrase)
+    try:
+        with open(target, "xb") as handle:
+            handle.write(data)
+    except FileExistsError:
+        raise RequestError("The export file already exists.", "telegram_export_exists") from None
+    return {"exported": True, "file": str(target)}
+
+
+def import_key(conn, data: bytes, passphrase: str):
+    key, workspace, check = telegram_crypto.import_key(data, passphrase)
+    row = _vault_row(conn)
+    _check_erasure(row)
+    if row is None or not row["key_check"]:
+        raise _key_problem(
+            "This workspace has no encryption key record to restore.",
+            "telegram_key_not_initialized",
+        )
+    if workspace != row["workspace_id"] or check != row["key_check"]:
+        raise _key_problem(
+            "The recovery export belongs to another workspace or an earlier key.",
+            "telegram_key_mismatch",
+        )
+    _verified(key, row)
+    stored = credentials.load_telegram_key(workspace)
+    if stored is not None:
+        if stored.reveal() != key.reveal():
+            raise _key_problem(
+                "A different key is already stored. AKB does not replace keys.",
+                "telegram_key_conflict",
+            )
+        return {"imported": False, "already_present": True}
+    credentials.save_telegram_key(workspace, key)
+    return {"imported": True, "already_present": False}
+
+
+# Legacy schema 9 and 10 content was stored in plaintext. It is detected and must be purged by
+# the owner before encrypted capture can start. Nothing is migrated or deleted automatically.
+
+
+def legacy_plaintext(conn, config) -> bool:
+    if conn is None or conn.execute("PRAGMA user_version").fetchone()[0] < 9:
+        return False
+    for table in ("telegram_messages", "telegram_connection"):
+        if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+            return True
+    if conn.execute(
+        "SELECT 1 FROM inbox_submissions WHERE runtime_channel=? AND staged_path NOT LIKE ? "
+        "LIMIT 1",
+        (inbox.TELEGRAM_CHANNEL, "%" + SEALED),
+    ).fetchone():
+        return True
+    try:
+        folder = _held_folder(config)
+        return folder.exists() and any(
+            not SEALED_NAME.fullmatch(entry.name.lower()) for entry in folder.iterdir()
+        )
+    except (OSError, AKBError):
+        return True
+
+
+def require_encrypted_ready(conn, config):
+    if legacy_plaintext(conn, config):
+        raise RequestError(
+            "Unencrypted Telegram data from an earlier AKB version is present. Review it, then "
+            "remove it with 'akb telegram purge --yes' before encrypted capture can start.",
+            "telegram_plaintext_present",
+        )
+
+
+def _held_folder(config):
+    return inbox._staging_path(config, "unused", folder=HELD).parent
+
+
+def held_path(config, sub_id):
+    return inbox._staging_path(config, sub_id + SEALED, folder=HELD)
+
+
+def part_identity(vault, bot, user, message, index):
+    return "telegram-" + vault.identifier("part", bot, user, message, index)[:32]
+
+
+def submission_for(vault, bot, user, message, index):
+    return capture.delivery_id(
+        part_identity(vault, bot, user, message, index), "akb-capture:telegram"
+    )
+
+
+def message_key(vault, bot, user, message):
+    return vault.identifier("message", bot, user, message)
+
+
+def expires_at(sent_at):
+    # Stored to the hour, so the plaintext column reveals less about when a message was sent.
+    return int(math.ceil((sent_at + RETENTION_SECONDS) / 3600) * 3600)
+
+
+def _legacy_submission(row, index):
+    key = f"telegram:{row['bot_id']}:{row['user_id']}:{row['message_id']}:{index}"
+    identity = "telegram-" + hashlib.sha256(key.encode()).hexdigest()[:32]
+    return capture.delivery_id(identity, "akb-capture:telegram")
 
 
 def legacy_file_held(conn, name):
@@ -113,7 +350,7 @@ def legacy_file_held(conn, name):
     ):
         return True
     return any(
-        sub_id == submission_id(row, index)
+        sub_id == _legacy_submission(row, index)
         for row in conn.execute("SELECT * FROM telegram_messages")
         for index in range(len(json.loads(row["parts"])))
     )
@@ -124,53 +361,70 @@ def replay_cutoff(conn):
     return row[0] if row else 0
 
 
-def is_deleted(conn, bot, user, message):
+def is_deleted(conn, key):
     return (
-        conn.execute(
-            "SELECT 1 FROM telegram_tombstones WHERE capture_key=?",
-            (capture_key(bot, user, message),),
-        ).fetchone()
+        conn.execute("SELECT 1 FROM telegram_tombstones WHERE capture_key=?", (key,)).fetchone()
         is not None
     )
 
 
-def _key(row):
-    return (row["bot_id"], row["user_id"], row["message_id"])
-
-
 def list_captures(conn, *, limit=50, before=0):
+    """Inspect captures without the key: only pseudonymous IDs and delivery state."""
     if not 1 <= limit <= 200 or before < 0:
         raise RequestError("Use a limit from 1 to 200 and a nonnegative cursor.", "invalid_limit")
-    if conn is None or conn.execute("PRAGMA user_version").fetchone()[0] < 9:
+    if not storage.telegram_encrypted(conn):
         return {"captures": [], "next_before": None}
     rows = conn.execute(
-        """SELECT rowid AS cursor, * FROM telegram_messages WHERE (?=0 OR rowid<?)
-           ORDER BY rowid DESC LIMIT ?""",
+        """SELECT * FROM telegram_captures WHERE (?=0 OR seq<?)
+           ORDER BY seq DESC LIMIT ?""",
         (before, before, limit + 1),
     ).fetchall()
+    accepted = {
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM inbox_submissions WHERE runtime_channel=?", (inbox.TELEGRAM_CHANNEL,)
+        )
+    }
     items = [
         {
-            "capture_key": capture_key(*_key(row)),
-            "sent_at": row["sent_at"],
+            "capture_key": row["message_key"],
+            "expires_at": row["expires_at"],
             "state": row["state"],
             "reason_code": row["reason"],
             "parts": [
-                part if "submission" in part or "error" in part else {"kind": part["kind"]}
-                for part in json.loads(row["parts"])
+                {"submission": sub, "accepted": sub in accepted}
+                for sub in json.loads(row["submissions"])
             ],
         }
         for row in rows[:limit]
     ]
-    return {
-        "captures": items,
-        "next_before": rows[limit - 1]["cursor"] if len(rows) > limit else None,
-    }
+    next_before = rows[limit - 1]["seq"] if len(rows) > limit else None
+    return {"captures": items, "next_before": next_before}
+
+
+def show(conn, config, vault, submission_id, out):
+    """Write one held part's decrypted bytes to an owner-chosen stream."""
+    if not SUBMISSION_ID.fullmatch(submission_id):
+        raise RequestError("Use a part ID from 'akb telegram list'.", "invalid_submission")
+    row = conn.execute(
+        "SELECT staged_path FROM inbox_submissions WHERE id=? AND runtime_channel=?",
+        (submission_id, inbox.TELEGRAM_CHANNEL),
+    ).fetchone()
+    if row is None or row["staged_path"] != f"inbox/{HELD}/{submission_id}{SEALED}":
+        raise RequestError("No encrypted held part has that ID.", "not_found")
+    written = 0
+    with open(held_path(config, submission_id), "rb") as handle:
+        for chunk in vault.read(handle, submission_id):
+            out.write(chunk)
+            written += len(chunk)
+    return written
 
 
 def _raise_cutoff(conn, cutoff):
     conn.execute(
         """INSERT INTO telegram_privacy(slot,replay_before) VALUES (1,?)
-           ON CONFLICT(slot) DO UPDATE SET replay_before=MAX(replay_before,excluded.replay_before)""",
+           ON CONFLICT(slot) DO UPDATE SET
+           replay_before=MAX(replay_before,excluded.replay_before)""",
         (cutoff,),
     )
 
@@ -180,19 +434,30 @@ def _schedule_file(conn, sub_id):
         conn.execute("INSERT OR IGNORE INTO telegram_cleanup VALUES (?)", (sub_id,))
 
 
-def _delete_message(conn, row, now):
-    key = _key(row)
-    for index in range(len(json.loads(row["parts"]))):
-        sub_id = submission_id(row, index)
-        conn.execute(
-            "DELETE FROM inbox_submissions WHERE id=? AND runtime_channel=?",
-            (sub_id, inbox.TELEGRAM_CHANNEL),
-        )
-        _schedule_file(conn, sub_id)
-    conn.execute("DELETE FROM telegram_messages WHERE bot_id=? AND user_id=? AND message_id=?", key)
+def _forget_part(conn, sub_id):
+    conn.execute(
+        "DELETE FROM inbox_submissions WHERE id=? AND runtime_channel=?",
+        (sub_id, inbox.TELEGRAM_CHANNEL),
+    )
+    _schedule_file(conn, sub_id)
+
+
+def _delete_capture(conn, row, now):
+    for sub_id in json.loads(row["submissions"]):
+        _forget_part(conn, sub_id)
+    conn.execute("DELETE FROM telegram_captures WHERE seq=?", (row["seq"],))
     conn.execute(
         "INSERT OR REPLACE INTO telegram_tombstones VALUES (?,?)",
-        (capture_key(*key), max(now, row["sent_at"]) + REPLAY_SECONDS),
+        (row["message_key"], now + REPLAY_SECONDS),
+    )
+
+
+def _delete_legacy(conn, row, now):
+    for index in range(len(json.loads(row["parts"]))):
+        _forget_part(conn, _legacy_submission(row, index))
+    conn.execute(
+        "DELETE FROM telegram_messages WHERE bot_id=? AND user_id=? AND message_id=?",
+        (row["bot_id"], row["user_id"], row["message_id"]),
     )
 
 
@@ -204,9 +469,9 @@ def _remove_files(conn, config):
         if not SUBMISSION_ID.fullmatch(sub_id):
             continue
         try:
-            for folder in ("telegram-held", "staged"):
+            for folder in (HELD, "staged"):
                 # Protect unrelated inbox records even if their identifiers or locators collide.
-                for ext in inbox.SUPPORTED_FILE_SUFFIXES:
+                for ext in (*inbox.SUPPORTED_FILE_SUFFIXES, SEALED):
                     filename = sub_id + ext
                     for name in (filename, f".{filename}.tmp"):
                         locator = PurePosixPath("inbox", folder, name).as_posix()
@@ -223,23 +488,53 @@ def _remove_files(conn, config):
     return conn.execute("SELECT COUNT(*) FROM telegram_cleanup").fetchone()[0]
 
 
-def maintain(conn, config, now, *, key=None, purge=False):
-    """Commit deletion intent and replay protection before unlinking bytes."""
+def _erase_key(conn):
+    """Finish a purge by deleting this workspace's key entry, then its record."""
+    row = _vault_row(conn)
+    if row is None or not row["erase_pending"]:
+        return None
+    try:
+        credentials.remove_telegram_key(row["workspace_id"])
+    except RequestError:
+        return False
+    with conn:
+        conn.execute("DELETE FROM telegram_vault WHERE slot=1 AND erase_pending=1")
+    return True
+
+
+def maintain(conn, config, now, *, key=None, purge=False, erase=False):
+    """Commit deletion intent and replay protection before unlinking bytes or erasing the key.
+
+    Needs no encryption key, so deletion, expiry and purge work while the key is unavailable.
+    """
     conn.execute("PRAGMA secure_delete=ON")
     deleted = 0
     scan_pending = False
+    encrypted = storage.telegram_encrypted(conn)
     with conn:
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
-        if key is not None or purge:
-            rows = conn.execute("SELECT * FROM telegram_messages").fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM telegram_messages WHERE sent_at<=?", (now - RETENTION_SECONDS,)
+        if encrypted:
+            if purge:
+                rows = conn.execute("SELECT * FROM telegram_captures").fetchall()
+            elif key is not None:
+                rows = conn.execute(
+                    "SELECT * FROM telegram_captures WHERE message_key=?", (key,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM telegram_captures WHERE expires_at<=?", (now,)
+                ).fetchall()
+            for row in rows:
+                _delete_capture(conn, row, now)
+                deleted += 1
+        if key is None:
+            legacy = conn.execute(
+                "SELECT * FROM telegram_messages" + ("" if purge else " WHERE sent_at<=?"),
+                () if purge else (now - RETENTION_SECONDS,),
             ).fetchall()
-        for row in rows:
-            if key is None or key == capture_key(*_key(row)):
-                _delete_message(conn, row, now)
+            for row in legacy:
+                _delete_legacy(conn, row, now)
                 deleted += 1
         if purge:
             for row in conn.execute(
@@ -248,7 +543,7 @@ def maintain(conn, config, now, *, key=None, purge=False):
             ):
                 _schedule_file(conn, row["id"])
             try:
-                folder = inbox._staging_path(config, "unused", folder="telegram-held").parent
+                folder = _held_folder(config)
                 if folder.exists():
                     for entry in folder.iterdir():
                         if match := STAGED_NAME.fullmatch(entry.name.lower()):
@@ -259,6 +554,9 @@ def maintain(conn, config, now, *, key=None, purge=False):
                 "DELETE FROM inbox_submissions WHERE runtime_channel=?", (inbox.TELEGRAM_CHANNEL,)
             )
             conn.execute("DELETE FROM telegram_connection")
+            if encrypted:
+                conn.execute("DELETE FROM telegram_link")
+                conn.execute("UPDATE telegram_vault SET erase_pending=1 WHERE slot=1")
             conn.execute(
                 "UPDATE telegram_privacy SET consent_user_id=NULL, notice=NULL, "
                 "consented_at=NULL WHERE slot=1"
@@ -267,9 +565,16 @@ def maintain(conn, config, now, *, key=None, purge=False):
             conn.execute("DELETE FROM telegram_tombstones WHERE expires_at<=?", (now,))
         elif conn.execute("DELETE FROM telegram_tombstones WHERE expires_at<=?", (now,)).rowcount:
             _raise_cutoff(conn, now - UPDATE_SECONDS)
+    erased = _erase_key(conn) if encrypted and (purge or erase) else None
     remaining = _remove_files(conn, config)
-    return {
+    result = {
         "deleted_captures": deleted,
         "pending_file_cleanup": remaining,
         "pending_directory_scan": scan_pending,
+        "pending_key_erasure": bool(
+            encrypted and (row := _vault_row(conn)) and row["erase_pending"]
+        ),
     }
+    if erased is not None:
+        result["key_erased"] = erased
+    return result

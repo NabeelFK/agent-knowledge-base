@@ -88,7 +88,8 @@ def status_error(status, *, file=False):
     return TelegramError("telegram_unexpected_response")
 
 
-def read_body(response, maximum, stopping):
+def read_body(response, maximum, stopping, sink=None):
+    """Return the body, or with sink pass each chunk on and return only the length."""
     if response.getheader("Content-Encoding", "identity").lower() != "identity":
         raise TelegramError("telegram_invalid_response")
     length = response.getheader("Content-Length")
@@ -97,18 +98,22 @@ def read_body(response, maximum, stopping):
     if length is not None and int(length) > maximum:
         raise TelegramError("telegram_response_too_large")
     deadline = time.monotonic() + READ_SECONDS
-    data = bytearray()
+    data, size = bytearray(), 0
     while not stopping():
         if time.monotonic() >= deadline:
             raise TelegramError("telegram_unavailable", temporary=True)
-        chunk = response.read1(min(65536, maximum - len(data) + 1))
+        chunk = response.read1(min(65536, maximum - size + 1))
         if not chunk:
-            if length is not None and len(data) != int(length):
+            if length is not None and size != int(length):
                 raise TelegramError("telegram_incomplete_response", temporary=True)
-            return bytes(data)
-        data.extend(chunk)
-        if len(data) > maximum:
+            return size if sink is not None else bytes(data)
+        size += len(chunk)
+        if size > maximum:
             raise TelegramError("telegram_response_too_large")
+        if sink is None:
+            data.extend(chunk)
+        else:
+            sink(chunk)
     raise TelegramError("telegram_stopping", temporary=True)
 
 
@@ -185,7 +190,7 @@ class Client:
             raise TelegramError("telegram_invalid_updates", temporary=True)
         return sorted(found, key=lambda item: item["update_id"])
 
-    def download(self, file_id, *, limit, expected):
+    def download(self, file_id, *, limit, expected, sink=None):
         limit = min(limit, MAX_FILE)
         if expected is not None and expected > limit:
             raise TelegramError("attachment_too_large")
@@ -218,10 +223,11 @@ class Client:
                     raise response_rate_limit(response, self.stopping)
                 if response.status != 200:
                     raise status_error(response.status, file=True)
-                data = read_body(response, limit, self.stopping)
+                data = read_body(response, limit, self.stopping, sink)
         except (OSError, HTTPException):
             raise TelegramError("telegram_unavailable", temporary=True) from None
-        if size is not None and size != len(data):
+        received = data if sink is not None else len(data)
+        if size is not None and size != received:
             raise TelegramError("telegram_incomplete_response", temporary=True)
         return data
 

@@ -12,6 +12,8 @@ requires-python = ">=3.11"
 [project.optional-dependencies]
 dev = ["ruff>=0.11,<1"]
 mcp = ["mcp>=2.3.0,<3"]
+# Telegram capture stores held content only when this is installed. Core AKB never needs it.
+telegram = ["cryptography>=42"]
 
 [project.scripts]
 akb = "akb.cli:main"
