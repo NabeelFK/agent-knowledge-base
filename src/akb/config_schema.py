@@ -10,7 +10,6 @@ from akb.config import (
     RETENTION,
     SHA256,
     Config,
-    DiscordConfig,
     InboxConfig,
     IntelligenceConfig,
     OCRConfig,
@@ -29,12 +28,8 @@ LIST_KINDS = frozenset(
         "provider_list",
         "experimental_provider_list",
         "acknowledgement_list",
-        "discord_id_list",
     }
 )
-CREDENTIAL_SOURCES = ("system", "systemd", "environment")
-DISCORD_ID = re.compile(r"[1-9][0-9]{0,18}")
-MAX_DISCORD_SENDERS = 20
 
 
 @dataclass(frozen=True)
@@ -121,10 +116,7 @@ CONSTRAINTS = {
     "duration": {"pattern": "0|[1-9][0-9]{0,3}(?:s|m|h)"},
     "retention": {"allowed": ["keep"], "pattern": "[0-9]{1,4}d"},
     "model_component": {"format": "One local directory name"},
-    "discord_id": {"format": "Discord ID in quotes, or empty"},
     "telegram_id": {"format": "Positive Telegram user ID in quotes, or empty"},
-    "discord_id_list": {"format": "Discord IDs in quotes", "max_items": MAX_DISCORD_SENDERS},
-    "credential_source": {"allowed": list(CREDENTIAL_SOURCES)},
 }
 
 
@@ -172,7 +164,6 @@ _ocr = OCRConfig()
 _intelligence = IntelligenceConfig()
 _inbox = InboxConfig()
 _watch = WatchConfig()
-_discord = DiscordConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
 _ocr_setup = "Configure local PaddleOCR and model files before enabling OCR."
 SETTINGS = MappingProxyType(
@@ -650,30 +641,6 @@ SETTINGS = MappingProxyType(
             affects_processing=False,
             setup="Create the folder first. Its files become inbox submissions.",
         ),
-        "discord.channel_id": string(
-            "Private Discord channel for remote capture. Not available yet.",
-            _discord.channel_id,
-            "discord_id",
-            sensitive=True,
-            external_access=True,
-            affects_processing=False,
-        ),
-        "discord.sender_ids": Setting(
-            "Discord webhook and user IDs whose messages are collected.",
-            _discord.sender_ids,
-            (list,),
-            "discord_id_list",
-            sensitive=True,
-            external_access=True,
-            affects_processing=False,
-        ),
-        "discord.credential_source": string(
-            "Where the Discord bot token is kept: system, systemd or environment.",
-            _discord.credential_source,
-            "credential_source",
-            sensitive=True,
-            affects_processing=False,
-        ),
         "telegram.user_id": string(
             "Numeric user ID authorized to send captures to the Telegram bot in private.",
             "",
@@ -704,10 +671,6 @@ def definition(key: str) -> Setting:
         raise RequestError(
             "Unsupported configuration key. Use config show to list keys.", "unknown_setting"
         ) from None
-
-
-def discord_id(value: object) -> bool:
-    return isinstance(value, str) and bool(DISCORD_ID.fullmatch(value)) and int(value) < 1 << 63
 
 
 def topic_identity(topic: str) -> str:
@@ -811,18 +774,8 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
                 ):
                     raise ValueError
                 return tuple(dict.fromkeys(value))
-            case "discord_id":
-                if value and not discord_id(value):
-                    raise ValueError
             case "telegram_id":
                 if value and (not re.fullmatch(r"[1-9][0-9]{0,15}", value) or int(value) >= 2**52):
-                    raise ValueError
-            case "discord_id_list":
-                if len(value) > MAX_DISCORD_SENDERS or not all(map(discord_id, value)):
-                    raise ValueError
-                return tuple(dict.fromkeys(value))
-            case "credential_source":
-                if value not in CREDENTIAL_SOURCES:
                     raise ValueError
             case "acknowledgement_list":
                 if any(

@@ -1,335 +1,115 @@
-"""Owner-only commands for the private Discord channel."""
+"""Legacy maintenance for the retired Discord capture.
+
+Discord capture was never released and has been removed. These commands make no network request,
+cannot set up or reconnect Discord, and never delete recorded messages or captured content. They
+only report what an earlier development build may have left behind and remove this workspace's old
+Discord bot token entry on request. Telegram credentials and keys are separate entries and are
+never read or changed here.
+"""
 
 import argparse
-import time
-from collections.abc import Callable
 
-from akb import credentials, discord_api, discord_attachment, discord_delivery, discord_sync
+from akb import credentials
 from akb.config import Config
-from akb.config_schema import discord_id
 from akb.errors import RequestError
-from akb.paths import file_lock, managed_child
 from akb.queries import add_json, emit
-from akb.storage import database
+from akb.storage import database, remote
 
-
-def page_count(value: str) -> int:
-    number = int(value) if value.isascii() and value.isdigit() and len(value) < 5 else 0
-    if not 1 <= number <= discord_sync.MAX_PAGES:
-        raise argparse.ArgumentTypeError(
-            f"Enter a whole number between 1 and {discord_sync.MAX_PAGES}."
-        )
-    return number
-
-
-def message_id(value: str) -> int:
-    if not discord_id(value):
-        raise argparse.ArgumentTypeError("Enter a Discord message ID.")
-    return int(value)
+STATES = ("waiting", "submitted", "unsupported", "failed", "ignored")
 
 
 def add_discord_parser(commands) -> None:
     root = commands.add_parser(
-        "discord", help="Prepare remote capture through a private Discord channel (not available)"
+        "discord", help="Legacy maintenance for the retired Discord capture (no connection)"
     )
     actions = root.add_subparsers(dest="discord_action", required=True)
-    setup = actions.add_parser("setup", help="Check the channel and keep the bot token")
-    setup.add_argument("--new-token", action="store_true", help="Replace the stored bot token")
-    setup.add_argument(
-        "--token-stdin", action="store_true", help="Read the bot token from standard input"
+    status = actions.add_parser(
+        "status", help="Report leftover Discord records and token entry without a connection"
     )
-    setup.add_argument(
-        "--start-message",
-        metavar="ID",
-        type=message_id,
-        help="Collect what comes after this 'AKB setup' message, if there are several",
+    disconnect = actions.add_parser(
+        "disconnect", help="Remove this workspace's legacy Discord bot token entry"
     )
-    status = actions.add_parser("status", help="Show the recorded state without a connection")
-    status.add_argument(
-        "--before-message",
-        metavar="ID",
-        type=message_id,
-        help="Show older delivery problems",
-    )
-    sync = actions.add_parser("sync", help="Record new messages and deliver a bounded inbox batch")
-    sync.add_argument(
-        "--pages",
-        type=page_count,
-        default=discord_sync.DEFAULT_PAGES,
-        help=f"Read at most this many pages of 100 messages. Default {discord_sync.DEFAULT_PAGES}",
-    )
-    sync.add_argument(
-        "--retry-message",
-        metavar="ID",
-        type=message_id,
-        help="Retry the unfinished parts of a recorded message",
-    )
-    disconnect = actions.add_parser("disconnect", help="Remove the stored bot token")
-    add_json(setup, status, sync, disconnect)
+    add_json(status, disconnect)
 
 
-def connect(token: credentials.Secret) -> discord_api.Client:
-    return discord_api.Client(token, discord_api.live_transport)
-
-
-def lock(config: Config):
-    config.workspace.mkdir(parents=True, exist_ok=True)
-    return file_lock(
-        managed_child(config.workspace, "discord.lock"), "Another Discord command is active."
-    )
-
-
-def ask_token(from_stdin: bool) -> credentials.Secret:
-    return credentials.prompt_token(
-        from_stdin, credentials.parse_token, "Discord bot token (hidden): "
-    )
-
-
-def missing(source: str) -> RequestError:
-    where = {
-        "systemd": f"Pass the systemd credential {credentials.SYSTEMD_NAME} to AKB.",
-        "environment": f"Set {credentials.ENVIRONMENT} for AKB.",
-    }.get(source, "Run 'akb discord setup'.")
-    return RequestError(f"No Discord bot token was found. {where}", "credential_missing")
-
-
-def run_setup(
-    config: Config, *, new_token: bool, from_stdin: bool, start: int | None = None
-) -> dict:
-    identity = discord_sync.channel_id(config)
-    source = config.discord.credential_source
-    if source != "system" and (new_token or from_stdin):
-        raise RequestError(
-            f"discord.credential_source is '{source}', so AKB does not store the token. "
-            "Change it there.",
-            "invalid_request",
-        )
-    with lock(config):
-        # Loading first also proves that the store works before the token is typed.
-        token, entered = credentials.load(source, config.workspace), False
-        if source == "system" and (token is None or new_token or from_stdin):
-            token, entered = ask_token(from_stdin), True
-        if token is None:
-            raise missing(source)
-        with database(config.database) as conn:
-            row = discord_sync.channel(conn, identity)
-            if row is not None and start is not None:
-                raise RequestError(
-                    "This channel already has a position, and setup does not change it.",
-                    "invalid_request",
-                )
-            client = connect(token)
-            try:
-                found = discord_sync.find_setup(client, config, row, start=start)
-            except discord_api.DiscordError as error:
-                if row is not None and error.code == "rate_limited":
-                    discord_sync.record_failure(conn, row, error, time.time())
-                raise
-            except RequestError as error:
-                # The bot did read the channel, so the token works and need not be typed again.
-                if entered and error.code.startswith("setup_message_"):
-                    credentials.save(config.workspace, token)
-                raise
-            # A token that cannot read the channel never replaces a working one.
-            if entered:
-                credentials.save(config.workspace, token)
-            created = discord_sync.save_setup(conn, config, found)
-            remember_wait(conn, identity, client, time.time())
-    return {
-        "channel_id": str(identity),
-        "created": created,
-        "token_stored": entered,
-        "start_message_id": str(found.start),
-        "earlier_messages": found.earlier if created else None,
-        "older_history_unchecked": found.older_unchecked,
+def _records(config: Config) -> dict:
+    found = {
+        "channels": 0,
+        "messages": dict.fromkeys(STATES, 0),
+        "undelivered_payloads": 0,
+        "sources_from_discord": 0,
     }
-
-
-def remember_wait(conn, identity: int, client: discord_api.Client, now: float) -> None:
-    row = discord_sync.channel(conn, identity)
-    if (wait := client.pending_wait()) and row["reason"] is None:
-        discord_sync.record_failure(conn, row, client._limited(wait), now)
-
-
-def run_sync(
-    config: Config,
-    pages: int,
-    *,
-    retry_message: int | None = None,
-    automatic: bool = False,
-    clock: Callable[[], float] = time.time,
-    stopping: Callable[[], bool] = lambda: False,
-) -> dict:
-    discord_api.require_released()
-    identity = discord_sync.channel_id(config)
-    with lock(config):
-        if automatic and (stopping() or not config.database.exists()):
-            return {}
-        with database(config.database) as conn:
-            row = discord_sync.channel(conn, identity)
-            if automatic and row is None:
-                return {}
-            if row is None:
-                raise RequestError(
-                    "Run 'akb discord setup' for this channel first.", "discord_not_set_up"
-                )
-            if retry_message is not None:
-                discord_delivery.retry(conn, identity, retry_message)
-            token = credentials.load(config.discord.credential_source, config.workspace)
-            if token is None:
-                raise missing(config.discord.credential_source)
-            client = connect(token)
-            sync_error = None
-            result = {"pages": 0, "complete": False, "waiting": 0, "unsupported": 0, "ignored": 0}
-            now = clock()
-            due = row["eligible_at"]
-            if not now < due <= now + discord_api.MAX_RETRY:
-                due = 0.0
-            blocked = row["reason"] in {
-                "token_rejected",
-                "access_denied",
-                "not_found",
-                "history_unreadable",
-                "message_content_unavailable",
-            }
-            if automatic and (due or blocked):
-                result["reason_code"] = row["reason"]
-                if blocked:
-                    due = now + discord_delivery.DEFAULT_DEFER
-            else:
-                try:
-                    result = discord_sync.synchronize(
-                        conn, config, client, pages=pages, clock=clock, stopping=stopping
-                    )
-                except RequestError as error:
-                    sync_error = error
-                    result["reason_code"] = error.code
-                    due = discord_sync.channel(conn, identity)["eligible_at"]
-                    due = max(due, clock() + discord_delivery.DEFAULT_DEFER)
-            result["delivery"] = discord_delivery.deliver(
-                conn,
-                config,
-                client,
-                discord_attachment.disabled,
-                clock=clock,
-                stopping=stopping,
-                limit=discord_delivery.BATCH if automatic else discord_delivery.MANUAL_BATCH,
-                attachment_limit=1 if automatic else discord_delivery.BATCH,
-                priority_message=retry_message,
-                api_due=due,
-            )
-            result["delivery_pending"] = bool(
-                conn.execute(
-                    "SELECT 1 FROM remote_messages WHERE channel_id = ? AND state = 'waiting' LIMIT 1",
-                    (identity,),
-                ).fetchone()
-            )
-            remember_wait(conn, identity, client, clock())
-            if sync_error is not None and not automatic:
-                raise sync_error
-            return result
-
-
-def show_status(config: Config, *, before_message: int | None = None) -> dict:
-    source = config.discord.credential_source
-    token = {"source": source, "state": "not_checked"}
-    if config.discord.channel_id:
-        try:
-            found = credentials.load(source, config.workspace)
-            token["state"] = "missing" if found is None else "present"
-        except RequestError as error:
-            token |= {"state": "unavailable", "reason_code": error.code, "message": str(error)}
+    # Reading never creates or upgrades the database.
+    if not config.database.exists():
+        return found
     with database(config.database, readonly=True) as conn:
-        state = discord_sync.status(conn, config, before_message=before_message)
-    return {"available": discord_api.RELEASED, "credential": token, **state}
+        if not remote(conn):
+            return found
+        found["channels"] = conn.execute("SELECT count(*) FROM remote_channels").fetchone()[0]
+        for state, count in conn.execute(
+            "SELECT state, count(*) FROM remote_messages GROUP BY state"
+        ):
+            found["messages"][state] = count
+        found["undelivered_payloads"] = conn.execute(
+            "SELECT count(*) FROM remote_messages WHERE payload IS NOT NULL"
+        ).fetchone()[0]
+        found["sources_from_discord"] = conn.execute(
+            "SELECT count(DISTINCT sources.id) FROM sources, "
+            "json_each(sources.payload, '$.provenance') AS entry "
+            "WHERE json_extract(entry.value, '$.discord_message_id') IS NOT NULL"
+        ).fetchone()[0]
+    return found
+
+
+def show_status(config: Config) -> dict:
+    token: dict = {}
+    try:
+        token["state"] = (
+            "present" if credentials.discord_token_present(config.workspace) else "missing"
+        )
+    except RequestError as error:
+        token |= {"state": "unavailable", "reason_code": error.code, "message": str(error)}
+    return {"retired": True, "available": False, "credential": token, **_records(config)}
+
+
+def run_disconnect(config: Config) -> dict:
+    found = credentials.discord_token_present(config.workspace)
+    if found:
+        credentials.remove_discord(config.workspace)
+    return {"token_found": found, "token_removed": found, "records_kept": True}
 
 
 def discord_command(config: Config, args: argparse.Namespace) -> int:
-    action = args.discord_action
-    if action == "status":
-        result = show_status(config, before_message=args.before_message)
-        lines = []
-        if not result["available"]:
-            lines.append("Capture through Discord is not available yet.")
-        if result["channel_id"] is None:
-            lines.append("No channel is set.")
-        else:
-            token = result["credential"]
-            lines.append(f"Channel {result['channel_id']} | Bot token {token['state']}")
-            if "message" in token:
-                lines.append(token["message"])
-            if not result["set_up"]:
-                lines.append("The channel is not set up.")
-        if result["set_up"]:
-            counts = result["messages"]
-            lines.append(" | ".join(f"{name} {counts[name]}" for name in counts))
-            lines.append(f"Last complete check: {result['last_success_at'] or 'never'}")
-            if result["older_messages_remain"]:
-                lines.append("Older messages remain. The next run continues with them.")
-            if result["reason_code"]:
-                lines.append(f"Last problem: {result['reason_code']}")
-            if result["next_attempt_at"]:
-                lines.append(f"Next attempt: {result['next_attempt_at']}")
-            for problem in result["delivery_problems"]:
-                lines.append(
-                    f"Message {problem['message_id']} | {problem['state']} | "
-                    + ", ".join(problem["reason_codes"])
-                    + (
-                        f" | Next attempt: {problem['next_attempt_at']}"
-                        if problem["next_attempt_at"]
-                        else ""
-                    )
-                )
-            if before := result["next_problem_before_message"]:
-                lines.append(
-                    f"More delivery problems: akb discord status --before-message {before}"
-                )
-    elif action == "disconnect":
-        source = config.discord.credential_source
-        if source == "system":
-            with lock(config):
-                credentials.remove(config.workspace)
-        result = {"credential_source": source, "token_removed": source == "system"}
+    if args.discord_action == "status":
+        result = show_status(config)
+        token = result["credential"]
+        counts = result["messages"]
         lines = [
-            "The stored bot token was removed."
-            if source == "system"
-            else f"AKB stores no token. Remove it from its source: {source}.",
-            "Reset the token in the Discord Developer Portal as well. Recorded messages stay.",
+            "Discord capture is retired. This report uses no connection.",
+            f"Legacy bot token: {token['state']}",
+            f"Recorded channels {result['channels']} | "
+            + " | ".join(f"{name} {counts[name]}" for name in STATES),
+            f"Sources captured from Discord: {result['sources_from_discord']}",
         ]
-    else:
-        discord_api.require_released()
-        if action == "setup":
-            result = run_setup(
-                config,
-                new_token=args.new_token,
-                from_stdin=args.token_stdin,
-                start=args.start_message,
-            )
-            lines = [
-                "The channel is ready. Messages after 'AKB setup' are collected."
-                if result["created"]
-                else "The channel works. Its position did not change."
-            ]
-            if result["earlier_messages"]:
-                lines.append(f"{result['earlier_messages']} earlier message(s) are not collected.")
-            if result["older_history_unchecked"]:
-                lines.append(
-                    f"Only the newest {discord_sync.SETUP_PAGES * discord_api.PAGE} messages were "
-                    "searched for 'AKB setup'."
-                )
-        else:
-            result = run_sync(config, args.pages, retry_message=args.retry_message)
-            lines = [
-                f"New {result['waiting']} | Unsupported {result['unsupported']} | "
-                f"Ignored {result['ignored']}"
-            ]
-            if not result["complete"]:
-                lines.append("Older messages remain. Run the command again.")
+        if "message" in token:
+            lines.append(token["message"])
+        if result["undelivered_payloads"]:
             lines.append(
-                "Inbox | " + " | ".join(f"{name} {n}" for name, n in result["delivery"].items())
+                f"{result['undelivered_payloads']} recorded message(s) still hold content that "
+                "was never delivered. AKB keeps them and no longer processes them."
             )
-            if result["delivery_pending"]:
-                lines.append("Inbox delivery remains. Check 'akb discord status' for retry times.")
+        if token["state"] == "present":
+            lines.append("Remove the token with 'akb discord disconnect'.")
+    else:
+        result = run_disconnect(config)
+        lines = [
+            "The legacy Discord bot token was removed."
+            if result["token_removed"]
+            else "No legacy Discord bot token is stored for this workspace.",
+            "Reset the token in the Discord Developer Portal if it was ever used. Recorded "
+            "messages and captured items stay. Tokens supplied through systemd or "
+            f"{credentials.ENVIRONMENT} were never stored by AKB; remove them where they are set.",
+        ]
     if args.json:
         emit(result)
     else:

@@ -1,26 +1,41 @@
 # Telegram privacy and operator guide
 
-The Telegram receiver is under development and live access is disabled. This notice describes how AKB handles Telegram captures locally. A bot operator must provide a policy that matches their own deployment and identifies how to contact them.
+Telegram capture is under development and live access is disabled in this build. This guide explains how AKB handles Telegram captures on your own computer and what you take on when you run your own bot. It is not legal advice. Adapt the [privacy policy template](telegram-privacy-policy-template.md) for your bot.
 
-## Data and consent
+## Who is responsible
 
-AKB is designed to receive deliberately submitted URLs, text, captions and supported files from the configured personal account in a private chat with one user-owned bot. AKB checks the numeric sender and chat IDs before saving a capture. It uses bot, account and message identifiers, timestamps, update offsets, limited file retrieval metadata, integrity hashes and delivery states to accept captures, recover interruptions, prevent duplicates and send receipts. Telegram operates the chat and file service. AKB keeps its encrypted local copy in the chosen workspace and the bot token and encryption key as separate entries in the operating system's credential store. AKB maintainers do not receive captures or tokens from a self-hosted installation.
+AKB is free, open-source, self-hosted software. Each installation is independent. Whoever installs it runs their own knowledge base, creates and controls their own Telegram bot, keeps captured data in their own workspace, and holds their own bot token and encryption key.
 
-Use `akb telegram notice` and read the operator's policy before opting in. Setup and polling require the current notice to be accepted for the configured account. Withdraw consent with `akb telegram disconnect`. Use `akb telegram purge --yes` to also erase the local held captures and the workspace encryption key. Telegram keeps unconsumed Bot API updates for at most 24 hours. An AKB receipt confirms that all supported parts of the message were accepted into the local inbox and remain on hold. A message without a receipt may need to be resent as a new message. Check the inbox first when possible. [Telegram Bot API update retention](https://core.telegram.org/bots/api#getting-updates)
+The AKB maintainers publish the software and its documentation. They operate no capture service and host no databases. They receive no captured content, tokens, keys or usage data, and they manage no bots. They cannot see, recover or delete anything in your installation. AKB sends no telemetry and has no user accounts.
 
-## Retention and deletion
+Telegram's Bot Developer Terms place their obligations on the developer who runs a bot. For an AKB bot that developer is you, the operator, even if you are its only user. The terms document no exemption for a private bot that only its owner uses. [Telegram Bot Developer Terms](https://telegram.org/tos/bot-developers)
 
-- Use `akb telegram list` to inspect status and part IDs, and `akb telegram show <submission-id>` to read an individual held part. Keep held evidence out of local imports, indexing, shared folders and backups. Manually copying held content to another location to import, index or process it bypasses the hold and is unsupported. AKB refuses held files by location and provenance, not by checksum, so it cannot detect such copies.
-- The receiver expires held content seven days after the Telegram message timestamp, rounded up to the next hour, including pending or failed captures. Run `akb telegram expire` while the receiver is stopped or disconnected. For a short trial, purge at teardown. Operators remain responsible for timely deletion requests and deletion when they cease operating their bot.
-- `akb telegram delete <capture-key> --yes` removes the message's local inbox rows and ledger entry, including accepted parts of a partially failed submission. `akb telegram purge --yes` also disconnects the receiver and clears the pairing and offset. Both queue deletion of associated files and temporary files before unlinking. If a file is locked, close it and run `akb telegram expire`. If the purge reports a pending directory scan, correct access to the managed directory and repeat purge. If the credential store is unavailable, unlock it and retry disconnect. Revocation and the logical purge commit before the credential store is accessed.
-- A deletion fingerprint can remain for 48 hours from the later of deletion and message time, plus time until the next maintenance pass. The workspace retains a message-time cutoff to suppress older updates once fingerprints expire or the receiver is purged. A pending file-cleanup record retains an opaque local submission ID until the unlink completes.
-- Local deletion leaves copies in Telegram, other clients and any existing export, snapshot or backup. Delete Telegram messages in the Telegram app where available. Revoke a retired bot token in BotFather and remove the bot if it is no longer needed. For supported API deletion limits, see [Telegram Bot API message deletion](https://core.telegram.org/bots/api#deletemessage).
+| Area | AKB maintainers | Bot operator |
+| --- | --- | --- |
+| Role | Publish the open-source software and documentation | Create the bot, run AKB, choose what it collects and keep the data |
+| Captured data | Never receive it | Hold it in their own workspace and answer for it |
+| Credentials and keys | Never receive them | Protect the bot token, the encryption key and any recovery export |
+| Privacy policy | Provide this guide and a template | Publish an accurate policy for their bot and keep it current |
+| Consent, requests and deletion | Provide consent, withdrawal and deletion commands | Obtain consent, answer requests and delete data on time |
+| Backups | Document what AKB cannot erase | Decide on backups and delete them when required |
+| Incidents | Fix reported vulnerabilities in AKB | Contain incidents, revoke credentials and give any notice the law requires |
+| Telegram compliance | Document AKB's design, limits and open questions | Decide whether their deployment meets Telegram's terms |
 
-## Maintainer and operator responsibilities
+Report a vulnerability in AKB itself privately, as described in [Security](../SECURITY.md). An incident in your own installation is yours to handle. See [Security incidents](#security-incidents).
 
-Telegram's bot terms require an accessible policy reflecting the deployment, appropriate minimization and deletion, and explicitly informed, individual, active and revocable consent for the voluntary submission use case. They require user data to be encrypted at rest and stored separately from the encryption key. They also prescribe breach notification as required by law and security remediation. These obligations apply to the bot operator. AKB provides disclosure, consent and lifecycle tooling and documents storage and technical limits. Each operator identifies their contact and handling practices, publishes an accurate policy through BotFather, administers access and credentials, manages retention and backup deletion, and handles incidents and requests. The terms provide a default policy only where it accurately fits the deployment. A single-user private bot should follow the applicable terms. [Telegram Bot Developer Terms, sections 4.1–4.5](https://telegram.org/tos/bot-developers) · [Telegram's standard bot privacy policy](https://telegram.org/privacy-tpa)
+## Local data handling
 
-Before any approved trial, adapt and publish this notice for your bot. Include an operator identity and contact for privacy requests, the sole authorized account, the intended data and purpose, storage and recipients, retention and deletion including Telegram and backup copies, the withdrawal method, and a way to report an incident. Allow requests without requiring the bot to stay connected. Keep a private procedure to stop polling, revoke the token at BotFather, restrict storage access, investigate scope, and notify affected users and relevant authorities as applicable.
+AKB accepts URLs, text, captions and supported files that the configured personal account deliberately sends to your bot in a private chat. It checks the numeric sender and chat IDs before saving anything and discards other updates without storing their content. To accept captures, recover from interruptions, prevent duplicates and send receipts, it uses bot, account and message identifiers, timestamps, update offsets, limited file retrieval metadata, integrity hashes and delivery states.
+
+Telegram operates the chat and file service and keeps its own copies under its own policy. AKB keeps an encrypted copy in the workspace you choose. The bot token and the encryption key are separate entries in the operating system's credential store. Nothing is sent to the AKB maintainers or any other service.
+
+Held captures create no sources, processing jobs, search entries, AI requests or vault notes. Use `akb telegram list` to inspect status and part IDs, and `akb telegram show <submission-id>` to read one held part. Keep held evidence out of local imports, indexing and shared folders. Copying held content elsewhere to import, index or process it bypasses the hold and is unsupported. AKB recognizes held files by location and provenance, not by checksum, so it cannot detect such copies.
+
+## Consent and withdrawal
+
+- Read `akb telegram notice` and your published policy before opting in. Accept with `akb telegram consent --accept-policy telegram-hold-v2`. Setup and polling require consent to the current notice for the configured account. Consent covers only messages sent after it is given, and a new notice version needs fresh consent.
+- Withdraw consent at any time with `akb telegram disconnect`. It also removes the stored bot token. Held captures and the encryption key stay, so you can still read and delete them. `akb telegram purge` also erases the held captures and the key.
+- Telegram keeps unconsumed updates for at most 24 hours. An AKB receipt confirms that all supported parts of a message were accepted into the local inbox and remain on hold. Check the inbox where possible, then resend a message without a receipt as a new message. [Telegram Bot API update retention](https://core.telegram.org/bots/api#getting-updates)
 
 ## At-rest encryption
 
@@ -43,28 +58,77 @@ The following stay unencrypted because consent checks, keyless deletion, expiry 
 
 These choices are AKB's own. Telegram has not reviewed or approved them, and they do not certify compliance with its terms.
 
+### Limits
+
+Decrypted content exists briefly in process memory, which the operating system can page to disk or include in crash dumps. Protect the system volume with device encryption and prevent unapproved dumps and diagnostic uploads. `akb telegram show` writes plaintext to its output, and redirecting it creates an unprotected copy. Encryption does not protect against malware or another user who can act as the signed-in account, because the credential store releases the key to that session. Plaintext Telegram data stored by an earlier AKB version, and old copies in SQLite free pages, journals, backups, snapshots or filesystem residue, are outside this protection. AKB writes no log files of its own. Redirected monitor output and terminal history are outside its control. AKB has no key rotation.
+
+## Retention and deletion
+
+- Held content expires seven days after the Telegram message timestamp, rounded up to the next hour, including pending or failed captures. Expiry runs during sync and monitor passes. Run `akb telegram expire` while the receiver is stopped or disconnected. For a short trial, purge at teardown.
+- `akb telegram delete <capture-key> --yes` removes the message's local inbox rows and ledger entry, including accepted parts of a partially failed submission. Deletion queues the associated files and temporary files before unlinking them. If a file is locked, close it and run `akb telegram expire`.
+- A deletion fingerprint can remain for 48 hours from the later of deletion and message time, plus time until the next maintenance pass. The workspace keeps a message-time cutoff that suppresses older updates once fingerprints expire or the receiver is purged. A pending file-cleanup record keeps an opaque local submission ID until the unlink completes.
+- Local deletion leaves copies in Telegram, other clients and any existing export, snapshot or backup. Delete Telegram messages in the Telegram app where available. For API deletion limits, see [Telegram Bot API message deletion](https://core.telegram.org/bots/api#deletemessage).
+- Answer deletion requests promptly, and delete all captures when you stop operating the bot. See [Stopping the bot](#disconnect-and-credential-revocation).
+
+### Purge and key erasure
+
+`akb telegram purge` withdraws consent, clears the pairing and offset, removes the stored bot token, deletes held captures, then erases the workspace key from the credential store, then its record. It first shows this warning and asks you to type `purge`. With `--yes` it runs without a prompt, so read the warning before using it in scripts:
+
+> Purge permanently erases this workspace's Telegram encryption key. Copies of this workspace with the same workspace identity share that key, so their held captures become unreadable too. Recovery exports and external backups are not destroyed. Together they can restore purged captures, so delete them separately if they must not be recovered. If no recovery export of the key remains, erasing it is irreversible.
+
+Without a terminal and without `--yes`, purge shows the warning and changes nothing. Revocation and the logical purge commit before the credential store is accessed. If the credential store is unavailable, the workspace records that erasure is pending and refuses Telegram capture until the next purge, expiry or sync pass completes it. If purge reports a pending directory scan, correct access to the managed directory and repeat purge. Purge never touches the bot token entries of other workspaces, a legacy Discord bot token entry or other workspace keys. Disconnecting and withdrawing consent keep the key.
+
+## Backups and recovery
+
+AKB makes no backups and sends nothing off the computer. A workspace backup contains encrypted held captures and the unencrypted metadata listed above. The key is not in the workspace, so a workspace backup alone cannot be decrypted.
+
+Local deletion, expiry and purge do not reach backups, snapshots, synchronized copies or recovery exports. A surviving backup together with a surviving recovery export can restore purged captures. Choose one of these approaches and describe it in your policy:
+
+- Keep the workspace out of backups and synchronized folders while Telegram capture is in use. This is the simplest choice for a trial.
+- Keep backups only for a stated period, and delete or expire them in line with your policy.
+- After a purge or a deletion request, delete affected backups and recovery exports when they must not be recoverable.
+
+Restoring a backup can bring back captures that were deleted after the backup was taken. Captures past their expiry are removed at the next maintenance pass, but repeat any deletion made since the backup before resuming capture.
+
 ### Key recovery
 
 Losing the credential entry makes held captures unreadable. Make a recovery export with `akb telegram key export --file <path>`. It is protected by a passphrase of at least 12 characters through scrypt and AES-256-GCM. Store the export and its passphrase apart from workspace backups. An export kept with an encrypted backup defeats the separation of data and key. Restore with `akb telegram key import --file <path>`. A wrong passphrase, a modified export, another workspace's export or a different key already stored is refused, and import never replaces a stored key. Moving a workspace to another device needs the export. A copied workspace shares the original's key, so purging either copy erases the key for both.
 
-### Limits
+## Disconnect and credential revocation
 
-Decrypted content exists briefly in process memory, which the operating system can page to disk or include in crash dumps. Protect the system volume with device encryption and prevent unapproved dumps and diagnostic uploads. `akb telegram show` writes plaintext to its output, and redirecting it creates an unprotected copy. Encryption does not protect against malware or another user who can act as the signed-in account, because the credential store releases the key to that session. Plaintext Telegram data stored by an earlier AKB version, and old copies in SQLite free pages, journals, backups, snapshots or filesystem residue, are outside this protection. AKB writes no log files of its own. Redirected monitor output and terminal history are outside its control.
+- **Pause capture.** Stop `akb queue watch` and run `akb telegram disconnect`. This withdraws consent and removes the token from this computer, but the token stays valid at Telegram until you revoke it.
+- **Revoke the token.** Revoke it in BotFather whenever it may have been exposed, when you retire the bot, or when you no longer use the receiver. Pairing again needs a new token, fresh consent and `akb telegram setup`.
+- **Replace the key.** AKB cannot rotate the encryption key. If the key may have been exposed together with workspace data, treat the held captures as disclosed, purge, delete old recovery exports, and create a new key with `akb telegram key init`. A purged workspace gets a new workspace identity and key.
+- **Stop operating the bot.** Purge the workspace, revoke the token, delete the bot in BotFather if it is no longer needed, delete the Telegram messages where possible, and delete recovery exports and backups that hold captures. Keep a way for people to reach you with requests until this is done.
 
-### Purge and key erasure
+## Security incidents
 
-`akb telegram purge` deletes held captures, then erases the workspace key from the credential store, then its record. It first shows this warning and asks you to type `purge`. With `--yes` it runs without a prompt, so read the warning before using it in scripts:
+Examples include a lost or stolen computer, an exposed bot token, an exposed recovery export together with its passphrase, malware running as your account, captures from an unexpected account, and any unexpected outbound processing.
 
-> Purge permanently erases this workspace's Telegram encryption key. Copies of this workspace with the same workspace identity share that key, so their held captures become unreadable too. Recovery exports and external backups are not destroyed. Together they can restore purged captures, so delete them separately if they must not be recovered. If no recovery export of the key remains, erasing it is irreversible.
+1. Stop the receiver. Stop `akb queue watch` and run `akb telegram disconnect`.
+2. Revoke the bot token in BotFather.
+3. Restrict access to the workspace, its backups and recovery exports.
+4. Establish what was exposed. Encrypted captures without the key stay protected. If your signed-in account was compromised, treat the key, and so the held captures, as exposed.
+5. Notify the people affected and any authorities, as applicable law requires. Captures can contain other people's personal data even when you are the bot's only user. Telegram's terms also expect breach notification as required by law and prompt remediation.
+6. Purge and create a new key if the key may be exposed. Keep a private record of what happened and what you changed.
 
-Without a terminal and without `--yes`, purge shows the warning and changes nothing. If the credential store is unavailable, the workspace records that erasure is pending and refuses Telegram capture until the next purge, expiry or sync pass completes it. Purge never touches the bot token entries of other workspaces, the Discord credential or other workspace keys. Disconnecting and withdrawing consent keep the key. Purge cannot destroy recovery exports, backups, snapshots or copies outside the workspace. Together, an export and a backup can restore purged captures. Delete them separately when required.
+The AKB maintainers cannot access your data and cannot notify anyone on your behalf. If AKB itself caused or worsened the incident, report it privately as described in [Security](../SECURITY.md), without private content.
+
+## Operator checklist
+
+Before an approved trial or any use, adapt the [privacy policy template](telegram-privacy-policy-template.md) and publish it for your bot through BotFather. It should name you and a contact for privacy requests that works without the bot, the sole authorized account, the data and purpose, storage and recipients, retention and deletion including Telegram and backup copies, the withdrawal method, and how to report an incident. Keep a private procedure for the incident steps above. Telegram accepts its default bot privacy policy only where it accurately describes the deployment. [Telegram's standard bot privacy policy](https://telegram.org/privacy-tpa)
+
+## Telegram compliance limitations
+
+Telegram has not reviewed or approved AKB's encryption design, its remaining unencrypted metadata, its consent flow or any AI processing. Nothing in AKB certifies compliance with Telegram's terms. Live access stays disabled, and held captures stay excluded from AI, until these questions are settled:
+
+1. Does application-level encryption with the key in the OS credential store, and an optional separately stored recovery export, satisfy the requirement that user data is encrypted at rest and stored separately from its key?
+2. Is the unencrypted operational metadata listed above acceptable?
+3. Which obligations, such as a published policy, request handling and breach notification, apply to a self-hosted bot whose only user is its operator?
+4. Does Telegram permit fixed-model inference that the bot's only user requests over content they typed or uploaded themselves, and do retention, indexing or third-party inference change the answer?
+5. May AKB process evidence fetched independently and lawfully from the original publisher of a URL submitted through the bot, with Telegram message text, previews and metadata excluded?
+6. What retention and deletion requirements apply to derived outputs and short-lived replay fingerprints?
 
 ## AI and original-source evidence
 
 All Telegram-derived data stays on hold, including directly submitted content, links, captions and transport metadata. The Bot Terms separately refer to Telegram's Content Licensing terms, whose AI restrictions extend to deployment as well as training and list narrow, qualified exceptions. An independently authorized copy from the original publisher has different provenance. A Telegram message and its selected URL, preview, caption or metadata still came from Telegram. User consent to local capture does not settle whether Telegram permits user-directed AI inference or storage of derivatives. [Telegram Bot Developer Terms](https://telegram.org/tos/bot-developers) · [Telegram Content Licensing and AI Scraping Terms](https://telegram.org/tos/content-licensing)
-
-Questions for future clarification from Telegram:
-
-1. Does an opted-in bot owner's private, deliberately submitted original URL permit local fixed-model inference over evidence fetched independently and lawfully from the original publisher, with message text, captions, previews and transport metadata excluded from inference and indexing?
-2. Does Telegram permit fixed-model inference over content voluntarily uploaded or typed by its author into that private bot chat? If so, what approval and consent are needed, and do retention, indexing or third-party inference change the answer?
-3. What deletion and retention requirements apply to derived outputs and short-lived replay fingerprints? Does application-level encryption with the key in the OS credential store, and a separately stored recovery export, satisfy the at-rest and key-separation requirement for this self-hosted use, given the remaining unencrypted metadata listed above?

@@ -151,15 +151,6 @@ class CaptureConfig:
 
 
 @dataclass(frozen=True)
-class DiscordConfig:
-    """Private Discord channel for remote capture. It is off while no channel is set."""
-
-    channel_id: str = ""
-    sender_ids: tuple[str, ...] = ()
-    credential_source: str = "system"
-
-
-@dataclass(frozen=True)
 class Config:
     workspace: Path
     vault: Path | None = None
@@ -182,7 +173,6 @@ class Config:
     inbox: InboxConfig = InboxConfig()
     watch: WatchConfig = WatchConfig()
     capture: CaptureConfig = CaptureConfig()
-    discord: DiscordConfig = DiscordConfig()
     telegram_user_id: str = ""
 
     @property
@@ -262,7 +252,6 @@ def config_from_settings(values: dict) -> Config:
         inbox=InboxConfig(**section("inbox")),
         watch=WatchConfig(**section("watch")),
         capture=CaptureConfig(**section("capture")),
-        discord=DiscordConfig(**section("discord")),
         telegram_user_id=values["telegram.user_id"],
     )
 

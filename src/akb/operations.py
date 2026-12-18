@@ -415,26 +415,14 @@ OPERATIONS = MappingProxyType(
             preview=True,
             approval=True,
         ),
-        "discord.setup": op(
-            "Check the private Discord channel and keep the bot token.",
-            "external.fetch",
-            "external_network credential.write db.write",
-            agent=False,
-        ),
         "discord.status": op(
-            "Inspect remote capture state without contacting Discord.",
+            "Legacy maintenance: report leftover records of retired Discord capture offline.",
             "",
             "db.read credential.read",
             agent=False,
         ),
-        "discord.sync": op(
-            "Record new messages of the private Discord channel.",
-            "external.fetch",
-            "external_network credential.read db.write",
-            agent=False,
-        ),
         "discord.disconnect": op(
-            "Remove the stored bot token and keep the recorded messages.",
+            "Legacy maintenance: remove this workspace's retired Discord bot token.",
             "",
             "credential.write",
             agent=False,

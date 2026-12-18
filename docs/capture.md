@@ -168,31 +168,16 @@ If a share contains text with a link, put the link into `url`. A link inside `te
 
 ## Planned: capture from a phone or another computer
 
-You cannot use this yet, and details can change. The commands `akb discord setup` and `akb discord sync` exist, but they refuse to run and do not contact Discord.
+You cannot use this yet. Telegram is the selected transport. You will send links, text and supported files to a Telegram bot that you create and control, from Telegram's own share and message features on iPhone, Android and desktop. AKB collects them when it runs and adds them to the same inbox, on hold. The receiver is implemented and tested with simulated messages. Live use stays disabled until real-device testing and a review of Telegram's developer rules are complete. Local capture and everything else work without a Telegram account. [Telegram capture](telegram.md) · [Privacy and operator guide](telegram-privacy.md)
 
-AKB will receive items through a private Discord channel that you own. Items wait there while your computer is off. AKB collects them when it runs and adds them to the same inbox.
+### Retired: Discord
 
-- **Optional.** It is off until you set it up. Local capture and everything else work without a Discord account.
-- **Your own channel.** You create the server, the channel and its access. AKB runs no server and opens no port.
-- **Limited access.** The part that receives can only read, and setup limits it to that one channel. Each phone that uses the Shortcut gets its own access, which you can revoke alone.
-- **Not for confidential material.** Discord can read what you send through it.
-- **Protected bot token.** Windows Credential Manager, the macOS Keychain or the Linux keyring keeps it. AKB never writes it to a file or to its database. Without such a store, setup stops. [Credential sources](configuration.md#discord)
-- **A clear start.** You send the message `AKB setup` to the channel. AKB collects what comes after it, and nothing older. If there are several such messages, you choose one. Setup reports how many earlier messages stay out.
-- **No lost position.** An interrupted run continues where it stopped. If you change the channel, each channel keeps its own position. Removing the bot token keeps everything that was already recorded.
+Discord capture was planned earlier and never released. Its transport has been removed. Two legacy maintenance commands remain. Neither contacts Discord or can set it up again:
 
-| Platform | Planned way | Still open |
-| --- | --- | --- |
-| iPhone, iPad | A ready-made Shortcut in the share sheet | What Instagram and TikTok pass on |
-| Android | Share or paste with the Discord app | Whether sharing works well enough on real devices |
-| Other computers | Paste into the channel with the Discord app or website | Whether a browser button is worthwhile |
+- `akb discord status` reports, without a connection or any change, whether this workspace still has a Discord bot token entry in the credential store, how many Discord messages a development build recorded, how many of those still hold undelivered content, and how many sources came from Discord.
+- `akb discord disconnect` removes only this workspace's Discord bot token entry. Telegram tokens and keys, other workspaces' entries, recorded messages and captured items stay. Reset the token in the Discord Developer Portal if it was ever used. AKB never stored tokens supplied through systemd or `AKB_DISCORD_TOKEN`, so remove those where they are set.
 
-The planned file types are the ones in [Attachments](#attachments). Uploaded videos are not included. Links to videos are.
-
-Simulated tests cover text, links and attachments reaching the existing inbox, including collection by the queue monitor. A message with several links or files can create several submissions. Text alongside a link or file becomes a note. When it exceeds the note limit, the note points to the full text retained in source provenance.
-
-An unsupported file, an oversized file or a file that fails validation can be reported without blocking other submissions from the message. Temporary failures get bounded retries. The owner-only status command reports recorded delivery problems and retry times. Discord message and channel IDs and signed attachment URLs are excluded from the agent inbox view.
-
-Live transport validation and the review of Discord's developer rules are still pending. If Discord removes a message before collection, AKB cannot recover it. AKB uses the first collected version of each message and ignores later edits.
+Recorded Discord messages stay in the workspace database, and items that reached the inbox remain ordinary sources. AKB no longer processes undelivered Discord messages and never deletes any of them by itself. An old `[discord]` section in the configuration file is ignored and kept, with one warning about unsupported fields. You can delete it.
 
 ## Security
 

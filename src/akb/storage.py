@@ -438,6 +438,8 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Version 8 belonged to the retired Discord capture. It stays in the upgrade chain, and its tables
+# and rows are kept, so earlier workspaces still upgrade and nothing recorded is lost.
 # Message and channel IDs fit into a signed 64-bit integer, so SQLite compares them as numbers.
 # `walk_top` and `walk_before` describe an unfinished walk through older pages.
 REMOTE_SCHEMA = """

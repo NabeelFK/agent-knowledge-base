@@ -5,9 +5,10 @@ on:
     paths:
       - .github/workflows/macos.yml
       - src/akb/credentials.py
-      - src/akb/discord_*.py
+      - src/akb/discord_cli.py
       - src/akb/telegram_*.py
-      - tests/test_discord.py
+      - tests/test_credentials.py
+      - tests/test_discord_legacy.py
       - tests/test_telegram*.py
       - pyproject.toml
   workflow_dispatch:
@@ -28,7 +29,7 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install ".[telegram]"
-      - run: python -m unittest discover -s tests -p test_discord.py -v
+      - run: python -m unittest discover -s tests -p test_credentials.py -v
         env:
           # Writes and removes synthetic entries in the Keychain of the runner.
           AKB_TEST_CREDENTIAL_STORE: '1'
@@ -36,4 +37,7 @@ jobs:
       - run: python -m unittest discover -s tests -p test_telegram_crypto.py -v
         env:
           AKB_TEST_CREDENTIAL_STORE: '1'
+      # Legacy maintenance of the retired Discord capture reads the Keychain only.
+      - run: python -m unittest discover -s tests -p test_discord_legacy.py -v
       - run: akb discord status
+      - run: akb telegram status

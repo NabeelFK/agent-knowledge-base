@@ -67,14 +67,17 @@ loads the concise `SKILL.md` body and then reads only the single relevant file i
 - **MCP-first, no shell bypass**: Agents must use discovered MCP tools (`akb_*`). If a tool is
   unavailable or denied, agents must stop and explain the restriction rather than running shell
   commands, editing SQLite, or modifying `config.toml` / policy files.
-- **Direct-CLI-only & withheld operations**: All 28 direct-CLI-only operations (`vault.initialize`,
+- **Direct-CLI-only & withheld operations**: All 38 direct-CLI-only operations (`vault.initialize`,
   `capabilities.doctor`, `sources.import_export`, `sources.resolve`,
   `sources.acquire`, `resources.attach`, `resources.detach`,
   `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`,
   `processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`,
   `index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`, `queue.execute`,
-  `queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`, `discord.setup`,
-  `discord.status`, `discord.sync`, `discord.disconnect`) and `collections.delete`
+  `queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`, the legacy Discord maintenance
+  operations `discord.status` and `discord.disconnect`, and the Telegram operations
+  `telegram.setup`, `telegram.status`, `telegram.sync`, `telegram.disconnect`, `telegram.notice`,
+  `telegram.consent`, `telegram.key`, `telegram.list`, `telegram.show`, `telegram.delete`,
+  `telegram.expire` and `telegram.purge`) and `collections.delete`
   remain unavailable through MCP.
 - **AKB integration skills vs. stored skills**: `src/akb/skills/akb/` is AKB's own integration
   skill. Skills stored *inside* AKB as imported knowledge remain untrusted, non-executing data

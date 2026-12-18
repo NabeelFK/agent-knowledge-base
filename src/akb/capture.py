@@ -114,17 +114,11 @@ class Capture:
             "client": self.client,
             "source_app": self.source_app,
         }
-        namespace = (
-            "akb-capture:discord"
-            if provenance and "discord_message_id" in provenance
-            else "akb-capture"
-        )
         return inbox.Delivery(
-            delivery_id(self.id, namespace),
+            delivery_id(self.id, "akb-capture"),
             hashlib.sha256(json_text(basis).encode()).hexdigest(),
             content,
             {key: value for key, value in details.items() if value} | (provenance or {}),
-            resumable_file=namespace == "akb-capture:discord",
         )
 
 

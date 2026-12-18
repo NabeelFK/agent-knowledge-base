@@ -1,6 +1,7 @@
-"""Store remote capture bot tokens and the Telegram encryption key in the OS credential store.
+"""Store the Telegram bot token and encryption key in the OS credential store.
 
-There is no file fallback.
+There is no file fallback. Discord capture is retired: only legacy maintenance reads or removes
+an old Discord bot token entry.
 """
 
 import ctypes
@@ -9,7 +10,6 @@ import hashlib
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import warnings
@@ -17,18 +17,16 @@ from pathlib import Path
 
 from akb.errors import RequestError
 
+# Retired Discord capture read its token from this variable. AKB still removes it from its own
+# environment, so programs it starts cannot inherit it. Drop this after the next release.
 ENVIRONMENT = "AKB_DISCORD_TOKEN"
-SYSTEMD_NAME = "akb-discord-token"
 SERVICE = "agent-knowledge-base"
-TOKEN = re.compile(r"[A-Za-z0-9._-]{40,256}")
 TELEGRAM_TOKEN = re.compile(r"[1-9][0-9]{0,15}:[A-Za-z0-9_-]{30,128}")
 MAX_INPUT = 4096
 TOOL_SECONDS = 60
 NOT_FOUND = 1168
 LINUX, MACOS = sys.platform.startswith("linux"), sys.platform == "darwin"
 SUPPORTED = os.name == "nt" or LINUX or MACOS
-
-_claimed: str | None = None
 
 
 class Secret:
@@ -50,20 +48,8 @@ class Secret:
 
 
 def claim_environment() -> None:
-    """Take the token out of the environment, so that no child process inherits it."""
-    global _claimed
-    _claimed = os.environ.pop(ENVIRONMENT, None)
-
-
-def parse_token(text: str) -> Secret:
-    text = text.strip()
-    if not TOKEN.fullmatch(text):
-        # The message must not repeat the input, which can be another secret.
-        raise RequestError(
-            "This is not a Discord bot token. Copy it from the Bot page of your application.",
-            "invalid_credential",
-        )
-    return Secret(text)
+    """Remove a legacy Discord token from the environment, so that no child process inherits it."""
+    os.environ.pop(ENVIRONMENT, None)
 
 
 def unavailable(message: str) -> RequestError:
@@ -158,7 +144,7 @@ class SecretServiceStore:
         if found is None or not os.path.isabs(found):
             raise unavailable(
                 "No credential store was found. Install secret-tool (package libsecret-tools or "
-                "libsecret) and a keyring. Discord also supports explicitly configured headless credentials."
+                "libsecret) and a keyring."
             )
         self._tool = found
 
@@ -214,33 +200,11 @@ def system_store():
     return KeychainStore() if MACOS else SecretServiceStore()
 
 
-def account(workspace: Path, *, provider: str = "discord") -> str:
+def account(workspace: Path, *, provider: str) -> str:
     """Name the entry after the workspace, so that two workspaces keep separate tokens."""
     identity = os.path.normcase(str(workspace.resolve()))
     digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()[:24]
     return f"{provider}-bot-{digest}"
-
-
-def systemd_credential() -> str | None:
-    folder = os.environ.get("CREDENTIALS_DIRECTORY", "")
-    if not LINUX or not os.path.isabs(folder):
-        raise unavailable(
-            f"systemd did not pass any credentials. Add LoadCredentialEncrypted={SYSTEMD_NAME} "
-            "to the service that starts AKB."
-        )
-    try:
-        # O_NONBLOCK keeps a named pipe from stopping AKB before its type is checked.
-        fd = os.open(
-            os.path.join(folder, SYSTEMD_NAME), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        )
-    except FileNotFoundError:
-        return None
-    except OSError:
-        raise unavailable("The systemd credential cannot be read.") from None
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise unavailable("The systemd credential is not a regular file.")
-        return handle.read(MAX_INPUT + 1).decode("utf-8", "replace")
 
 
 def frameworks():
@@ -413,24 +377,14 @@ def require_supported() -> None:
         )
 
 
-def load(source: str, workspace: Path) -> Secret | None:
-    """Read the token from the one source that the owner selected. No other source is tried."""
-    require_supported()
-    if source == "environment":
-        text = _claimed
-    elif source == "systemd":
-        text = systemd_credential()
-    else:
-        text = system_store().read(account(workspace))
-    return parse_token(text) if text else None
+def discord_token_present(workspace: Path) -> bool:
+    """Report whether a legacy Discord bot token entry exists. Its value is never returned."""
+    return system_store().read(account(workspace, provider="discord")) is not None
 
 
-def save(workspace: Path, token: Secret) -> None:
-    system_store().write(account(workspace), token.reveal())
-
-
-def remove(workspace: Path) -> None:
-    system_store().delete(account(workspace))
+def remove_discord(workspace: Path) -> None:
+    """Delete only this workspace's legacy Discord bot token entry."""
+    system_store().delete(account(workspace, provider="discord"))
 
 
 def parse_telegram_token(text: str) -> Secret:

@@ -15,8 +15,6 @@ from pathlib import Path
 
 from akb import (
     capture,
-    discord_api,
-    discord_cli,
     queue_worker,
     scheduler,
     telegram_api,
@@ -27,8 +25,6 @@ from akb.errors import AKBError, RequestError
 from akb.paths import LockBusy, file_lock, managed_child
 from akb.storage import database, queued
 from akb.watch_resources import ResourceObserver
-
-DISCORD_POLL_SECONDS = 30
 
 
 def window_open(window: str, local: datetime) -> bool:
@@ -246,7 +242,7 @@ def watch(
     waits: dict[tuple[str, str], dict] = {}
     scan_next_at = None
     memory = capture.Memory()
-    next_remote_poll = {"discord": 0.0, "telegram": 0.0}
+    next_remote_poll = {"telegram": 0.0}
     remote_state: dict[str, dict] = {}
     remote_passes: dict[str, Future] = {}
     remote_stop = threading.Event()
@@ -324,8 +320,6 @@ def watch(
             try:
                 result = pending.result()
                 details = dict(result)
-                if name == "discord" and result:
-                    details = {"delivery": result["delivery"]}
                 if result.get("reason_code"):
                     details["reason_code"] = result["reason_code"]
             except LockBusy:
@@ -381,17 +375,6 @@ def watch(
                     waits, scan_next_at = {}, None
                     counts["polls"] += 1
                     captures, more_captures = collect()
-                    collect_remote(
-                        remote_executor,
-                        "discord",
-                        discord_api.RELEASED
-                        and config.discord.channel_id
-                        and config.discord.sender_ids,
-                        DISCORD_POLL_SECONDS,
-                        discord_cli.run_sync,
-                        1,
-                        automatic=True,
-                    )
                     collect_remote(
                         remote_executor,
                         "telegram",

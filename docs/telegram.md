@@ -28,7 +28,7 @@ Telegram capture stores held content only in encrypted form and needs the option
 | `akb telegram disconnect` | Withdraw consent and remove the stored token. The encryption key and held captures stay, so captures remain readable and deletable. |
 | `akb telegram purge` | Withdraw consent, clear the pairing, delete all local held captures, remove the stored token, and erase this workspace's encryption key. It shows the [purge warning](telegram-privacy.md#purge-and-key-erasure) and asks for confirmation. `--yes` skips the prompt for noninteractive use. Copies of the workspace share the key, and erasing the last recoverable key is irreversible. |
 
-All commands accept `--json`. Setup and sync are gated in this build. Lifecycle commands operate locally. The pairing record shown by status can persist after the token is removed and consent withdrawn. Local deletion leaves copies held by Telegram. See the [privacy and operator guide](telegram-privacy.md).
+All commands accept `--json`. Setup and sync are gated in this build. Lifecycle commands operate locally. The pairing record shown by status can persist after the token is removed and consent withdrawn. Local deletion leaves copies held by Telegram. Each installation runs its own bot, and its operator is responsible for the bot's privacy policy, requests and incidents. See the [privacy and operator guide](telegram-privacy.md) and the [privacy policy template](telegram-privacy-policy-template.md).
 
 ## Delivery and receipts
 

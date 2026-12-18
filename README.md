@@ -95,7 +95,7 @@ akb capture scan
 akb capture status
 ```
 
-Capturing never downloads or processes anything by itself. The file format is documented for your own scripts. Capture from a phone or another computer is not available yet. It is planned through a private Discord channel that you own, as an option that you turn on yourself. [Capture from other devices](docs/capture.md)
+Capturing never downloads or processes anything by itself. The file format is documented for your own scripts. Capture from a phone or another computer is not available yet. Telegram is the selected way: you will send items to a Telegram bot that you create and control yourself. Its receiver is implemented and tested with simulated messages, but live use stays disabled until real-device testing and a review of Telegram's developer rules are complete. [Capture from other devices](docs/capture.md) · [Telegram capture](docs/telegram.md)
 
 ## Extraction behavior
 
@@ -156,6 +156,7 @@ The intelligence engine extracts quotes, resource references, and separately fla
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Inbox and processing queue](docs/inbox.md)
 - [Capture from other devices](docs/capture.md)
+- [Telegram capture (not available yet)](docs/telegram.md) and [privacy and operator guide](docs/telegram-privacy.md)
 - [Recover queued work](docs/recovery.md)
 - [Local MCP server](docs/mcp.md)
 - [Portable agent skills](docs/agent-skills.md)

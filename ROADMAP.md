@@ -73,10 +73,10 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 
 **Continuous capture**
 - Optional background processing with the existing queue monitor, started manually or at user login. You choose it during setup, it needs no administrator rights, and you can inspect, stop or remove it at any time without losing knowledge
-- Optional capture from your phone and other computers through a private Discord channel that you own. Items wait in Discord while your computer is off. You create the channel and its access yourself, AKB runs no server, and everything else works without a Discord account. Its release depends on confirming what Discord's developer rules require
-- Sharing from the iPhone share sheet with a ready-made Shortcut. Sharing from Android is planned through the Discord app and still needs testing on real devices
+- Optional capture from your phone and other computers through a Telegram bot that you create and control. Telegram is selected and its receiver is implemented, but live use is not available yet. Its release depends on real-device testing and on confirming what Telegram's developer rules require. Telegram keeps unread items for up to 24 hours while your computer is off. AKB runs no server, and everything else works without a Telegram account
+- Sharing from iPhone, Android and desktop through Telegram's own share and message features, which still needs testing on real devices. An iPhone Shortcut remains optional
 - Capture from a desktop browser
-- A command that shows and, after your confirmation, removes what came from Discord, without touching notes you edited or sources you also added in another way
+- A command that shows and, after your confirmation, removes what came from Telegram, without touching notes you edited or sources you also added in another way
 - Automatic download and local processing of the videos you capture, after you allow it once
 
 **Choice of intelligence provider**

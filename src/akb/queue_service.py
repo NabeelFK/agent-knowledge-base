@@ -56,7 +56,8 @@ _SECRET_PATTERN = re.compile(
     r"(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|Bearer\s+[A-Za-z0-9._-]+|ghp_[A-Za-z0-9]{16,})",
     re.I,
 )
-# Inbox metadata uses the narrower pattern. Discord capture also checks its incoming evidence.
+# Inbox metadata uses the narrower pattern. The Discord pattern stays after Discord capture was
+# retired, because historical records can still contain its bot tokens and webhook addresses.
 _DISCORD_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_-])(?:(?:https?://)?(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/[^\s\"'<>]+"
     r"|\bBot\s+[A-Za-z0-9._-]{40,}"

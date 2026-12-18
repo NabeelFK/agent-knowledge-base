@@ -23,6 +23,18 @@ Within an approved checkpoint, proceed autonomously with routine repository insp
 
 This autonomy does not include Git changes. They need the authorization described below.
 
+## Validation policy
+
+- Use Python 3.13 for local development and testing by default.
+- Run focused tests that cover the changed functionality and affected integrations. When optional dependency behavior is affected, run focused compatibility tests with and without that dependency.
+- Run the full local regression suite once for substantial implementation or architectural changes. Do not run it for documentation-only changes.
+- Do not repeat full suites across Python 3.12, Python 3.13 with optional dependencies and Python 3.13 without them unless the change specifically warrants that coverage.
+- Rely on GitHub CI for routine cross-platform and configuration-matrix validation after authorized pushes.
+- Reserve exhaustive local validation for release candidates, significant dependency changes, security-sensitive changes and failures that need investigation.
+- Keep running the applicable privacy audits, protected workspace guards and security checks.
+- Reuse valid results already obtained in a checkpoint. Do not restart completed validation without a concrete reason.
+- Never remove existing tests or weaken CI coverage to save time.
+
 ## Git authorization and commit attribution
 
 The repository owner controls the Git history. AI agents, including Claude, Codex, Gemini and Antigravity, may change Git state only when the owner explicitly authorizes the specific operation.

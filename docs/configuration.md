@@ -121,35 +121,21 @@ These thresholds apply to the monitor. The manual queue command retains its exis
 
 `telegram.user_id` is the authorized numeric Telegram user ID, quoted as a string. It is empty by default and is owner-only. The bot token belongs in the OS credential store. Live access is gated. See [Telegram capture](telegram.md) for the commands and delivery limits.
 
-## Discord
+## Retired Discord settings
 
-These settings prepare [remote capture](capture.md#planned-capture-from-a-phone-or-another-computer). It is not available yet, so they have no effect. Agents cannot read or change them.
+Discord capture was never released and has been removed. An existing `[discord]` table (`channel_id`, `sender_ids`, `credential_source`) is ignored and preserved, and configuration commands report it once as unsupported fields. You can delete it. `config set` no longer accepts `discord.*` keys. See [Retired: Discord](capture.md#retired-discord) for the legacy maintenance commands.
 
-| `[discord]` | Default | Meaning |
-| --- | --- | --- |
-| `channel_id` | empty | ID of your private channel, in quotes |
-| `sender_ids` | `[]` | IDs of the webhooks and Discord users whose messages count. On the command line, separate them with commas |
-| `credential_source` | `"system"` | Where the bot token is kept |
+## Credential stores
 
-| Source | Use |
+Telegram's bot token and encryption key are separate entries in the store of the operating system. There is no fallback to a file, environment variable or configuration setting.
+
+| Store | Tested with |
 | --- | --- |
-| `system` | Windows Credential Manager, the macOS Keychain, or the Linux keyring through `secret-tool` |
-| `systemd` | Linux without a desktop. The service passes a credential named `akb-discord-token` |
-| `environment` | Other systems without a desktop. AKB reads `AKB_DISCORD_TOKEN` and hides it from the programs it starts. Other software of the same account can still read it, so prefer `systemd` |
-
-How far each source is tested:
-
-| Source | Tested with |
-| --- | --- |
-| Windows Credential Manager | The real store |
+| Windows Credential Manager | The real store, locally and on a Windows CI runner |
 | macOS Keychain | Simulated system libraries and the real Keychain on a macOS CI runner |
-| Linux keyring | A stand-in for `secret-tool` only |
-| `systemd` | A credential file in a test folder, not a running service |
-| `environment` | Real processes on Windows and Linux |
+| Linux Secret Service | A stand-in for `secret-tool` only |
 
-The macOS Keychain grants access to the Python program that stored the token, so other scripts of the same Python can read it without a question. Windows and Linux do not separate programs of one account either.
-
-AKB uses only the selected source and never tries another one. The token itself does not belong in the configuration file.
+The macOS Keychain grants access to the Python program that stored an entry, so other scripts of the same Python can read it without a question. Windows and Linux do not separate programs of one account either. AKB still removes `AKB_DISCORD_TOKEN`, used by the retired Discord capture, from the environment of the programs it starts.
 
 ## Search
 

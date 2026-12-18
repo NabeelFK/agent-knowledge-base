@@ -582,7 +582,7 @@ class TelegramTests(EncryptedCase):
         account = credentials.key_account(workspace_id(self.cfg))
         other = credentials.key_account("c" * 32)
         self.store.values[other] = "another workspace"
-        self.store.values[credentials.account(self.cfg.workspace)] = "discord"
+        self.store.values[credentials.account(self.cfg.workspace, provider="discord")] = "discord"
         with storage.database(self.cfg.database) as conn:
             result = telegram_privacy.maintain(conn, self.cfg, NOW, purge=True, erase=True)
             self.assertEqual(result["deleted_captures"], 1)
@@ -594,7 +594,10 @@ class TelegramTests(EncryptedCase):
             self.assertFalse(telegram_privacy.consented(conn, OWNER))
         self.assertNotIn(account, self.store.values)
         self.assertEqual(self.store.values[other], "another workspace")
-        self.assertEqual(self.store.values[credentials.account(self.cfg.workspace)], "discord")
+        self.assertEqual(
+            self.store.values[credentials.account(self.cfg.workspace, provider="discord")],
+            "discord",
+        )
         self.assertEqual(self.rows("telegram_vault"), [])
         with storage.database(self.cfg.database) as conn:
             telegram_privacy.accept(conn, OWNER, telegram_privacy.NOTICE, NOW + 1)
@@ -768,7 +771,7 @@ class TelegramTests(EncryptedCase):
             telegram_cli._show(self.cfg, "sub-" + "0" * 24, io.BytesIO())
 
     def test_pair_and_sync_with_mock_store_and_api(self):
-        old_label = credentials.account(self.cfg.workspace)
+        old_label = credentials.account(self.cfg.workspace, provider="discord")
         self.store.values[old_label] = "keep Discord unchanged"
         key_account = credentials.key_account(workspace_id(self.cfg))
         self.bot.updates = [message(1, 1, text="note")]
@@ -828,6 +831,70 @@ class TelegramTests(EncryptedCase):
         self.assertTrue(finished.is_set())
         self.assertEqual(len(self.rows("inbox_submissions")), 1)
         self.assertEqual(self.rows("inbox_submissions")[0]["runtime_channel"], "capture")
+
+
+class TelegramMonitorTests(unittest.TestCase):
+    """Monitor gating and pacing of remote passes. Needs no encryption library."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.incoming = self.root / "capture"
+        self.incoming.mkdir()
+        self.cfg = replace(
+            _cfg(self.root), telegram_user_id=str(OWNER), capture=CaptureConfig(self.incoming)
+        )
+
+    def test_closed_gate_runs_no_remote_pass_and_reads_no_credential(self):
+        capture.create(self.cfg, self.incoming, url="https://example.org/local")
+        stop, clock = queue_watch.StopRequest(), Clock()
+        refused = AssertionError("remote pass or credential read")
+        with (
+            patch.object(telegram_api, "RELEASED", False),
+            patch.object(telegram_cli, "run_sync", side_effect=refused),
+            patch.object(credentials, "system_store", side_effect=refused),
+        ):
+            queue_watch.watch(self.cfg, stop=stop, utcnow=clock.now, wait=lambda _: stop.request())
+        self.assertFalse(list(self.incoming.iterdir()))
+        with storage.database(self.cfg.database, readonly=True) as conn:
+            count = conn.execute("SELECT count(*) FROM inbox_submissions").fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_busy_and_failing_passes_are_reported_and_paced(self):
+        outcomes = [
+            LockBusy("busy"),
+            RequestError("Unavailable.", "service_unavailable"),
+            RequestError("Unavailable.", "service_unavailable"),
+        ]
+        stop, clock, events = queue_watch.StopRequest(), Clock(), []
+
+        def remote(_config, *, clock, stopping):
+            raise outcomes.pop(0) if outcomes else AssertionError("too many passes")
+
+        def report(event):
+            events.append(event)
+            if len([e for e in events if e["state"] == "telegram_checked"]) == 3:
+                stop.request()
+
+        with (
+            patch.object(telegram_api, "RELEASED", True),
+            patch.object(telegram_cli, "run_sync", side_effect=remote),
+        ):
+            result = queue_watch.watch(
+                self.cfg,
+                stop=stop,
+                monotonic=clock.monotonic,
+                utcnow=clock.now,
+                wait=lambda seconds: (threading.Event().wait(0.01), clock.wait(seconds)),
+                on_event=report,
+                max_runtime_seconds=200,
+            )
+        self.assertEqual(result["stop_reason"], "stop_requested")
+        checks = [e["telegram"]["reason_code"] for e in events if e["state"] == "telegram_checked"]
+        self.assertEqual(checks, ["telegram_busy", "service_unavailable", "service_unavailable"])
+        self.assertGreaterEqual(clock.monotonic(), 2 * telegram_cli.POLL_SECONDS)
+        self.assertFalse(queue_watch.monitor_status(self.cfg.workspace)["active"])
 
 
 class FailClosedWithoutLibraryTests(unittest.TestCase):
