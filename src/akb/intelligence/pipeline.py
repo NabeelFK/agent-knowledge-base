@@ -578,24 +578,43 @@ def release_models(client, config):
             client.unload(model)
 
 
+def downloadable_video(post: dict) -> bool:
+    """Whether the media downloader supports this source. A short link needs its address first."""
+    platform = post.get("platform", "instagram")
+    return (platform == "instagram" and post.get("kind") == "reel") or (
+        platform == "tiktok" and post.get("kind") == "video" and post.get("identity_resolved", True)
+    )
+
+
 def collect_media(
-    conn, config, post, timings, client, route, flags, *, offline, acquiring=nullcontext
+    conn,
+    config,
+    post,
+    timings,
+    client,
+    route,
+    flags,
+    *,
+    offline,
+    acquiring=nullcontext,
+    for_evidence=False,
 ):
+    """Obtain the media of a video. for_evidence asks for it before relevance is known."""
     job = timings.job
     reusable = any(
         path.is_dir()
         for path in (managed_child(job, "media"), published(config.workspace, post["id"]))
     )
-    need_media = route["decision"] == "insufficient"
+    need_media = for_evidence or route["decision"] == "insufficient"
     if route["decision"] == "irrelevant" or not (need_media or reusable):
         return None
-    platform = post.get("platform", "instagram")
-    is_video = (platform == "instagram" and post.get("kind") == "reel") or (
-        platform == "tiktok" and post.get("kind") == "video" and post.get("identity_resolved", True)
-    )
-    if not is_video:
+    if not downloadable_video(post):
         if need_media:
-            flags.add("media_type_unsupported")
+            flags.add(
+                "source_identity_unresolved"
+                if post.get("platform") == "tiktok" and not post.get("identity_resolved", True)
+                else "media_type_unsupported"
+            )
         return None
 
     def fetch():
@@ -620,7 +639,61 @@ def collect_media(
         media = None
     if media is None and need_media:
         flags.add("media_evidence_unavailable")
+        if offline and not reusable:
+            # Recorded so that a later run with permission can supply the evidence.
+            flags.add("media_download_not_permitted")
     return media
+
+
+def classify_media(config, client, timings, metadata, evidence):
+    """Decide relevance from the transcript and on-screen text of a video without a caption.
+
+    The topic check is the one that captions get. Acquiring the video made nothing relevant.
+    """
+    found, _ = text_payload([item for item in evidence if item.kind != "caption"], 4500)
+    found = {key: model_text(value) for key, value in found.items()}
+    undecided = {
+        "decision": "uncertain",
+        "anchors": [],
+        "needs_review": True,
+        "visual_needed": False,
+        "rule": "media_evidence_unclear",
+    }
+    if not found:
+        return {**undecided, "rule": "media_evidence_empty"}
+    try:
+        model = (
+            client.model_for("relevance")
+            if isinstance(client, ProviderRouter)
+            else config.ollama.model
+        )
+        info = timings.measure(
+            "model availability", lambda: _check_provider(client, model, operation="relevance")
+        )
+        topic = review_topic(config, client, timings, found, info)
+    except AKBError:
+        return {**undecided, "backend_failed": True}
+    relevance = {"subject": topic["subject"], "topic": topic["topic"]}
+    if topic["topic"] != OFF_TOPIC:
+        # Everything this source teaches is in its media, which is already at hand.
+        return {
+            "decision": "insufficient",
+            "anchors": [],
+            "needs_review": False,
+            "visual_needed": False,
+            "rule": "media_evidence_relevant",
+            **relevance,
+        }
+    if topic_decision(topic, found) == "review":
+        return {**undecided, **relevance}
+    return {
+        "decision": "irrelevant",
+        "anchors": [],
+        "needs_review": False,
+        "visual_needed": False,
+        "rule": "media_evidence_outside_scope",
+        **relevance,
+    }
 
 
 def transcript_outdated(config: Config, media: Path) -> bool:
@@ -1056,7 +1129,17 @@ def extract_source(
             confirmed=confirmed or previously_classified,
         )
     flags = set(post.get("follow_up", []))
-    if route["needs_review"]:
+    # Without a caption, relevance is unknown rather than denied. The video can answer it.
+    evidence_missing = (
+        not manual
+        and not attached_images
+        and not captions
+        and route["decision"] == "uncertain"
+        and not route.get("backend_failed")
+        and post.get("platform") in {"instagram", "tiktok"}
+        and post.get("kind") in {"reel", "video", "short_unresolved"}
+    )
+    if route["needs_review"] and not evidence_missing:
         flags.add("caption_routing_unconfirmed")
     if route.get("backend_failed"):
         flags.add("routing_backend_failed")
@@ -1088,6 +1171,7 @@ def extract_source(
             flags,
             offline=offline,
             acquiring=acquiring,
+            for_evidence=evidence_missing,
         )
     if media is not None:
         earlier = managed_child(timings.job, prior["evidence"]) if prior else None
@@ -1097,6 +1181,16 @@ def extract_source(
         transcript, frames, index, ocr = media_evidence(
             config, client, timings, media, evidence, flags, stored
         )
+        if evidence_missing:
+            if fence is not None:
+                fence()
+            route = classify_media(config, client, timings, metadata, evidence)
+            if route.get("backend_failed"):
+                flags.add("routing_backend_failed")
+            elif route["needs_review"]:
+                flags.add("media_relevance_unconfirmed")
+    elif evidence_missing:
+        flags.add("caption_missing")
     path = preserve_raw(
         timings.job,
         post,

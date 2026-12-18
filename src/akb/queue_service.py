@@ -169,21 +169,25 @@ def _validate_priority(priority: int) -> int:
     return priority
 
 
+# A job in these outcomes ran to its end without settling the source. Its state is completed,
+# because the attempt finished, but the source still needs work and a new job may supply it.
+UNRESOLVED_OUTCOMES = ("needs_review", "incomplete")
+
+
 def _find_completed_source_job(
     db: sqlite3.Connection, source_id: str, job_type: str
 ) -> sqlite3.Row | None:
-    """Return a completed job row if this source already completed normal extraction/ingestion."""
+    """Return the latest job that settled this source, or None if no job has settled it yet."""
     if job_type == "reprocess":
         return None
-    done_job = db.execute(
-        """SELECT * FROM processing_jobs
+    marks = ", ".join("?" for _ in UNRESOLVED_OUTCOMES)
+    return db.execute(
+        f"""SELECT * FROM processing_jobs
         WHERE source_id = ? AND job_type = ? AND state = 'completed'
+          AND outcome_summary NOT IN ({marks})
         ORDER BY updated_at DESC, id DESC LIMIT 1""",
-        (source_id, job_type),
+        (source_id, job_type, *UNRESOLVED_OUTCOMES),
     ).fetchone()
-    if done_job is not None:
-        return done_job
-    return None
 
 
 def _source_has_completed_knowledge(db: sqlite3.Connection, source_id: str) -> bool:

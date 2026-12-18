@@ -20,7 +20,7 @@ configuration tools.
 
 - **Sensitive settings are redacted and protected**: `akb_get_config` redacts values for sensitive,
   filesystem, and external-access settings (`paths.*`, `tools.*`, `whisper.model`, `whisper.sha256`,
-  `ollama.endpoint`, `media.pace_seconds`, `ocr.python`, `ocr.*_dir`, `retention.*`).
+  `ollama.endpoint`, `media.pace_seconds`, `media.automatic_download`, `ocr.python`, `ocr.*_dir`, `retention.*`).
 - `akb_preview_config_update` marks sensitive keys as `approval_required: true, applicable: false,
   authorization: "local_administration"`. `akb_update_config` rejects them with
   `sensitive_configuration`.

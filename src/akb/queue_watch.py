@@ -14,7 +14,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from akb import (
+    acquisition,
     capture,
+    queue_service,
     queue_worker,
     scheduler,
     telegram_api,
@@ -176,6 +178,34 @@ def stage_work(stage: str) -> dict | None:
     return {name: name == need for name in ("inference", "visual_media", "video_media")}
 
 
+# Earlier unsettled captures are checked again after this many seconds.
+RECOVERY_SECONDS = 600
+# Attempts to resolve one short link in a session while the network is unavailable.
+LINK_ATTEMPTS = 3
+
+
+def _prepare_link(config: Config, source_id: str, failures: dict[str, int]) -> tuple[str, bool]:
+    """Resolve a queued TikTok short link before its job runs. Return a code and whether to hold.
+
+    A job that runs without the address records it as unresolved, and AKB never rekeys a
+    source that has results. So the job waits for pacing and for a brief network outage.
+    """
+    # Only an unresolved TikTok short link has this ID. Others need no lock or lookup.
+    if not source_id.startswith("tiktok-short-") or failures.get(source_id, 0) >= LINK_ATTEMPTS:
+        return "", False
+    result = acquisition.resolve_link(config, source_id)
+    if result == "not_needed":
+        return "", False
+    if result == "resolved":
+        return "link_resolved", False
+    if result == "wait":
+        return "", True
+    failures[source_id] = (
+        failures.get(source_id, 0) + 1 if result == "network_unavailable" else LINK_ATTEMPTS
+    )
+    return result, failures[source_id] < LINK_ATTEMPTS
+
+
 def _waiting_state(plan: dict) -> str:
     if not plan["window_open"]:
         return "paused_by_schedule"
@@ -199,7 +229,7 @@ def watch(
     max_jobs: int | None = None,
     max_runtime_seconds: int | None = None,
     exit_when_idle: bool = False,
-    no_download: bool = True,
+    no_download: bool | None = True,
     write_note: bool = False,
     on_event: Callable[[dict], None] | None = None,
     resources: ResourceObserver | None = None,
@@ -208,7 +238,11 @@ def watch(
     wait: Callable[[float], None] | None = None,
     client_factory=None,
 ) -> dict:
-    """Watch one local workspace. Session budgets count claimed attempts, including retries."""
+    """Watch one local workspace. Session budgets count claimed attempts, including retries.
+
+    no_download None follows media.automatic_download on every scan. True or False is the
+    session's explicit choice and overrides the setting.
+    """
     for limit in (max_jobs, max_runtime_seconds):
         if limit is not None and (type(limit) is not int or limit < 1):
             raise RequestError("Queue watch session limits must be positive integers.")
@@ -243,6 +277,9 @@ def watch(
     scan_next_at = None
     memory = capture.Memory()
     next_remote_poll = {"telegram": 0.0}
+    # Earlier unsettled captures are checked when download permission changes, then rarely.
+    recovery = {"permitted": None, "next": 0.0}
+    link_failures: dict[str, int] = {}
     remote_state: dict[str, dict] = {}
     remote_passes: dict[str, Future] = {}
     remote_stop = threading.Event()
@@ -371,10 +408,28 @@ def watch(
                             "Workspace or vault changed. Restart the queue monitor.",
                             "watch_restart_required",
                         )
+                # The owner's standing consent replaces the per-session --allow-download.
+                downloads = config.automatic_download if no_download is None else not no_download
+                held = False
                 if position is None:
                     waits, scan_next_at = {}, None
                     counts["polls"] += 1
                     captures, more_captures = collect()
+                    if recovery["permitted"] != downloads or monotonic() >= recovery["next"]:
+                        try:
+                            found = acquisition.recover(config, permitted=downloads)
+                        except sqlite3.OperationalError as exc:
+                            if exc.sqlite_errorcode & 0xFF not in {
+                                sqlite3.SQLITE_BUSY,
+                                sqlite3.SQLITE_LOCKED,
+                            }:
+                                raise
+                        else:
+                            recovery.update(
+                                permitted=downloads, next=monotonic() + RECOVERY_SECONDS
+                            )
+                            if found:
+                                emit("acquisition_checked", acquisition=found)
                     collect_remote(
                         remote_executor,
                         "telegram",
@@ -391,7 +446,7 @@ def watch(
                         observer,
                         instant=scan_started,
                         after=position,
-                        no_download=no_download,
+                        no_download=not downloads,
                         write_note=write_note,
                     )
                 except sqlite3.OperationalError as exc:
@@ -447,13 +502,20 @@ def watch(
                         }
                     return admit(config, observer, ev, write_note=write_note)
 
+                if candidate is not None and downloads and not reason():
+                    link, hold = _prepare_link(config, candidate["source_id"], link_failures)
+                    if link:
+                        emit("link_checked", source_id=candidate["source_id"], reason_code=link)
+                    if hold:
+                        # The job runs once its address is known, so its media can be acquired.
+                        candidate, held = None, True
                 if candidate is not None and not reason():
                     try:
                         run = queue_worker.run_queue(
                             config,
                             job_id=candidate["job_id"],
                             owner_id=monitor_id,
-                            no_download=no_download,
+                            no_download=not downloads,
                             write_note=write_note,
                             unattended=True,
                             admit=admit_current,
@@ -494,6 +556,9 @@ def watch(
                             outcome=attempt["outcome"],
                             reused_stages=attempt["reused_stages"],
                         )
+                        if attempt["outcome"] in queue_service.UNRESOLVED_OUTCOMES:
+                            # Report at once a capture that now waits for download permission.
+                            recovery["next"] = 0.0
                         backoff = config.watch.poll_seconds
                         continue
 
@@ -501,7 +566,13 @@ def watch(
                     break
                 if more_captures and candidate is None:
                     continue
-                if exit_when_idle and plan is not None and candidate is None and not remote_passes:
+                if (
+                    exit_when_idle
+                    and plan is not None
+                    and candidate is None
+                    and not remote_passes
+                    and not held
+                ):
                     stop_reason = "no_runnable_work"
                     break
                 next_at = plan["next_eligible_at"] if plan else None
@@ -532,6 +603,8 @@ def watch(
                     delay = min(delay, config.watch.resource_seconds)
                 if remote_passes:
                     delay = min(delay, config.watch.poll_seconds)
+                if held:
+                    delay = min(delay, config.pace_seconds)
                 for due in next_remote_poll.values():
                     if due > monotonic():
                         delay = min(delay, due - monotonic())

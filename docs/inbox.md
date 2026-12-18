@@ -50,7 +50,7 @@ The reply names one of three actions:
 | --- | --- |
 | `created_job` | New work is queued |
 | `reused_active_job` | The same source already has a waiting or running job of this kind |
-| `already_completed` | An earlier job is finished, also if it ended with `needs_review` or `incomplete`. Use `--reprocess` to run it again |
+| `already_completed` | An earlier job settled the source: knowledge, `irrelevant`, or your irrelevant decision. A job that ended with `needs_review` or `incomplete` does not count, so a new submission queues new work. Use `--reprocess` to run a settled source again |
 
 ### One source, one identity
 
@@ -90,7 +90,7 @@ Canceling a running job asks the worker to stop at the next safe point. Knowledg
 | Runs | A limited batch, then exits | Until you stop it or a limit is reached |
 | New submissions | Not waited for | Picked up at the next poll |
 | External providers | Only with `--authorize-external` for that run | Never |
-| Media downloads | Allowed unless you pass `--no-download` | Only with `--allow-download` |
+| Media downloads | Allowed unless you pass `--no-download` | With `--allow-download`, or when `media.automatic_download` is on and the session has no `--no-download` |
 | Resource thresholds and processing window | Not applied | Applied |
 
 Both process one job at a time, and only one of them can work in a workspace at once. AKB does not start either one automatically. Starting the monitor at login is planned for a later release.

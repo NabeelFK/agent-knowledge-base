@@ -136,7 +136,7 @@ Error categories separate the next step: `owner_action` (for example `reconcilia
 
 ## Configuration, reassessment, and limits
 
-- `akb_get_config` redacts all sensitive, filesystem, and external-access settings (`paths.*`, `tools.*`, `whisper.model`, `whisper.sha256`, `ollama.endpoint`, `media.pace_seconds`, `ocr.python`, `ocr.*_dir`, `retention.*`).
+- `akb_get_config` redacts all sensitive, filesystem, and external-access settings (`paths.*`, `tools.*`, `whisper.model`, `whisper.sha256`, `ollama.endpoint`, `media.pace_seconds`, `media.automatic_download`, `ocr.python`, `ocr.*_dir`, `retention.*`).
 - `akb_preview_config_update` flags sensitive settings as `approval_required: true, applicable: false, authorization: "local_administration"` without probing paths. `akb_update_config` rejects sensitive settings (`sensitive_configuration`) and unknown keys such as `permissions.*` (`unknown_setting`). Changing `intelligence.scope` does not delete knowledge, clear manual overrides, download media, or start reassessment.
 - `akb_plan_reassessment` runs offline without calling any model. `akb_execute_reassessment` and `akb_resume_reassessment` require `reassessment.execute`, `intelligence.local`, and `evidence.read`, enforce loopback-only Ollama endpoints and non-cloud models, and never download media or run OCR/transcription.
 - All policy limits apply (`results`, `members`, `reassessment`, `import_bytes`, `evidence_bytes`, `visual_bytes`, `response_bytes`, `local_timeout`, and the 3 MiB gateway JSON request ceiling).

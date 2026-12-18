@@ -73,25 +73,27 @@ A capture does not raise the priority of waiting work. It also does not restart 
 
 ## Videos from Instagram and TikTok
 
-AKB accepts a video link without downloading anything. The link contains no caption, so AKB cannot tell whether the video fits your topics. Its first job therefore ends with `needs_review`, even if the monitor may download. A note in the capture does not change this.
+AKB accepts a video link without downloading anything. A shared link usually has no caption, so only the video can show whether it fits your topics. AKB downloads it only with your permission:
 
-To process such a video:
+- Once for all monitor sessions: `akb config set media.automatic_download true`. It is off by default.
+- For one monitor session: `akb queue watch --allow-download`. `--no-download` keeps a session local even when the setting is on.
+- `akb queue run` downloads unless you pass `--no-download`.
 
-```text
-akb sources list --status review
-akb relevance relevant <source-id>
-akb inbox add --source-id <source-id> --reprocess
-akb queue watch --allow-download
-```
+Downloads need yt-dlp, FFmpeg and a speech model, and keep the pacing of `media.pace_seconds`. [Setup](../README.md)
 
-The last three commands are all necessary. The decision alone does not start the job again, and `--allow-download` applies only to that monitor session. `akb queue run` downloads without the option. Downloads need yt-dlp, FFmpeg and a speech model. [Setup](../README.md)
+With permission, a video without a caption is processed like this:
 
-- If you mark the link before its first job starts, you do not need `--reprocess`.
-- Sharing the link again adds a submission, but it does not start a job that ended with `needs_review`. Nothing is lost. The steps above still work.
-- If the job runs without download permission after your decision, it ends as `incomplete`. Queue it again with `--reprocess`.
-- TikTok links work the same way. A short link such as `vm.tiktok.com/...` also needs its real address first: `akb sources resolve <source-id>`.
+1. AKB downloads the video and extracts its transcript and, when OCR is on, the text on screen.
+2. That text goes through the same topic check as a caption. Sharing a video does not make it relevant.
+3. A video that fits your topics becomes knowledge and is searchable. A video outside them becomes `irrelevant`, is kept as such and is not processed again when you share it again. When the check cannot decide, the source waits in review, as before.
 
-Processing every captured video automatically, after you allow it once, is planned.
+Without permission, the job ends with `needs_review` and the flag `media_download_not_permitted`. Nothing is lost. When you turn on `media.automatic_download`, the running monitor queues such earlier captures again by itself, in batches of 20, and processes them. While the setting is off, the monitor reports how many captures wait for it (`waiting_for_download_permission`).
+
+- A TikTok short link such as `vm.tiktok.com/...` is resolved to its real address before its first job, with the same pacing, when the monitor may download. If that fails, the job records `source_identity_unresolved` and downloads nothing. A short link that already has a result cannot be resolved automatically. See [A short link cannot be resolved](recovery.md#a-short-link-cannot-be-resolved).
+- A download that the platform refuses is recorded (`access_unavailable` or `video_missing`) and not tried again by itself. A temporary failure, such as a rate limit, waits and retries like any other job.
+- You can still decide yourself: `akb relevance relevant <source-id>` or `irrelevant`, then `akb inbox add --source-id <source-id> --reprocess`.
+- Sharing a video again that is still in review queues one new job. Results that the earlier job stored, such as the download and transcript, are reused.
+- Permission to download never permits an external AI provider. Captures held by Telegram stay outside this processing.
 
 ## Fix a capture that does not arrive
 

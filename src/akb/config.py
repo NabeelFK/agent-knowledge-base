@@ -161,6 +161,8 @@ class Config:
     gpu: bool = False
     frame_rate: float = 1.0
     pace_seconds: float = 3.0
+    # The owner's standing consent for the queue monitor to download supported videos.
+    automatic_download: bool = False
     ffmpeg: str = "ffmpeg"
     ffprobe: str = "ffprobe"
     yt_dlp: str = "yt-dlp"

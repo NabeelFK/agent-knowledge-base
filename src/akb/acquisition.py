@@ -1,0 +1,160 @@
+"""Automatic media acquisition for captured videos, once the owner has permitted downloads.
+
+The queue monitor uses these helpers. They reuse the existing queue, short-link resolution and
+request pacing. Nothing here downloads media: the pipeline does that inside a normal job.
+"""
+
+import json
+import sqlite3
+import time
+
+from akb import ingestion, queue_service, records
+from akb.config import Config
+from akb.errors import AKBError, RequestError
+from akb.intelligence.pipeline import downloadable_video
+from akb.paths import LockBusy, managed_child
+from akb.processing import defer_requests, next_request, published
+from akb.storage import database, processor_lock, queued
+
+# Earlier captures queued again in one pass. The rest follow in later passes.
+RECOVERY_BATCH = 20
+# A result with one of these flags already tried to obtain the media and could not.
+ACQUISITION_FAILED = frozenset(
+    {"access_unavailable", "video_missing", "media_type_unsupported", "source_identity_unresolved"}
+)
+
+
+def media_present(config: Config, source_id: str) -> bool:
+    return (
+        managed_child(records.job_path(config, source_id), "media").is_dir()
+        or published(config.workspace, source_id).is_dir()
+    )
+
+
+def recoverable(config: Config, post: dict, record: dict | None) -> bool:
+    """Whether a finished but unsettled result lacked only the permission to download.
+
+    Results written before automatic acquisition existed carry no explicit flag. A video
+    without a caption was left for review, and a video whose detail is in the media was left
+    without it. A result that attempted the download is never queued again by this rule.
+    """
+    if record is None or record.get("status") not in queue_service.UNRESOLVED_OUTCOMES:
+        return False
+    if not downloadable_video(post) or media_present(config, post["id"]):
+        return False
+    flags = set(record.get("review_flags") or ())
+    if "media_download_not_permitted" in flags:
+        return True
+    if flags & ACQUISITION_FAILED:
+        return False
+    if "media_evidence_unavailable" in flags:
+        return True
+    captioned = any(text.strip() for text in post.get("captions_original") or ())
+    return not captioned and "caption_routing_unconfirmed" in flags
+
+
+def _unsettled_videos(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Video sources whose latest extraction job finished unsettled and that have no active job."""
+    active = ", ".join(f"'{state}'" for state in sorted(queue_service.ACTIVE_STATES))
+    unresolved = ", ".join(f"'{name}'" for name in queue_service.UNRESOLVED_OUTCOMES)
+    return conn.execute(
+        f"""SELECT j.source_id, s.payload FROM processing_jobs AS j
+        JOIN sources AS s ON s.id = j.source_id
+        WHERE j.job_type = 'extract' AND j.state = 'completed'
+          AND j.outcome_summary IN ({unresolved})
+          AND json_extract(s.payload, '$.platform') IN ('instagram', 'tiktok')
+          AND json_extract(s.payload, '$.kind') IN ('reel', 'video')
+          AND j.id = (
+            SELECT k.id FROM processing_jobs AS k
+            WHERE k.source_id = j.source_id AND k.job_type = 'extract'
+            ORDER BY k.created_at DESC, k.rowid DESC LIMIT 1)
+          AND NOT EXISTS (
+            SELECT 1 FROM processing_jobs AS a
+            WHERE a.source_id = j.source_id AND a.state IN ({active}))
+        ORDER BY j.updated_at, j.id"""
+    ).fetchall()
+
+
+def _candidates(conn: sqlite3.Connection, config: Config) -> list[str]:
+    found = []
+    for row in _unsettled_videos(conn):
+        key = row["source_id"]
+        decision = records.decision_for(conn, key)
+        if decision is not None and decision["decision"] == "irrelevant":
+            continue
+        try:
+            record = records.current_record(records.job_path(config, key))
+        except (AKBError, OSError):
+            continue
+        if recoverable(config, json.loads(row["payload"]), record):
+            found.append(key)
+    return found
+
+
+def recover(config: Config, *, permitted: bool) -> dict:
+    """Queue earlier captures that stopped only for lack of download permission.
+
+    Without permission, only count them, so that the monitor can say why they wait.
+    """
+    if not config.database.exists():
+        return {}
+    if not permitted:
+        with database(config.database, readonly=True, timeout=0.25) as conn:
+            if not queued(conn):
+                return {}
+            waiting = len(_candidates(conn, config))
+        return {"waiting_for_download_permission": waiting} if waiting else {}
+    requeued, codes = 0, set()
+    with database(config.database, timeout=0.25) as conn:
+        if not queued(conn):
+            return {}
+        for key in _candidates(conn, config)[:RECOVERY_BATCH]:
+            try:
+                result = queue_service.enqueue_job(
+                    conn, config, key, job_type="extract", requested_operation="extract"
+                )
+            except RequestError as exc:
+                # An uncertain earlier job holds the source until the owner reconciles it.
+                codes.add(exc.code)
+                continue
+            requeued += result["action"] == "created_job"
+    details = {"requeued": requeued} if requeued else {}
+    if codes:
+        details["reason_codes"] = sorted(codes)
+    return details
+
+
+def resolve_link(config: Config, source_id: str) -> str:
+    """Resolve the TikTok short link of a queued source before its first job runs.
+
+    Returns not_needed, resolved, wait (pacing, lock or database), or the error code of a
+    resolution that failed. The request keeps the pacing that media downloads use.
+    """
+    try:
+        with (
+            processor_lock(config.workspace),
+            database(config.database, timeout=0.25) as conn,
+        ):
+            row = conn.execute("SELECT payload FROM sources WHERE id = ?", (source_id,)).fetchone()
+            if row is None:
+                return "not_needed"
+            post = json.loads(row["payload"])
+            if post.get("platform") != "tiktok" or post.get("identity_resolved", True):
+                return "not_needed"
+            if next_request(conn) > time.time():
+                return "wait"
+            defer_requests(conn, time.time() + config.pace_seconds)
+            try:
+                ingestion.resolve_source(conn, source_id, workspace=config.workspace)
+            except RequestError as exc:
+                return exc.code
+            return "resolved"
+    except LockBusy:
+        return "wait"
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in {
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        }:
+            raise
+        return "wait"

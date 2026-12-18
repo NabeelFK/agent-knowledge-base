@@ -196,6 +196,15 @@ SETTINGS = MappingProxyType(
         "media.frame_rate": number(
             "Sampled frames per second.", _core.frame_rate, 0.01, 10, types=NUMERIC
         ),
+        "media.automatic_download": boolean(
+            "Let the queue monitor download supported Instagram and TikTok videos without "
+            "--allow-download, including captionless ones whose relevance needs the video.",
+            _core.automatic_download,
+            sensitive=True,
+            external_access=True,
+            affects_processing=False,
+            setup="Install yt-dlp and FFmpeg. Downloads keep the configured pacing.",
+        ),
         "media.pace_seconds": number(
             "Minimum delay between downloader operations.",
             _core.pace_seconds,

@@ -23,12 +23,12 @@ from unittest.mock import patch
 from test_queue_watch import Clock as FixedClock
 from test_queue_worker import _cfg, _FakeClient, _synthesis_reply
 
-from akb import capture, cli, inbox, queue_watch, records, retrieval
+from akb import capture, cli, inbox, ingestion, queue_watch, records, retrieval
 from akb.agent_operations import scoped_config
 from akb.agent_queue import SUBMISSION_FIELDS
 from akb.capture_cli import describe
 from akb.config import CaptureConfig, load_config
-from akb.errors import RequestError
+from akb.errors import ProcessingError, RequestError
 from akb.intelligence import pipeline
 from akb.paths import LockBusy, file_lock
 from akb.storage import database
@@ -1008,6 +1008,18 @@ class MonitorTests(Case):
         self.assertEqual({job["attempts"] for job in self.jobs()}, {0})
 
 
+class _SchemaClient(_FakeClient):
+    """Answer the topic check and synthesis by the schema that each request carries."""
+
+    def __init__(self, topic: dict, synthesis: dict):
+        super().__init__([])
+        self.answers = (topic, synthesis)
+
+    def chat(self, prompt, payload, schema, **options) -> dict:
+        self.calls += 1
+        return dict(self.answers[0 if "subject" in schema.get("properties", {}) else 1])
+
+
 class SocialMediaTests(Case):
     """Captured video links through the real monitor. Only the download itself is replaced."""
 
@@ -1016,6 +1028,10 @@ class SocialMediaTests(Case):
     def setUp(self):
         super().setUp()
         self.downloads = []
+        self.topic = "software development"
+
+    def redirect(self, url, *, allowed_hosts):
+        raise AssertionError("A short link was resolved without a synthetic redirect.")
 
     def fetch(self, config, post, mode, tools, conn, *, destination):
         self.downloads.append(post["id"])
@@ -1030,28 +1046,36 @@ class SocialMediaTests(Case):
         )
         return destination
 
-    def watch(self, *, downloads):
-        """Run one monitor session and return the sources it downloaded and the last outcome."""
+    def watch(self, *, downloads, config=None, reload_config=None):
+        """Run one monitor session and return the sources it downloaded and the last outcome.
+
+        The model first answers the topic check of a captionless video, then any synthesis.
+        """
         self.downloads, events, clock = [], [], Clock()
+        self.events = events
         reply = _synthesis_reply(TEXT)
         reply["summary"][0]["evidence_id"] = "speech-1"
+        topic = {"subject": "Spring animation timing", "topic": self.topic}
         with (
             patch.object(pipeline, "media_tools"),
             patch.object(pipeline, "process_one", side_effect=self.fetch),
             patch.object(pipeline, "release_models"),
             patch.object(pipeline, "cached_speech", return_value=TEXT),
             patch.object(pipeline, "frame_evidence", return_value=([], [], None)),
+            patch.object(ingestion, "safe_resolve_redirect", side_effect=self.redirect),
             patch.object(socket.socket, "connect", side_effect=AssertionError("network")),
+            patch.object(socket, "getaddrinfo", side_effect=AssertionError("lookup")),
         ):
             queue_watch.watch(
-                self.cfg,
-                no_download=not downloads,
+                config or self.cfg,
+                reload_config=reload_config,
+                no_download=None if downloads is None else not downloads,
                 exit_when_idle=True,
                 on_event=events.append,
                 utcnow=clock.now,
                 monotonic=clock.monotonic,
                 wait=clock.wait,
-                client_factory=lambda *_: _FakeClient([reply] * 4),
+                client_factory=lambda *_: _SchemaClient(topic, reply),
             )
         outcomes = [event["outcome"] for event in events if event["state"] == "settled"]
         return len(self.downloads), outcomes
@@ -1075,24 +1099,37 @@ class SocialMediaTests(Case):
         self.assertEqual(self.jobs()[0]["state"], "queued")
         return self.rows()[0]["source_id"]
 
-    def test_allowing_downloads_alone_does_not_process_a_bare_link(self):
+    def test_allowed_downloads_supply_the_evidence_of_a_bare_link(self):
         for link in self.LINKS:
             with self.subTest(link=link):
-                key = self.fresh(link, note="Why I saved this spring animation")
-                self.assertEqual(self.watch(downloads=True), (0, ["needs_review"]))
-                # Another share is recorded, but does not start the finished job again.
+                self.fresh(link, note="Why I saved this spring animation")
+                # Without a caption the video itself decides relevance, without the reader.
+                self.assertEqual(self.watch(downloads=True), (1, ["knowledge_extracted"]))
+                self.assertEqual(self.found(), 1)
+                # Another share is recorded, but a settled source is neither downloaded nor run.
                 self.put(url=link)
                 self.assertEqual(self.watch(downloads=True), (0, []))
                 self.assertEqual((len(self.rows()), len(self.jobs())), (2, 1))
-                # The decision alone does not queue work either.
-                self.mark_relevant(key)
+
+    def test_downloaded_evidence_outside_the_topics_is_irrelevant_and_not_repeated(self):
+        self.topic = "none of these"
+        long_text = "Our family trip to the coast had sunny weather, quiet beaches and fresh food."
+        for link in self.LINKS:
+            with (
+                self.subTest(link=link),
+                patch.object(pipeline, "cached_speech", return_value=long_text),
+            ):
+                self.fresh(link)
+                self.assertEqual(self.watch(downloads=True), (1, ["irrelevant"]))
+                self.put(url=link)
                 self.assertEqual(self.watch(downloads=True), (0, []))
+                self.assertEqual(self.found(), 0)
 
     def test_a_reviewed_link_is_processed_after_it_is_queued_again(self):
         for link in self.LINKS:
             with self.subTest(link=link):
                 key = self.fresh(link)
-                self.watch(downloads=True)
+                self.assertEqual(self.watch(downloads=False), (0, ["needs_review"]))
                 self.mark_relevant(key)
                 self.again(key)
                 # Without consent nothing is downloaded, and the source stays recoverable.
@@ -1113,6 +1150,91 @@ class SocialMediaTests(Case):
                 self.assertEqual(self.watch(downloads=True), (1, ["knowledge_extracted"]))
                 self.assertEqual((len(self.jobs()), self.found()), (1, 1))
 
+    def acquisition_events(self):
+        return [e["acquisition"] for e in self.events if e["state"] == "acquisition_checked"]
+
+    def flags(self):
+        with database(self.cfg.database, readonly=True) as conn:
+            key = conn.execute("SELECT id FROM sources").fetchone()[0]
+        return records.current_record(records.job_path(self.cfg, key))["review_flags"]
+
+    def test_the_standing_setting_permits_downloads_and_a_session_flag_overrides_it(self):
+        automatic = replace(self.cfg, automatic_download=True)
+        self.fresh(REEL)
+        # An explicit --no-download keeps this session local.
+        self.assertEqual(self.watch(downloads=False, config=automatic), (0, ["needs_review"]))
+        self.assertIn("media_download_not_permitted", self.flags())
+        self.fresh(REEL)
+        self.assertEqual(self.watch(downloads=None, config=automatic), (1, ["knowledge_extracted"]))
+        # Without the setting, a monitor without a flag downloads nothing.
+        self.fresh(REEL)
+        self.assertEqual(self.watch(downloads=None), (0, ["needs_review"]))
+
+    def test_enabling_the_setting_recovers_earlier_captures_once(self):
+        automatic = replace(self.cfg, automatic_download=True)
+        for link in self.LINKS:
+            with self.subTest(link=link):
+                self.fresh(link)
+                self.assertEqual(self.watch(downloads=None), (0, ["needs_review"]))
+                # The monitor says why the capture waits instead of leaving it silently.
+                self.assertEqual(
+                    self.acquisition_events(), [{"waiting_for_download_permission": 1}]
+                )
+                self.assertEqual(
+                    self.watch(downloads=None, config=automatic), (1, ["knowledge_extracted"])
+                )
+                self.assertEqual(self.acquisition_events(), [{"requeued": 1}])
+                self.assertEqual((len(self.jobs()), self.found()), (2, 1))
+                # A settled source is never queued again by the recovery.
+                self.assertEqual(self.watch(downloads=None, config=automatic), (0, []))
+                self.assertEqual(self.acquisition_events(), [])
+
+    def test_enabling_the_setting_in_a_running_monitor_adds_no_duplicate_work(self):
+        automatic = replace(self.cfg, automatic_download=True)
+        self.fresh(REEL)
+        self.put(url=REEL, note="shared twice")
+        scans = []
+
+        def reload_config():
+            # The owner turns the setting on after the first job of this session has settled.
+            scans.append(None)
+            return automatic if len(scans) > 1 else self.cfg
+
+        downloads, outcomes = self.watch(downloads=None, reload_config=reload_config)
+        self.assertEqual(downloads, 1)
+        self.assertEqual(outcomes, ["needs_review", "knowledge_extracted"])
+        self.assertEqual(self.acquisition_events()[-1], {"requeued": 1})
+        self.assertEqual([j["state"] for j in self.jobs()], ["completed", "completed"])
+        self.assertEqual(self.found(), 1)
+
+    def test_a_refused_download_is_recorded_and_not_queued_again(self):
+        automatic = replace(self.cfg, automatic_download=True)
+
+        def refused(config, post, mode, tools, conn, *, destination):
+            self.downloads.append(post["id"])
+            raise ProcessingError("access_unavailable")
+
+        self.fetch = refused
+        self.fresh(REEL)
+        self.assertEqual(self.watch(downloads=None, config=automatic), (1, ["needs_review"]))
+        self.assertTrue({"access_unavailable", "media_evidence_unavailable"} <= set(self.flags()))
+        self.assertEqual(self.watch(downloads=None, config=automatic), (0, []))
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_a_temporary_download_failure_keeps_the_job_for_a_retry(self):
+        def limited(config, post, mode, tools, conn, *, destination):
+            self.downloads.append(post["id"])
+            raise ProcessingError("rate_limited", retryable=True)
+
+        self.fetch = limited
+        self.fresh(REEL)
+        self.watch(downloads=True)
+        settled = [e for e in self.events if e["state"] == "settled"]
+        self.assertEqual([e["job_state"] for e in settled], ["retry_wait"])
+        self.assertEqual([j["state"] for j in self.jobs()], ["retry_wait"])
+        with database(self.cfg.database, readonly=True) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM records").fetchone()[0], 0)
+
     def test_sources_of_every_platform_are_listed_and_indexed(self):
         for link, creator in (
             (self.LINKS[1], "maker"),
@@ -1131,7 +1253,36 @@ class SocialMediaTests(Case):
 
     def test_a_tiktok_short_link_needs_its_real_address_first(self):
         self.mark_relevant(self.fresh("https://vm.tiktok.com/ZMabc123/"))
-        self.assertEqual(self.watch(downloads=True), (0, ["incomplete"]))
+        # Without download permission the monitor resolves nothing and downloads nothing.
+        self.assertEqual(self.watch(downloads=False), (0, ["incomplete"]))
+
+    def test_allowed_downloads_resolve_a_new_short_link_before_its_job(self):
+        target = self.LINKS[1]
+        self.redirect = lambda url, *, allowed_hosts: (target, [url])
+        self.fresh("https://vm.tiktok.com/ZMabc123/")
+        self.assertEqual(self.watch(downloads=True), (1, ["knowledge_extracted"]))
+        checked = [e["reason_code"] for e in self.events if e["state"] == "link_checked"]
+        self.assertEqual(checked, ["link_resolved"])
+        with database(self.cfg.database, readonly=True) as conn:
+            sources = [row[0] for row in conn.execute("SELECT id FROM sources")]
+            moved = {row[0] for row in conn.execute("SELECT source_id FROM processing_jobs")}
+        self.assertEqual(len(sources), 1)
+        self.assertTrue(sources[0].startswith("tiktok-"))
+        self.assertEqual(moved, set(sources))
+
+    def test_a_short_link_that_cannot_be_resolved_is_reported_and_not_downloaded(self):
+        def refuse(url, *, allowed_hosts):
+            raise RequestError("Redirect left the allowed hosts.", "unsupported_url")
+
+        self.redirect = refuse
+        self.fresh("https://vm.tiktok.com/ZMabc123/")
+        self.assertEqual(self.watch(downloads=True), (0, ["needs_review"]))
+        checked = [e["reason_code"] for e in self.events if e["state"] == "link_checked"]
+        self.assertEqual(checked, ["unsupported_url"])
+        with database(self.cfg.database, readonly=True) as conn:
+            key = conn.execute("SELECT id FROM sources").fetchone()[0]
+        flags = records.current_record(records.job_path(self.cfg, key))["review_flags"]
+        self.assertIn("source_identity_unresolved", flags)
 
 
 class CommandTests(Case):

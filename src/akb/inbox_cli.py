@@ -199,15 +199,18 @@ def add_inbox_parsers(commands) -> None:
     q_watch.add_argument("--write-note", action="store_true", help="Write configured vault notes")
     downloads = q_watch.add_mutually_exclusive_group()
     downloads.add_argument(
-        "--allow-download", action="store_true", help="Permit supported media downloads"
+        "--allow-download",
+        action="store_true",
+        default=None,
+        help="Permit supported media downloads in this session",
     )
     downloads.add_argument(
         "--no-download",
         action="store_false",
         dest="allow_download",
-        help="Use local media only (default)",
+        default=None,
+        help="Use local media only in this session, even with media.automatic_download",
     )
-    q_watch.set_defaults(allow_download=False)
     q_monitor = q_actions.add_parser(
         "monitor-status", help="Check whether a foreground monitor holds the workspace session lock"
     )
@@ -316,6 +319,11 @@ def inbox_command(config: Config, args: argparse.Namespace) -> int:
         return 0
 
 
+def _downloads(config: Config, args: argparse.Namespace) -> bool:
+    """A session flag wins. Without one, the owner's standing setting decides."""
+    return config.automatic_download if args.allow_download is None else args.allow_download
+
+
 def watch_command(config: Config, args: argparse.Namespace) -> int:
     if args.write_note and config.vault is None:
         raise RequestError("Configure a vault before requesting --write-note.")
@@ -324,7 +332,7 @@ def watch_command(config: Config, args: argparse.Namespace) -> int:
             config,
             ResourceObserver(),
             instant=datetime.now(timezone.utc),
-            no_download=not args.allow_download,
+            no_download=not _downloads(config, args),
             write_note=args.write_note,
             max_selected=config.inbox.max_schedule_inspect,
         )
@@ -379,7 +387,8 @@ def watch_command(config: Config, args: argparse.Namespace) -> int:
             max_jobs=args.max_jobs,
             max_runtime_seconds=args.max_runtime_seconds,
             exit_when_idle=args.exit_when_idle,
-            no_download=not args.allow_download,
+            # None follows media.automatic_download, which the monitor reads on every scan.
+            no_download=None if args.allow_download is None else not args.allow_download,
             write_note=args.write_note,
             on_event=on_event,
         )

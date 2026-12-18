@@ -34,6 +34,8 @@ If a request was recorded but its result was not, or a worker disappeared, `queu
 
 `capture.py` reads versioned JSON files from one configured folder and calls the same inbox functions as the CLI. The submission ID is derived from the capture ID. Its uniqueness in `inbox_submissions` is checked in the transaction that stores the submission, so a repeated file cannot add work. A digest of the whole capture is kept with the source's history and exposes a reused ID.
 
+A video without a caption has no evidence for its relevance. When downloads are permitted, the pipeline acquires the media first and runs the same topic check on its transcript and on-screen text. Without permission the result records `media_download_not_permitted`. A job that ends with `needs_review` or `incomplete` has finished, but it has not settled its source, so a later submission or the monitor's recovery can queue new work for it.
+
 A cut JSON object cannot be parsed, and an attachment carries its checksum. AKB therefore recognizes complete files by their content and needs no waiting time. The folder is changed only after the database commit. One lock per workspace keeps two scans apart.
 
 Files were chosen over a network receiver, because a folder needs no open port, pairing or firewall rule, and files wait there while AKB is not running. The format does not depend on the folder, so another transport can deliver the same object.
@@ -115,6 +117,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `discord_cli.py` | Offline legacy maintenance for the retired Discord capture |
 | `scheduler.py`, `queue_worker.py` | Job selection, cooldowns, execution, stage records and recovery |
 | `queue_watch.py`, `watch_resources.py`, `process_control.py` | Foreground monitor, resource checks and owned child processes |
+| `acquisition.py` | Automatic media acquisition for the monitor: short links resolved before a job, and earlier captures queued again once downloads are permitted |
 | `queue_contracts.py`, `agent_queue.py` | One definition of each agent inbox and queue operation, and the adapters that call the owner's queue services |
 | `mcp_tools.py`, `mcp_server.py` | Optional local stdio MCP server, tool schemas, and gateway dispatch |
 | `skill_assets.py`, `skills/akb/` | Packaged portable agent skill (`SKILL.md`) and progressive reference guides |

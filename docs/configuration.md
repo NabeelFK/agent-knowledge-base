@@ -64,6 +64,7 @@ An actual write uses a directory-local lock, checks the file again and publishes
 
 - `[media].frame_rate` accepts 0.01 to 10 frames per second. The default is 1 and frames retain the decoded video dimensions.
 - `[media].pace_seconds` accepts 2 to 300 seconds between downloader operations. The default is 3.
+- `[media].automatic_download` is your standing permission for `akb queue watch` to download supported Instagram and TikTok videos, including videos without a caption whose relevance needs the video, and to resolve TikTok short links. The default is false. A session's `--allow-download` or `--no-download` overrides it. It never permits an external AI provider, and agents cannot change it. [Captured videos](capture.md#videos-from-instagram-and-tiktok)
 - `[tools]` selects trusted executables by name or path. Name lookup uses absolute PATH directories. Use an absolute executable path if a Windows package alias cannot launch. AKB uses native executable files on Windows.
 - `[whisper].language` defaults to `en`. Use a verified multilingual GGML model and set `multilingual = true` to enable `language = "auto"` or a supported language code. AKB checks language mode against known English-only weights and relies on local configuration to identify custom multilingual weights.
 - `[whisper].gpu` defaults to false. Set it to true only with a compatible whisper.cpp/FFmpeg build and hardware.
