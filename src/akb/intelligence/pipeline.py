@@ -4,6 +4,7 @@ import re
 import sqlite3
 import tempfile
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
@@ -13,6 +14,7 @@ from pathlib import Path
 from akb.config import Config
 from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, ProcessingError
+from akb.importers.instagram import DM_GATE
 from akb.intelligence.candidates import (
     candidate_resources,
     extract_candidates,
@@ -21,6 +23,8 @@ from akb.intelligence.candidates import (
 )
 from akb.intelligence.evidence import (
     EXTRACT_PROMPT,
+    INSIGHT_PROMPT,
+    INSIGHT_SCHEMA,
     KNOWLEDGE_SCHEMA,
     OFF_TOPIC,
     ROUTE_PROMPT,
@@ -49,11 +53,19 @@ from akb.intelligence.preparation import (
     technical_frames,
     visual_added_value,
 )
-from akb.intelligence.presentation import descriptive_title, grounded_title
+from akb.intelligence.presentation import descriptive_title, grounded_title, valid_title
 from akb.intelligence.providers import ProviderRouter
 from akb.intelligence.spans import BULLET, display_text, match_key
 from akb.intelligence.visuals import choose, plain_words, retain
-from akb.media import check_tool, transcribe_audio
+from akb.media import (
+    PUBLISHED,
+    check_tool,
+    executable,
+    fetch_published,
+    published_metadata,
+    scene_changes,
+    transcribe_audio,
+)
 from akb.models import SMALL_EN, configured_model, configured_model_path
 from akb.paths import SOURCE_ID, managed_child, managed_file, source_key
 from akb.process_control import cancellation_check
@@ -78,6 +90,7 @@ from akb.records import (
     read_record,
     save_record,
 )
+from akb.storage import json_text, now
 
 SCHEMA_VERSION = 2
 LABELED = re.compile(r"[^:\r\n]{2,65}:\s+\S")
@@ -208,6 +221,8 @@ def obtain_media(
         if directory.exists() and completed_artifact(directory, post["id"]):
             mode = read_record(managed_child(directory, "source.json"))["extraction"]["mode"]
             if mode != "captions-only":
+                if not offline:
+                    refresh_published(config, post, directory, conn)
                 return directory
     if offline:
         return None
@@ -227,6 +242,63 @@ def obtain_media(
     if audio.is_file():
         cached_speech(config, job, audio, progress)
     return media
+
+
+def refresh_published(config: Config, post: dict, media: Path, conn: sqlite3.Connection) -> None:
+    """Ask once for the publisher's metadata of media that AKB downloaded before recording it."""
+    target = managed_child(media, PUBLISHED)
+    if target.exists() or (post.get("captions_original") and post.get("creator")):
+        return
+    if next_request(conn) > time.time():
+        return
+    try:
+        tool, ffmpeg = executable(config.yt_dlp), executable(config.ffmpeg)
+    except AKBError:
+        return
+    stage = managed_child(config.workspace, "staging")
+    stage.mkdir(exist_ok=True)
+    defer_requests(conn, time.time() + config.pace_seconds)
+    with tempfile.TemporaryDirectory(prefix="item-", dir=stage) as folder:
+        found = fetch_published(tool, ffmpeg, post["url"], Path(folder))
+    defer_requests(conn, time.time() + config.pace_seconds)
+    if found:
+        save_record(target, found)
+
+
+def apply_published(conn, post: dict, media: Path, evidence: list, flags: set) -> None:
+    """Fill a missing creator, caption and hashtags from the publisher's metadata.
+
+    The stored source keeps them, so search, notes and agents see the same values. Anything the
+    source already had, such as an export's caption, takes priority.
+    """
+    found = published_metadata(managed_child(media, PUBLISHED))
+    if not found:
+        return
+    fields = {}
+    if found["caption"] and not any(text.strip() for text in post.get("captions_original", [])):
+        fields["captions_original"] = [found["caption"]]
+        fields["captions"] = [found["caption"]]
+    if found["hashtags"] and not post.get("hashtags"):
+        fields["hashtags"] = found["hashtags"]
+    if found["creator"] and not post.get("creator"):
+        fields["creator"] = found["creator"]
+    if not fields:
+        return
+    post.update(fields)
+    if "captions_original" in fields:
+        evidence[:0] = caption_evidence(post)
+        if DM_GATE.search(found["caption"]):
+            flags.add("possible_dm_gate")
+    row = conn.execute("SELECT payload FROM sources WHERE id = ?", (post["id"],)).fetchone()
+    if row is None:
+        return
+    stored = json.loads(row["payload"])
+    stored.update({key: value for key, value in fields.items() if not stored.get(key)})
+    stored.setdefault("provenance", []).append(
+        {"origin": "publisher_metadata", "fields": sorted(fields), "acquired_at": now()}
+    )
+    with conn:
+        conn.execute("UPDATE sources SET payload = ? WHERE id = ?", (json_text(stored), post["id"]))
 
 
 def caption_evidence(post: dict) -> list[Evidence]:
@@ -773,6 +845,18 @@ def frame_evidence(config, client, timings, found, evidence, flags):
     return frames, index, result
 
 
+def picture_changes(config, frames, index) -> dict[str, float] | None:
+    """Score how much each sampled video frame differs from the previous one."""
+    if not frames or not all(frame.id.startswith("frame-") for frame in frames):
+        return None
+    try:
+        ffmpeg = executable(config.ffmpeg)
+    except AKBError:
+        return None
+    scores = scene_changes(ffmpeg, frames[0].path.parent, len(index))
+    return None if scores is None else {item["id"]: s for item, s in zip(index, scores)}
+
+
 def observe_frames(config, client, timings, frames, index, ocr, flags):
     model = (
         client.model_for("vision", vision=True)
@@ -788,7 +872,10 @@ def observe_frames(config, client, timings, frames, index, ocr, flags):
     chosen = timings.measure(
         "vision frame selection",
         lambda: technical_frames(
-            frames, (ocr or {}).get("frames", []), config.intelligence.vision_frames
+            frames,
+            (ocr or {}).get("frames", []),
+            config.intelligence.vision_frames,
+            picture_changes(config, frames, index),
         ),
     )
     for frame in chosen:
@@ -959,6 +1046,134 @@ def synthesis(config, client, timings, metadata, evidence, flags):
             labels.setdefault(words, item)
     knowledge["screen_text"] = list(labels.values())
     return knowledge
+
+
+TAG_TEXT = re.compile(r"[^a-z0-9]+")
+WEB_ADDRESS = re.compile(r"https?://\S+|\bwww\.\S+", re.I)
+
+
+def topic_tags(values: list[str]) -> list[str]:
+    """Make short Obsidian tags, such as ui-ux-design, from a topic and proposed labels."""
+    tags: list[str] = []
+    for value in values:
+        plain = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode()
+        tag = TAG_TEXT.sub("-", plain.casefold()).strip("-")[:40].strip("-")
+        if len(tag) >= 2 and not tag.isdigit() and tag != "none-of-these" and tag not in tags:
+            tags.append(tag)
+    return tags[:6]
+
+
+def insight(config, client, timings, metadata, evidence, observations, flags):
+    """Write AKB's own account of what a source teaches, naming the evidence behind each part.
+
+    The extractive record keeps the exact quotes. A statement here needs supporting evidence
+    keys, not verbatim wording. One without valid keys is kept only as AKB's own suggestion.
+    """
+    available = max(256, (config.ollama.context - config.ollama.output_tokens) * 2)
+    texts, limited = text_payload(evidence, min(config.intelligence.evidence_chars, available))
+    texts = {name: model_text(value) for name, value in texts.items()}
+    frames = {f"visual-{n}": item for n, item in enumerate(observations, 1)}
+    visual = {key: f"{item['seconds']:g}s: {item['text']}" for key, item in frames.items()}
+    if not texts and not visual:
+        return None
+    allowed = getattr(client, "optional_request_allowed", None)
+    if allowed is not None and not allowed("synthesis"):
+        # The owner's request budget covers the required steps. Synthesis waits for a new one.
+        flags.add("insight_budget_exhausted")
+        return None
+    payload = {"metadata": metadata, "text_evidence": texts, "visual_observations": visual}
+
+    def draft():
+        response = timings.request(
+            "insight inference",
+            client,
+            INSIGHT_PROMPT,
+            payload,
+            INSIGHT_SCHEMA,
+            operation="synthesis",
+        )
+        validate(response, INSIGHT_SCHEMA)
+        return response
+
+    try:
+        model = (
+            client.model_for("synthesis")
+            if isinstance(client, ProviderRouter)
+            else config.ollama.model
+        )
+        info = _check_provider(client, model, operation="synthesis")
+
+        def parts(settings):
+            return [
+                SCHEMA_VERSION,
+                INSIGHT_PROMPT,
+                INSIGHT_SCHEMA,
+                payload,
+                settings,
+                info,
+                *_provider_cache_key(client, "synthesis"),
+            ]
+
+        result = timings.cached(
+            "knowledge synthesis",
+            "insight.json",
+            inference_signatures(config, info, parts),
+            draft,
+        )
+    except AKBError:
+        flags.add("insight_unavailable")
+        return None
+    known = " ".join([*texts.values(), *visual.values()]).casefold()
+
+    def clean(text: str) -> str | None:
+        text = " ".join(text.split())
+        invented = any(address.casefold() not in known for address in WEB_ADDRESS.findall(text))
+        return None if not text or invented or polluted(text) else text
+
+    known_keys = [*texts, *frames]
+
+    def named(cited: str) -> list[str]:
+        """Find the evidence keys in one citation, such as text_evidence.caption-1: 'quote'."""
+        if cited in texts or cited in frames:
+            return [cited]
+        return [
+            key for key in known_keys if re.search(rf"(?<![\w-]){re.escape(key)}(?![\w-])", cited)
+        ]
+
+    def cite(item: dict) -> dict | None:
+        text = clean(item["text"])
+        if text is None:
+            return None
+        keys = list(dict.fromkeys(key for cited in item["evidence"] for key in named(cited)))
+        entry = {"text": text, "evidence": keys, "basis": "source" if keys else "inferred"}
+        if seen := [frames[key] for key in keys if key in frames]:
+            entry["frames"] = [{"frame_id": f["frame_id"], "seconds": f["seconds"]} for f in seen]
+            entry["verification"] = "visual_needs_review"
+        return entry
+
+    supported: dict[str, list[dict]] = {}
+    suggestions = [
+        {"text": text, "evidence": [], "basis": "inferred"}
+        for item in result["suggestions"]
+        if (text := clean(item["text"]))
+    ]
+    for field in ("takeaways", "applications"):
+        entries = [entry for item in result[field] if (entry := cite(item))]
+        supported[field] = [entry for entry in entries if entry["basis"] == "source"]
+        # A statement without valid evidence is AKB's own idea, so it is shown as one.
+        suggestions.extend(entry for entry in entries if entry["basis"] == "inferred")
+    title = clean(result["title"]) or ""
+    written = {
+        "title": title if valid_title(title, minimum=2) and len(title.split()) <= 12 else "",
+        "overview": cite(result["overview"]),
+        **supported,
+        "suggestions": suggestions[:5],
+        "tags": topic_tags(result["tags"]),
+    }
+    if not any(written[key] for key in written if key != "tags"):
+        return None
+    # The quotes cover all the text. The synthesis saw only what fitted in one request.
+    return {**written, "evidence_limited": True} if limited else written
 
 
 def complete_knowledge(knowledge, evidence, candidates, flags):
@@ -1174,6 +1389,8 @@ def extract_source(
             for_evidence=evidence_missing,
         )
     if media is not None:
+        apply_published(conn, post, media, evidence, flags)
+        metadata["hashtags"] = post["hashtags"][:20]
         earlier = managed_child(timings.job, prior["evidence"]) if prior else None
         if earlier is not None and earlier.is_file():
             # Earlier evidence replaces only the media that a cleanup removed.
@@ -1235,6 +1452,11 @@ def extract_source(
             fence()
         knowledge = synthesis(config, client, timings, metadata, evidence, flags)
         meaningful = complete_knowledge(knowledge, evidence, candidates, flags)
+        if "synthesis_retry_required" not in flags:
+            written = insight(config, client, timings, metadata, evidence, observations, flags)
+            if written is not None:
+                knowledge["synthesis"] = written
+                meaningful = meaningful or bool(written["takeaways"])
         if (
             decision == "resource_unavailable"
             and not meaningful
@@ -1358,7 +1580,10 @@ def assemble(
         "platform": post.get("platform", "instagram"),
         "source_url": post["url"],
         "creator": post.get("creator"),
-        "tags": post["hashtags"][:20],
+        "tags": post["hashtags"][:20]
+        or topic_tags(
+            [route.get("topic") or "", *(knowledge.get("synthesis") or {}).get("tags", [])]
+        ),
         "evidence": evidence,
         "extraction": extraction,
         "routing": route,

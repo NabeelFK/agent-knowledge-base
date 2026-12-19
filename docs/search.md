@@ -107,7 +107,7 @@ akb visuals list <source-id>
 akb visuals get <visual-id>
 ```
 
-`akb get` shows statements with the ID of their evidence, resources, frames and a list of known limitations. `--content` adds the text of an imported file.
+`akb get` shows AKB's synthesis and the exact statements, each with the IDs of its evidence, as well as resources, frames and a list of known limitations. AKB's own suggestions are labeled as not coming from the source. `--content` adds the text of an imported file.
 
 `akb evidence` shows the original material and labels its origin: original text, transcribed speech, text recognized in a frame, or material you supplied. Transcripts have no times, so AKB shows none. It also lists the quotes behind each statement and checks them against the stored evidence. `--ref` accepts an evidence ID or a frame ID. Text is displayed in readable form, and JSON output also has the unmodified `raw` value.
 

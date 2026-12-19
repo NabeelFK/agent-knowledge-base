@@ -24,6 +24,7 @@ from akb.intelligence.ocr import Frame
 from akb.intelligence.pipeline import classify_caption, complete_knowledge
 from akb.intelligence.preparation import (
     ocr_evidence,
+    settled_frames,
     speech_evidence,
     spelling_conflicts,
     technical_frames,
@@ -412,3 +413,20 @@ class QualityTests(unittest.TestCase):
                 if item["kind"] == "code"
             )
         )
+
+    def test_frames_follow_picture_changes_away_from_the_opening_and_close(self):
+        frames = [Frame(f"frame-{n:06d}", n, Path(f"frame_{n:06d}.png")) for n in range(30)]
+        changes = {frame.id: 0.01 for frame in frames}
+        # The picture changes at 9s and again at 19s, so three screens are shown.
+        changes.update({"frame-000009": 0.4, "frame-000019": 0.3})
+        chosen = settled_frames(frames, changes, 2)
+        self.assertEqual(len(chosen), 2)
+        self.assertTrue(all(3 <= frame.seconds <= 26 for frame in chosen))
+        self.assertTrue(any(9 < frame.seconds < 19 for frame in chosen))
+        self.assertTrue(any(frame.seconds > 19 for frame in chosen))
+        # Without scores, the middle of equal parts replaces the first and last frames.
+        even = settled_frames(frames, None, 2)
+        self.assertNotIn(frames[0], even)
+        self.assertNotIn(frames[-1], even)
+        self.assertEqual(technical_frames(frames, [], 2, changes), chosen)
+        self.assertEqual(settled_frames(frames[:2], changes, 3), frames[:2])

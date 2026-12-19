@@ -12,6 +12,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import scripted
+
 from akb.cli import main
 from akb.config import Config, IntelligenceConfig, OCRConfig, load_config
 from akb.errors import AKBError
@@ -126,7 +128,7 @@ class KnowledgeCase(unittest.TestCase):
         client = Mock(spec=Ollama)
         client.checked = {"model": {"name": "model", "digest": None}}
         client.check.return_value = client.checked["model"]
-        client.chat.side_effect = replies
+        client.chat.side_effect = scripted.replies(replies)
         with self.connect() as conn:
             record = run_source(
                 conn, self.config, post, client, offline=True, progress=lambda _: None, **options
@@ -257,7 +259,8 @@ class ManualImportTests(KnowledgeCase):
         self.akb("add", "--text", "Keep the menu fast.", "--title", "Mine", "--category", "motion")
         post = json.loads(self.rows("SELECT payload FROM sources")[0]["payload"])
         record, client = self.extract(post, [extraction("import-1", "Keep the menu fast.")])
-        self.assertEqual(client.chat.call_count, 1)
+        # Extraction, then synthesis.
+        self.assertEqual(client.chat.call_count, 2)
         self.assertEqual(
             (record["extraction"], record["title"], record["knowledge"]["category"]),
             ("inference", "Mine", "motion"),
@@ -306,7 +309,7 @@ class RegistryTests(KnowledgeCase):
         self.assertIn("gated", output)
         self.assertIn("keyword TREE", output)
         key = output.split()[0]
-        pending = self.vault / "07 - Pending DM Requests" / "Missing and gated resources.md"
+        pending = self.vault / "06 - Resources" / "Missing and gated resources.md"
         self.akb("resources", "update", key, "--acquisition", "requested", "--write-note")
         self.assertIn("TREE", pending.read_text(encoding="utf-8"))
         prompt = self.file("received.md", "Animate the menu in 200ms.")
@@ -381,7 +384,7 @@ class RelevanceTests(KnowledgeCase):
         with self.connect() as conn:
             self.assertEqual(len(selected(conn, self.config, 10, None, False)), 1)
         record, client = self.extract(post, [SUFFICIENT, extraction()])
-        self.assertEqual(client.chat.call_count, 2)
+        self.assertEqual(client.chat.call_count, 3)
         self.assertEqual(record["status"], "complete")
         self.assertEqual(record["relevance_override"]["reason"], "Useful")
         self.assertEqual(record["automated_relevance"]["subject"], "Gardening")
@@ -440,7 +443,7 @@ class ReprocessingTests(KnowledgeCase):
         second, client = self.extract(
             post, [TOPIC, SUFFICIENT, renamed], reprocess=True, fresh=True
         )
-        self.assertEqual(client.chat.call_count, 3)
+        self.assertEqual(client.chat.call_count, 4)
         self.assertNotEqual(first["knowledge"], second["knowledge"])
         archived = list((self.job(post["id"]) / "history").iterdir())
         self.assertEqual([read_record(path) for path in archived], [first])
@@ -898,7 +901,7 @@ class IntegrityTests(KnowledgeCase):
         real = publish
 
         def locked(path, meta, body):
-            if path.stem.endswith(first):
+            if path.stem == "First note":
                 raise PermissionError("in use")
             return real(path, meta, body)
 
@@ -1003,6 +1006,261 @@ class MigrationAndConfigTests(KnowledgeCase):
             config = load_config(self.settings)
         self.assertTrue(config.retention.keep_video)
         self.assertEqual((config.retention.frames, config.visual_references), (7, 0))
+
+
+class SynthesisTests(KnowledgeCase):
+    WRITTEN = scripted.insight(
+        title="Fast menu animations",
+        overview={
+            "text": "Short menu animations keep an interface responsive.",
+            "evidence": ["caption-1"],
+        },
+        takeaways=[
+            {
+                "text": "Menu animations should finish within 300 milliseconds.",
+                "evidence": ["caption-1"],
+            },
+            {"text": "Users prefer bouncy menus.", "evidence": ["transcript-9"]},
+            # A decorated key still names its evidence. A longer key is not a match.
+            {"text": "Short menus feel quick.", "evidence": ["text_evidence.caption-1: 'Keep'"]},
+            {"text": "Menus need ten parts.", "evidence": ["caption-10"]},
+        ],
+        applications=[
+            {
+                "text": "Time each menu transition and trim any above 300 ms.",
+                "evidence": ["caption-1"],
+            },
+            {
+                "text": "Read the guide at https://invented.example/menus first.",
+                "evidence": ["caption-1"],
+            },
+        ],
+        suggestions=[{"text": "Respect the reduced motion setting."}],
+        tags=["Motion Design", "UI design", "ui-design"],
+    )
+
+    def add_untagged(self) -> dict:
+        post = self.add_post()
+        with self.connect() as conn:
+            payload = json.loads(conn.execute("SELECT payload FROM sources").fetchone()[0])
+            payload["hashtags"] = post["hashtags"] = []
+            conn.execute("UPDATE sources SET payload = ?", (json.dumps(payload),))
+        return post
+
+    def test_synthesis_needs_evidence_and_keeps_suggestions_apart(self):
+        post = self.add_untagged()
+        record, client = self.extract(post, [TOPIC, SUFFICIENT, extraction(), self.WRITTEN])
+        self.assertEqual(client.chat.call_count, 4)
+        written = record["knowledge"]["synthesis"]
+        self.assertEqual(record["title"], "Fast menu animations")
+        self.assertEqual(
+            [entry["text"] for entry in written["takeaways"]],
+            ["Menu animations should finish within 300 milliseconds.", "Short menus feel quick."],
+        )
+        # An unknown evidence key makes a statement AKB's own suggestion.
+        self.assertEqual(
+            [(entry["text"], entry["basis"]) for entry in written["suggestions"]],
+            [
+                ("Respect the reduced motion setting.", "inferred"),
+                ("Users prefer bouncy menus.", "inferred"),
+                ("Menus need ten parts.", "inferred"),
+            ],
+        )
+        # An address that the evidence does not contain is never kept.
+        self.assertEqual(len(written["applications"]), 1)
+        self.assertNotIn("invented.example", json.dumps(record))
+        self.assertEqual(record["tags"], ["ui-design", "motion-design"])
+        # The exact quotes stay available as the evidence.
+        self.assertEqual(
+            record["knowledge"]["recommendations"][0]["quote"],
+            "Keep this menu animation under 300ms.",
+        )
+
+    def test_note_leads_with_the_synthesis_and_keeps_the_quotes(self):
+        post = self.add_post()
+        self.extract(post, [TOPIC, SUFFICIENT, extraction(), self.WRITTEN])
+        note = self.note(post["id"])
+        self.assertEqual(note.name, "Fast menu animations.md")
+        text = note.read_text(encoding="utf-8")
+        headings = [line for line in text.splitlines() if line.startswith("#")]
+        self.assertLess(headings.index("## Overview"), headings.index("## Supporting evidence"))
+        self.assertLess(
+            headings.index("## Key takeaways"), headings.index("## Supporting evidence")
+        )
+        self.assertIn("## Suggestions from AKB", headings)
+        self.assertIn("The source does not state them.", text)
+        self.assertIn("- Keep this menu animation under 300ms. · caption-1", text)
+        self.assertIn('source_id: "' + post["id"] + '"', text)
+
+    def test_agents_and_search_see_the_synthesis(self):
+        post = self.add_post()
+        self.extract(post, [TOPIC, SUFFICIENT, extraction(), self.WRITTEN])
+        self.akb("sync")
+        found = json.loads(self.akb("get", post["id"], "--json"))
+        written = found["knowledge"]["synthesis"]
+        self.assertEqual(written["overview"]["evidence"], ["caption-1"])
+        codes = {item["code"] for item in found["limitations"]}
+        self.assertTrue({"synthesized", "inferred_suggestions"} <= codes)
+        shown = self.akb("get", post["id"])
+        self.assertIn("Summary by AKB", shown)
+        self.assertIn("Suggestions from AKB, not from the source", shown)
+        result = json.loads(self.akb("search", "responsive interface", "--json"))
+        self.assertEqual(result["results"][0]["source_id"], post["id"])
+
+    def test_visual_citations_stay_unverified(self):
+        from akb.intelligence.evidence import Evidence
+        from akb.intelligence.pipeline import Timings, insight
+
+        job = self.root / "job"
+        job.mkdir()
+        client = Mock(spec=Ollama)
+        client.check.return_value = {"name": "model", "digest": None}
+        client.chat.side_effect = scripted.replies(
+            [
+                scripted.insight(
+                    takeaways=[
+                        {"text": "The menu slides in from the left.", "evidence": ["visual-1"]}
+                    ]
+                )
+            ]
+        )
+        observation = {"frame_id": "frame-000004", "seconds": 4.0, "text": "A menu slides in."}
+        flags = set()
+        written = insight(
+            self.config,
+            client,
+            Timings(job, lambda _: None),
+            {"kind": "reel", "hashtags": [], "knowledge_scope": ["UI design"]},
+            [Evidence("transcript-1", "transcript", "Watch the menu.")],
+            [observation],
+            flags,
+        )
+        payload = client.chat.call_args.args[1]
+        self.assertEqual(payload["visual_observations"], {"visual-1": "4s: A menu slides in."})
+        entry = written["takeaways"][0]
+        self.assertEqual(entry["verification"], "visual_needs_review")
+        self.assertEqual(entry["frames"], [{"frame_id": "frame-000004", "seconds": 4.0}])
+        self.assertEqual(flags, set())
+
+
+class NoteNamingTests(KnowledgeCase):
+    def test_readable_names_avoid_collisions_and_keep_identity(self):
+        taken = self.vault / "01 - Knowledge" / "UI and UX"
+        taken.mkdir(parents=True)
+        (taken / "Fast menu animations.md").write_text("My own note", encoding="utf-8")
+        post = self.add_post()
+        self.extract(post, [TOPIC, SUFFICIENT, extraction(), SynthesisTests.WRITTEN])
+        note = self.note(post["id"])
+        self.assertEqual(note.name, "Fast menu animations (2).md")
+        self.assertEqual(
+            (taken / "Fast menu animations.md").read_text(encoding="utf-8"), "My own note"
+        )
+        moved = self.vault / "Elsewhere.md"
+        note.rename(moved)
+        self.extract(post, [], reprocess=True)
+        self.assertEqual(self.note(post["id"]), moved)
+
+    def test_names_are_safe_on_every_system(self):
+        from akb.notes import note_name
+
+        self.assertEqual(note_name('A/B: "C" #tag [x] | y?'), "A B C tag x y")
+        self.assertEqual(note_name("CON"), "CON note")
+        self.assertEqual(note_name("..."), "Source")
+        self.assertLessEqual(len(note_name("word " * 40)), 80)
+
+    def test_a_title_that_looks_like_a_key_is_not_mistaken_for_one(self):
+        (self.vault / "facade.md").write_text("Mine", encoding="utf-8")
+        self.assertEqual(note_paths(self.vault), {})
+
+    def test_indexes_move_once_from_the_earlier_layout(self):
+        legacy = self.vault / "07 - Pending DM Requests"
+        legacy.mkdir()
+        index = legacy / "Missing and gated resources.md"
+        publish(index, {"title": "Missing and gated resources"}, "Old list")
+        with index.open("a", encoding="utf-8") as handle:
+            handle.write("\nNotes I wrote\n")
+        tools = self.vault / "06 - Tools and Resources"
+        tools.mkdir()
+        (tools / "My tool.md").write_text("Mine", encoding="utf-8")
+        self.extract(self.add_post(), [TOPIC, SUFFICIENT, extraction()])
+        self.akb("sync", "--write-note")
+        moved = self.vault / "06 - Resources" / "Missing and gated resources.md"
+        self.assertIn("Notes I wrote", moved.read_text(encoding="utf-8"))
+        self.assertIn("TREE", moved.read_text(encoding="utf-8"))
+        self.assertNotIn("Old list", moved.read_text(encoding="utf-8"))
+        self.assertFalse(legacy.exists())
+        # A folder that still holds the user's notes stays.
+        self.assertTrue((tools / "My tool.md").is_file())
+        self.assertTrue((self.vault / "06 - Resources" / "Resource registry.md").is_file())
+
+    def test_an_index_held_open_elsewhere_does_not_fail_the_command(self):
+        post = self.add_post()
+        self.extract(post, [TOPIC, SUFFICIENT, extraction()])
+        real = publish
+
+        def held(path, meta, body):
+            if path.name == "Resource registry.md":
+                raise PermissionError("in use")
+            return real(path, meta, body)
+
+        with patch("akb.notes.publish", side_effect=held):
+            output = self.akb("resources", "list", "--missing")
+            key = output.split()[0]
+            output = self.akb(
+                "resources", "update", key, "--acquisition", "requested", "--write-note"
+            )
+        self.assertIn("The registry page could not be written.", output)
+        self.assertTrue(
+            (self.vault / "06 - Resources" / "Missing and gated resources.md").is_file()
+        )
+
+
+class PublisherMetadataTests(KnowledgeCase):
+    def test_metadata_fills_gaps_without_replacing_what_the_source_had(self):
+        from akb.intelligence.pipeline import apply_published
+        from akb.media import published_metadata
+        from akb.storage import write_json
+
+        post = self.add_post()
+        media = self.root / "media"
+        media.mkdir()
+        raw = media / "yt-dlp.json"
+        raw.write_text(
+            json.dumps(
+                {
+                    "uploader": "Ada",
+                    "channel": "ada.designs",
+                    "description": "Pop-up timing #ux. Comment LINK for the template",
+                }
+            ),
+            encoding="utf-8",
+        )
+        # AKB stores the checked form, as processing and the metadata refresh do.
+        write_json(media / "published.json", published_metadata(raw))
+        with self.connect() as conn:
+            payload = json.loads(conn.execute("SELECT payload FROM sources").fetchone()[0])
+            payload.update(captions=[], captions_original=[], hashtags=[], creator=None)
+            conn.execute("UPDATE sources SET payload = ?", (json.dumps(payload),))
+            post.update(captions=[], captions_original=[], hashtags=[], creator=None)
+            evidence, flags = [], set()
+            apply_published(conn, post, media, evidence, flags)
+            stored = json.loads(conn.execute("SELECT payload FROM sources").fetchone()[0])
+        self.assertEqual(stored["captions_original"], [post["captions_original"][0]])
+        self.assertEqual(stored["hashtags"], ["ux"])
+        self.assertEqual(stored["creator"]["username"], ["ada.designs"])
+        self.assertEqual(stored["provenance"][-1]["origin"], "publisher_metadata")
+        self.assertEqual([item.id for item in evidence], ["caption-1"])
+        self.assertIn("possible_dm_gate", flags)
+        # A caption from an export stays. Only missing fields are filled.
+        exported = {**post, "captions_original": ["Exported caption"], "creator": None}
+        with self.connect() as conn:
+            stored["captions_original"] = ["Exported caption"]
+            stored["creator"] = None
+            conn.execute("UPDATE sources SET payload = ?", (json.dumps(stored),))
+            apply_published(conn, exported, media, [], set())
+            kept = json.loads(conn.execute("SELECT payload FROM sources").fetchone()[0])
+        self.assertEqual(kept["captions_original"], ["Exported caption"])
+        self.assertEqual(kept["creator"]["display_name"], ["Ada"])
 
 
 if __name__ == "__main__":

@@ -19,6 +19,9 @@ Retrieve the minimum necessary context and stop once you have enough grounded ma
 3. Inspect result summaries first. Call `akb_get_knowledge` only for promising `source_id`s.
 4. Retrieve original evidence (`akb_get_evidence`) or visuals (`akb_list_visuals`, `akb_get_visual`)
    only when needed.
+   `knowledge.synthesis` is AKB's own wording. Each statement lists its `evidence` keys. Present
+   `suggestions` and statements marked `visual_needs_review` as unverified, and quote the
+   extractive statements when exact source wording matters.
 5. Refine the query once or twice if needed; do not dump the entire knowledge base or paginate
    exhaustively.
 

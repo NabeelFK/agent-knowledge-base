@@ -13,10 +13,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import scripted
+
 from akb import cli, inbox, queue_service, queue_worker, records, retrieval
 from akb.config import load_config
 from akb.config_schema import SETTINGS
 from akb.errors import AKBError, ProcessingError, RequestError
+from akb.intelligence.evidence import INSIGHT_SCHEMA
 from akb.intelligence.providers import WorkloadAuthorization
 from akb.storage import (
     KNOWLEDGE_SCHEMA,
@@ -56,6 +59,9 @@ class _FakeClient:
         return "ollama"
 
     def chat(self, *args, **kwargs) -> dict:
+        if len(args) > 2 and args[2] == INSIGHT_SCHEMA:
+            # Tests of the queue list one answer per extraction. Synthesis adds nothing to them.
+            return dict(scripted.EMPTY_INSIGHT)
         self.calls += 1
         if self._delay:
             time.sleep(self._delay)

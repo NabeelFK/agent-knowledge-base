@@ -329,6 +329,24 @@ def get_command(config: Config, args: argparse.Namespace) -> int:
             print(block(imported["text"]))
         elif imported["file"] and imported["kind"] == "text":
             print("Add --content to print the stored text.")
+    written = (found["knowledge"] or {}).get("synthesis") or {}
+
+    def keys(entry: dict) -> str:
+        names = ", ".join(entry.get("evidence", []))
+        unverified = " (frame description, not verified)" if entry.get("frames") else ""
+        return f" [{names}]{unverified}" if names else ""
+
+    if overview := written.get("overview"):
+        print(f"\nSummary by AKB\n{shown(overview['text'])}{keys(overview)}")
+    for name, label in (("takeaways", "Key takeaways"), ("applications", "How to apply it")):
+        if written.get(name):
+            print(f"\n{label}")
+            for entry in written[name]:
+                print(f"- {shown(entry['text'])}{keys(entry)}")
+    if written.get("suggestions"):
+        print("\nSuggestions from AKB, not from the source")
+        for entry in written["suggestions"]:
+            print(f"- {shown(entry['text'])}")
     for name, label in FIELD_LABELS.items():
         rows = (found["knowledge"] or {}).get(name, [])
         if not rows:

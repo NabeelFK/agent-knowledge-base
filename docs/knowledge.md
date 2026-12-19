@@ -104,7 +104,7 @@ akb resources update <resource-id> --type detected
 
 When a creator offers something for a comment, a message or a visit to their profile, AKB records the offer, its wording, the keyword and the creator. It never comments, sends messages or signs in, and never guesses the missing content.
 
-`akb resources list --missing` shows what is open. In Obsidian, `07 - Pending DM Requests/Missing and gated resources.md` lists the same items and `06 - Tools and Resources/Resource registry.md` lists every resource.
+`akb resources list --missing` shows what is open. In Obsidian, `06 - Resources/Missing and gated resources.md` lists the same items and `06 - Resources/Resource registry.md` lists every resource. Vaults from earlier versions kept them in `07 - Pending DM Requests` and `06 - Tools and Resources`. AKB moves each file once, with your edits, and removes the old folder only if it is empty.
 
 After you obtain one yourself, attach it.
 
@@ -163,7 +163,7 @@ akb visuals reset <visual-id>
 
 A rejected frame disappears from the note. Your review survives reprocessing. Set the limit with `[visuals].max_per_source`. The default is 6, and 0 turns retention off.
 
-Selection depends on recognized text. Without OCR, only frames with an accepted visual observation are kept, and a purely graphical screen with little text can be missed.
+Selection depends on recognized text. Without OCR, AKB follows picture changes measured by FFmpeg and prefers settled screens away from the opening and closing seconds. Only frames with an accepted visual observation are kept, and a purely graphical screen with little text can be missed.
 
 ## Notes and your edits
 
@@ -172,7 +172,8 @@ Generated content sits between `%% akb:begin %%` and `%% akb:end … %%`. Obsidi
 - Write above or below the markers. AKB never changes that text.
 - If you edit inside them, AKB leaves the whole note alone from then on and reports it as kept.
 - If you edit the properties, AKB keeps yours and still updates the body.
-- Move or rename a note freely. AKB finds it by its source ID.
+- A new note is named after its title, such as `Fast menu animations.md`. If that name is taken, AKB adds a number. The `source_id` property identifies the note.
+- Move or rename a note freely. AKB finds it by its source ID. Existing notes keep their names.
 - Notes created before these markers existed are never modified. To get a current version, move the old note out of the vault and run `akb sync --write-note`.
 
 AKB never deletes a note.

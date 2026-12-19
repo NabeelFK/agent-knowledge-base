@@ -540,6 +540,7 @@ def knowledge(
         "current": is_current(conn, config, key, decision),
         "knowledge": {
             **{name: [statement(item) for item in found.get(name, [])] for name in QUOTED},
+            "synthesis": found.get("synthesis"),
             "missing": found.get("missing", []),
         }
         if record
@@ -573,6 +574,14 @@ def limitations(conn, config, row, record, decision, evidence, frames) -> list[d
         return found
     if record["knowledge"].get("screen_text") or record.get("visual_observations"):
         add("unverified_text", "Screen text and frame descriptions were not verified.")
+    if written := record["knowledge"].get("synthesis"):
+        add(
+            "synthesized",
+            "The synthesis is AKB's wording. Its evidence keys name the supporting text; "
+            "the quotes hold the exact source wording.",
+        )
+        if written.get("suggestions"):
+            add("inferred_suggestions", "The suggestions come from AKB, not from the source.")
     if record.get("spelling_conflicts"):
         add("spelling_conflicts", "The caption and the recognized text spell some names apart.")
     if evidence["state"] != "available":

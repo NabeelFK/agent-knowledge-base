@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import scripted
 from test_queue_watch import Clock
 from test_queue_worker import _cfg, _FakeClient, _synthesis_reply
 
@@ -35,6 +36,7 @@ from akb.config import load_config
 from akb.errors import AKBError, LocalServiceError, ProcessingError, RequestError
 from akb.intelligence import pipeline
 from akb.intelligence.evidence import (
+    INSIGHT_SCHEMA,
     KNOWLEDGE_SCHEMA,
     ROUTE_SCHEMA,
     VISION_SCHEMA,
@@ -598,11 +600,13 @@ class ReuseTests(Case):
 
         first, second = self.add(priority=60)["source_id"], self.add(OTHER)["source_id"]
         self.run_queue(Client([_synthesis_reply(TEXT), _synthesis_reply(OTHER)]), limit=2)
+        # The synthesis answer in this fake reports the provider of the answer before it.
         for source, model in ((first, "call-1"), (second, "call-2")):
             used = records.current_record(self.folder(source))["providers"]
-            self.assertEqual([entry["model"] for entry in used], [model])
+            self.assertEqual([entry["model"] for entry in used], [model, model])
         self.assertEqual(
-            [entry["model"] for entry in self.again(first, self.client())["providers"]], ["call-1"]
+            [entry["model"] for entry in self.again(first, self.client())["providers"]],
+            ["call-1", "call-1"],
         )
 
 
@@ -938,6 +942,8 @@ class LongTextTests(Case):
 
         class Client(_FakeClient):
             def chat(self, _prompt, payload, _schema, **options):
+                if _schema == INSIGHT_SCHEMA:
+                    return dict(scripted.EMPTY_INSIGHT)
                 self.calls += 1
                 sent.append(payload["text_evidence"]["import-1"])
                 return choose(sent[-1])

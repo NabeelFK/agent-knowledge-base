@@ -117,5 +117,8 @@ class ConfigVaultTests(unittest.TestCase):
             self.assertEqual(initialize(vault), 0)
             self.assertEqual(note.read_text(encoding="utf-8"), "Existing user text")
             self.assertEqual(settings_file.read_bytes(), b'{"keep":true}')
-            self.assertTrue((vault / "01 - Knowledge" / "Security").is_dir())
+            self.assertTrue((vault / "06 - Resources").is_dir())
+            # Folders that nothing writes yet appear only when a note needs them.
+            self.assertFalse((vault / "07 - Pending DM Requests").exists())
+            self.assertFalse((vault / "00 - Inbox").exists())
             self.assertTrue((vault / "99 - System" / "Imports" / "Instagram").is_dir())

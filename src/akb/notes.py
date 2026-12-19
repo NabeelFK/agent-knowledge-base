@@ -38,8 +38,21 @@ END = re.compile(
     re.M,
 )
 ATTACHMENTS = ("99 - System", "Attachments", "AKB")
-MISSING_INDEX = ("07 - Pending DM Requests", "Missing and gated resources.md")
-REGISTRY_INDEX = ("06 - Tools and Resources", "Resource registry.md")
+RESOURCES = "06 - Resources"
+MISSING_INDEX = (RESOURCES, "Missing and gated resources.md")
+REGISTRY_INDEX = (RESOURCES, "Resource registry.md")
+# Earlier vaults kept these indexes elsewhere. They move once, with any edits the user made.
+LEGACY_INDEXES = {
+    MISSING_INDEX: ("07 - Pending DM Requests", "Missing and gated resources.md"),
+    REGISTRY_INDEX: ("06 - Tools and Resources", "Resource registry.md"),
+}
+RESERVED_NAMES = {
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    *(f"{d}{n}" for d in ("com", "lpt") for n in range(10)),
+}
 TYPE_FOLDERS = {
     "prompt": "02 - Prompts",
     "skill": "03 - Agent Skills",
@@ -127,6 +140,24 @@ def vault_folder(vault: Path, *parts: str) -> Path:
     return folder
 
 
+def index_path(vault: Path, parts: tuple[str, str]) -> Path:
+    """Return where an index belongs, moving it there from an earlier layout once."""
+    target = vault_folder(vault, *parts)
+    legacy = vault_folder(vault, *LEGACY_INDEXES[parts])
+    if not target.exists() and legacy.is_file() and not linked(legacy):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            legacy.rename(target)
+        except OSError:
+            return target
+        try:
+            # Only an empty folder goes. Anything the user put there stays.
+            legacy.parent.rmdir()
+        except OSError:
+            pass
+    return target
+
+
 def note_paths(vault: Path) -> dict[str, Path]:
     """Map source IDs to their notes, including notes the user moved or renamed."""
     found: dict[str, Path] = {}
@@ -141,7 +172,9 @@ def note_paths(vault: Path) -> dict[str, Path]:
                 continue
             stem = name[:-3]
             key = stem.rpartition("--")[2]
-            for candidate in (key, f"instagram-{key}", stem.removeprefix("AKB-")):
+            # A readable title can look like a short hexadecimal key, such as "facade".
+            legacy = "--" in stem or len(key) >= 16
+            for candidate in (key, f"instagram-{key}" if legacy else "", stem.removeprefix("AKB-")):
                 if key and SOURCE_ID.fullmatch(candidate):
                     found[candidate] = path
                     break
@@ -158,13 +191,30 @@ def note_path(vault: Path, record: dict) -> Path:
     imported = record.get("imported") or {}
     kind = imported.get("type")
     if kind:
-        parts = (TYPE_FOLDERS.get(kind, "06 - Tools and Resources"),)
+        parts = (TYPE_FOLDERS[kind],) if kind in TYPE_FOLDERS else (RESOURCES, "Tools")
     else:
         parts = CATEGORY_FOLDERS.get(record["knowledge"]["category"], CATEGORY_FOLDERS["other"])
-    plain = unicodedata.normalize("NFKD", record["title"]).encode("ascii", "ignore").decode()
-    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:68] or "source"
-    name = f"{slug}--{record['source_id'].removeprefix('instagram-')}.md"
-    return managed_child(vault_folder(vault, *parts), name)
+    folder = vault_folder(vault, *parts)
+    base = note_name(record["title"])
+    # The source_id property identifies the note, so its name only has to be free.
+    for number in range(1, 1000):
+        path = managed_child(folder, f"{base}.md" if number == 1 else f"{base} ({number}).md")
+        if not path.exists():
+            return path
+    raise AKBError("Too many notes share this title.")
+
+
+def note_name(title: str) -> str:
+    """Return a readable file name that Windows, macOS, Linux and Obsidian links accept."""
+    text = unicodedata.normalize("NFC", title)
+    text = re.sub(r'[<>:"/\\|?*#^\[\]\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]', " ", text)
+    name = " ".join(text.split()).strip(" .")
+    if len(name) > 80:
+        name = name[:80].rsplit(" ", 1)[0]
+    name = name.rstrip(" .") or "Source"
+    if name.split(".")[0].casefold() in RESERVED_NAMES:
+        name = f"{name} note"
+    return name
 
 
 def embed(vault: Path, source: Path, name: str, *, link: bool = True) -> str:
@@ -359,8 +409,9 @@ def refresh_indexes(conn: sqlite3.Connection, config: Config) -> dict[str, str]:
     if not pending:
         body.extend(["", "Nothing is missing."])
     result = {
-        "missing": publish(
-            vault_folder(config.vault, *MISSING_INDEX),
+        "missing": publish_index(
+            config.vault,
+            MISSING_INDEX,
             {"title": "Missing and gated resources", "generated_by": "akb"},
             "\n".join(body),
         )
@@ -377,9 +428,18 @@ def refresh_indexes(conn: sqlite3.Connection, config: Config) -> dict[str, str]:
                 body.extend(resource_line(item, links))
     if not items:
         body.extend(["", "No resources are registered."])
-    result["registry"] = publish(
-        vault_folder(config.vault, *REGISTRY_INDEX),
+    result["registry"] = publish_index(
+        config.vault,
+        REGISTRY_INDEX,
         {"title": "Resource registry", "generated_by": "akb"},
         "\n".join(body),
     )
     return result
+
+
+def publish_index(vault: Path, parts: tuple[str, str], meta: dict, body: str) -> str:
+    """Write one index page. A page that another program holds open waits for the next sync."""
+    try:
+        return publish(index_path(vault, parts), meta, body)
+    except OSError:
+        return "skipped"

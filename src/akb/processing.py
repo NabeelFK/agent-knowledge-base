@@ -11,7 +11,7 @@ from akb.config import Config
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import normalize_url
 from akb.importers.tiktok import normalize_tiktok_url
-from akb.media import check_tool, download, extract_path
+from akb.media import PUBLISHED, check_tool, download, extract_path, published_metadata
 from akb.models import configured_model
 from akb.paths import SOURCE_ID, managed_child, source_key
 from akb.queue_service import held_sources
@@ -175,6 +175,8 @@ def process_one(
             finally:
                 defer_requests(conn, time.time() + config.pace_seconds)
             download_seconds = round(time.perf_counter() - started, 4)
+            if found := published_metadata(working / PUBLISHED):
+                write_json(assets / PUBLISHED, found)
             extraction.update(
                 extract_path(tools.ffmpeg, tools.ffprobe, video, assets, config, model)
             )

@@ -9,6 +9,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import URLError
 
+import scripted
+
 from akb.cli import main
 from akb.config import Config, IntelligenceConfig, OCRConfig, OllamaConfig, load_config
 from akb.errors import AKBError, ProcessingError
@@ -288,16 +290,18 @@ class PipelineTests(unittest.TestCase):
                 }
             ],
         )
-        self.client.chat.side_effect = [
-            TOPIC,
-            {
-                "decision": "sufficient",
-                "visual_needed": False,
-                "anchors": [{"evidence_id": "caption-1", "quote": CAPTION}],
-            },
-            AKBError("simulated interruption"),
-            grounded,
-        ]
+        self.client.chat.side_effect = scripted.replies(
+            [
+                TOPIC,
+                {
+                    "decision": "sufficient",
+                    "visual_needed": False,
+                    "anchors": [{"evidence_id": "caption-1", "quote": CAPTION}],
+                },
+                AKBError("simulated interruption"),
+                grounded,
+            ]
+        )
         with (
             database(self.config.database) as conn,
             patch("akb.intelligence.pipeline.obtain_media") as media,
@@ -314,7 +318,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(result["knowledge"]["resources"][0]["availability"], "comment_dm")
             self.assertEqual(run_source(*args, offline=False, progress=lambda _: None), result)
             media.assert_not_called()
-        self.assertEqual(self.client.chat.call_count, 4)
+        self.assertEqual(self.client.chat.call_count, 5)
         directory = self.config.workspace / "extractions" / self.post["id"]
         stored = json.loads((directory / "evidence.json").read_text(encoding="utf-8"))
         self.assertEqual(stored["text"][0]["raw"], CAPTION)
@@ -322,15 +326,17 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(write_note(self.config.vault, result))
 
     def test_insufficient_caption_uses_cached_evidence_and_rate_limit_is_shared(self):
-        self.client.chat.side_effect = [
-            TOPIC,
-            {
-                "decision": "insufficient",
-                "anchors": [{"evidence_id": "caption-1", "quote": CAPTION}],
-                "visual_needed": True,
-            },
-            synthesis_response(),
-        ]
+        self.client.chat.side_effect = scripted.replies(
+            [
+                TOPIC,
+                {
+                    "decision": "insufficient",
+                    "anchors": [{"evidence_id": "caption-1", "quote": CAPTION}],
+                    "visual_needed": True,
+                },
+                synthesis_response(),
+            ]
+        )
         with (
             database(self.config.database) as conn,
             patch("akb.intelligence.pipeline.obtain_media", return_value=None) as obtain,
@@ -367,7 +373,7 @@ class PipelineTests(unittest.TestCase):
         for index, (caption, replies, status) in enumerate(cases):
             with self.subTest(status=status, replies=replies):
                 config = replace(self.config, workspace=self.root / f"workspace-{index}")
-                self.client.chat.side_effect = replies
+                self.client.chat.side_effect = scripted.replies(replies)
                 post = {**self.post, "captions_original": [caption], "captions": [caption]}
                 with (
                     database(config.database) as conn,

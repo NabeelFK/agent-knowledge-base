@@ -15,10 +15,12 @@ from akb.config import Config
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import parse_export
 from akb.media import (
+    PUBLISHED,
     download,
     download_command,
     escape_filter_value,
     executable,
+    published_metadata,
     run,
     whisper_filter,
 )
@@ -253,6 +255,51 @@ class MediaCommandTests(unittest.TestCase):
             run(args)
         self.assertEqual(mocked.call_args.args[0], args)
         self.assertIs(mocked.call_args.kwargs["shell"], False)
+
+    def test_publisher_metadata_comes_from_the_same_request(self):
+        args = download_command("yt-dlp", "ffmpeg", "https://instagram.com/reel/Ab2/")
+        at = args.index("--print-to-file")
+        self.assertEqual(args[at + 2], PUBLISHED)
+        self.assertIn("--no-simulate", args)
+        self.assertNotIn("--skip-download", args)
+        only = download_command(
+            "yt-dlp", "ffmpeg", "https://instagram.com/reel/Ab2/", metadata_only=True
+        )
+        self.assertIn("--skip-download", only)
+        self.assertEqual(only[-2:], args[-2:])
+
+    def test_publisher_metadata_keeps_only_known_text(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / PUBLISHED
+            path.write_text(
+                json.dumps(
+                    {
+                        "uploader": "Ada Designer",
+                        "channel": "ada.designs",
+                        "uploader_id": "12345",
+                        "description": "Pop-up timing tips #UX #design\nComment LINK",
+                        "tags": ["motion", 7],
+                        "url": "https://cdn.example/secret.mp4",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            found = published_metadata(path)
+            self.assertEqual(
+                found,
+                {
+                    "creator": {"display_name": ["Ada Designer"], "username": ["ada.designs"]},
+                    "caption": "Pop-up timing tips #UX #design\nComment LINK",
+                    "hashtags": ["motion", "UX", "design"],
+                },
+            )
+            # The stored form reads back unchanged.
+            path.write_text(json.dumps(found), encoding="utf-8")
+            self.assertEqual(published_metadata(path), found)
+            for content in ("", "[]", "not json", json.dumps({"tags": "x"})):
+                path.write_text(content, encoding="utf-8")
+                self.assertIsNone(published_metadata(path))
+            self.assertIsNone(published_metadata(Path(folder) / "absent.json"))
 
     def test_download_failure_classification(self):
         for message, expected in [

@@ -29,6 +29,10 @@ Keep `enable_mkldnn = false` for the validated Windows CPU setup. The tested CUD
 
 ## Evidence and review
 
+Each complete record has two layers. The synthesis, in `knowledge.json` under `synthesis`, is AKB's own account: a title, an overview, key takeaways, ways to apply them and tags. Every overview, takeaway and application names the evidence keys that support it, such as `transcript-1` or `visual-2`. A statement without valid keys is kept only as one of AKB's suggestions, which notes and agents label as not coming from the source. A statement based on a frame description is marked for review. The extractive layer keeps the exact source quotes with their offsets, and notes show it under Supporting evidence. Agents receive both layers.
+
+When AKB downloads a Reel or TikTok video, the same yt-dlp request records the publisher's name, caption and hashtags. They fill a source that has none, such as a shared link, and never replace an export's values. Media downloaded by earlier versions gets them with one metadata request, without downloading the video again, the next time the source is processed with downloads allowed. Without hashtags, tags come from the matched topic and the synthesis.
+
 Inspect `evidence.json`, `candidates.json`, and `knowledge.json` together in the private workspace. Candidates carry raw character offsets and, for reconstructed screen text, parent evidence IDs for boxes, confidence and timestamps. Unverified screen code is labeled for review. Confirmed caption artifacts and literal URLs are preserved independently of local-model synthesis. Source recommendations apply to the observed context. AKB records bio and comment/DM gates with their supporting quote and availability.
 
 Relevance depends on the configured topics and a small local model. `topic.json` holds the detected subject and topic for each source. Irrelevant sources are recorded as finished, so check them before discarding any. Correct a wrong decision with `akb relevance`. [Relevance decisions](knowledge.md#correct-a-relevance-decision)
@@ -53,7 +57,8 @@ To measure your own setup, use a new workspace so no checkpoints are reused, run
 ## Known limitations
 
 - **Relevance depends on a small local model.** On 24 synthetic captions written before the test and not used for tuning, the default scope kept all 12 technical captions and stopped 10 of 12 unrelated ones. Physical design subjects such as jewelry or hotel interiors can still pass. Use `akb relevance` to correct them.
-- **Frame selection depends on recognized text.** Graphical screens with few labels can be missed, and a presenter shot with a large text overlay can be kept. It was reviewed by eye on six video sources.
+- **Frame selection depends on recognized text.** Graphical screens with few labels can be missed, and a presenter shot with a large text overlay can be kept. It was reviewed by eye on six video sources. Without OCR, AKB follows picture changes instead, which cannot tell a demonstration from a cut between presenter shots.
+- **Synthesis can misread its evidence.** Evidence keys show what a statement is based on, not that it is right. Compare important statements with the quotes beneath them.
 - **Exact on-screen prompt capture is validated only with synthetic examples.**
 - **The cuDNN version warning is unresolved.** See the PaddleOCR section above.
 - **POSIX execution of local intelligence is unverified.** It has been run only on Windows. CI is configured to run the unit suite on Ubuntu and Windows.

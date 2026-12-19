@@ -7,6 +7,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
+import scripted
 from test_knowledge import INJECTION, SUFFICIENT, TOPIC, KnowledgeCase, extraction, png
 
 from akb import retrieval, search
@@ -792,7 +793,7 @@ class OrdinaryUseTests(SearchCase):
         client = Mock(spec=Ollama)
         client.checked = {"model": {"name": "model", "digest": None}}
         client.check.return_value = client.checked["model"]
-        client.chat.side_effect = replies
+        client.chat.side_effect = scripted.replies(replies)
         with patch("akb.cli.Ollama", return_value=client):
             return self.akb("extract", "--source-id", key, "--no-download", *options, code=code)
 

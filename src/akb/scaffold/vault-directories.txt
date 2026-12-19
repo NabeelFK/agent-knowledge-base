@@ -1,24 +1,5 @@
-00 - Inbox/Instagram
-00 - Inbox/TikTok
-00 - Inbox/Other
-01 - Knowledge/UI and UX
-01 - Knowledge/Frontend
-01 - Knowledge/Backend
-01 - Knowledge/Mobile Development
-01 - Knowledge/Game Development
-01 - Knowledge/3D and Blender
-01 - Knowledge/AI Engineering
-01 - Knowledge/Performance
-01 - Knowledge/Security
-02 - Prompts
-03 - Agent Skills
-04 - MCP Servers
-05 - GitHub Repositories
-06 - Tools and Resources
-07 - Pending DM Requests
-08 - Original Sources
+01 - Knowledge
+06 - Resources
 99 - System/Templates
-99 - System/Workflows
 99 - System/Imports/Instagram
-99 - System/Imports/TikTok
 99 - System/Attachments/AKB

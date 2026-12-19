@@ -4,6 +4,7 @@ import time
 from contextlib import closing
 from unittest.mock import Mock, patch
 
+import scripted
 import test_search
 
 from akb import reassessment
@@ -36,7 +37,7 @@ class OrganizationCase(test_search.SearchCase):
         client = Mock()
         client.checked = {"local": {"name": "local", "digest": "synthetic-digest"}}
         client.check.return_value = client.checked["local"]
-        client.chat.side_effect = replies
+        client.chat.side_effect = scripted.replies(replies)
         return client
 
 

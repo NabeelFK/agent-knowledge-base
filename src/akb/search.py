@@ -205,7 +205,16 @@ def describe_knowledge(entry: Entry, post: dict, row: sqlite3.Row, record: dict)
             for value in ((item.get("context") or {}).get("display"), item.get("display"))
         ]
 
-    entry.add("summary", *wording("summary"))
+    written = knowledge.get("synthesis") or {}
+
+    def synthesized(*fields: str) -> list[str]:
+        return [entry["text"] for name in fields for entry in written.get(name) or []]
+
+    overview = written.get("overview") or {}
+    entry.add("summary", overview.get("text"), *synthesized("takeaways"), *wording("summary"))
+    entry.add("statements", *synthesized("applications"))
+    # AKB's own suggestions are not source content, so they rank lowest.
+    entry.add("unverified", *synthesized("suggestions"))
     entry.add("statements", *wording("recommendations", "concepts", "claims", "technical_list"))
     for name in ("prompts", "code"):
         entry.add("technical", *(item["quote"] for item in knowledge.get(name, [])))

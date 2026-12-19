@@ -1157,6 +1157,20 @@ class MockedCLIProviderTests(unittest.TestCase):
                         "missing": [],
                         "title": "CSS View Transitions 280ms Technique",
                     },
+                    # 3b. knowledge synthesis in AKB's own words
+                    {
+                        "title": "Timing CSS view transitions",
+                        "overview": {
+                            "text": "A 280ms view transition with an ease-out curve feels quick.",
+                            "evidence": ["caption-1"],
+                        },
+                        "takeaways": [
+                            {"text": "Keep view transitions near 280ms.", "evidence": ["caption-1"]}
+                        ],
+                        "applications": [],
+                        "suggestions": [],
+                        "tags": ["css"],
+                    },
                     # 4. reassessment classification
                     {"subject": "CSS View Transitions animation", "topic": "UI/UX design"},
                 ]

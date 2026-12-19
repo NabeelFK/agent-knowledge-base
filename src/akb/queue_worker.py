@@ -707,6 +707,14 @@ class _FencedTrackingClient:
             return self._inner.selected_for(operation)
         return intelligence_mode(self._config)["operations"].get(operation, "ollama")
 
+    def optional_request_allowed(self, operation: str) -> bool:
+        """Tell an optional step whether one more request fits the owner's workload budget."""
+        auth = self._workload_auth
+        routed = intelligence_mode(self._config)["operations"].get(operation)
+        if auth is None or (routed or self.selected_for(operation)) == "ollama":
+            return True
+        return self.budget.requests_used < auth.max_requests
+
     def model_for(self, operation: str = "default", *, vision: bool = False) -> str:
         if hasattr(self._inner, "model_for"):
             return self._inner.model_for(operation, vision=vision)

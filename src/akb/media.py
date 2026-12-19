@@ -8,7 +8,7 @@ from pathlib import Path
 
 from akb.config import Config
 from akb.errors import AKBError, ProcessingError
-from akb.importers.instagram import normalize_url
+from akb.importers.instagram import TAG, distinct, normalize_text, normalize_url
 from akb.importers.tiktok import normalize_tiktok_url
 from akb.process_control import run_child
 from akb.storage import write_json
@@ -16,6 +16,10 @@ from akb.storage import write_json
 INPUT_FORMATS = "mov,matroska,webm"
 FRAME_PATTERN = re.compile(r"Parsed_showinfo.*?\bn:\s*(\d+)\s+pts:\s*(-?\d+)\s+pts_time:\s*(\S+)")
 TIME_BASE = re.compile(r"Parsed_showinfo.*?config in time_base:\s*(\d+)/(\d+)")
+SCENE_SCORE = re.compile(r"lavfi\.scene_score=([0-9.]+)")
+# The publisher's own description of the video, written by yt-dlp during the same request.
+PUBLISHED = "published.json"
+PUBLISHED_FIELDS = "%(.{uploader,uploader_id,channel,description,tags})j"
 
 
 def executable(name: str) -> str:
@@ -84,7 +88,7 @@ def whisper_filter(model: Path, config: Config, destination: Path) -> str:
     )
 
 
-def download_command(tool: str, ffmpeg: str, url: str) -> list[str]:
+def download_command(tool: str, ffmpeg: str, url: str, *, metadata_only: bool = False) -> list[str]:
     extractor = "Instagram"
     try:
         location = normalize_url(url)
@@ -129,6 +133,10 @@ def download_command(tool: str, ffmpeg: str, url: str) -> list[str]:
         "mp4",
         "--output",
         "input.%(ext)s",
+        "--print-to-file",
+        PUBLISHED_FIELDS,
+        PUBLISHED,
+        "--skip-download" if metadata_only else "--no-simulate",
         "--",
         canonical,
     ]
@@ -154,6 +162,91 @@ def download(tool: str, ffmpeg: str, url: str, directory: Path) -> Path:
     if len(media) != 1 or not media[0].is_file() or media[0].is_symlink():
         raise ProcessingError("video_missing")
     return media[0]
+
+
+def published_metadata(path: Path) -> dict | None:
+    """Read the creator, caption and hashtags that yt-dlp reported. Other fields are ignored."""
+    try:
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > 262144:
+            return None
+        line = path.read_text(encoding="utf-8", errors="replace").splitlines()[0]
+        data = json.loads(line)
+    except (OSError, IndexError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if isinstance(data.get("creator"), dict) or "caption" in data:
+        # AKB stores the checked form. Reading it again checks it again.
+        creator = data.get("creator") if isinstance(data.get("creator"), dict) else {}
+
+        def first(name: str) -> object:
+            values = creator.get(name)
+            return values[0] if isinstance(values, list) and values else None
+
+        data = {
+            "description": data.get("caption"),
+            "uploader": first("display_name"),
+            "channel": first("username"),
+            "tags": data.get("hashtags"),
+        }
+
+    def text(name: str, limit: int) -> str:
+        value = data.get(name)
+        return normalize_text(value.strip())[:limit] if isinstance(value, str) else ""
+
+    caption = text("description", 5000)
+    names = {"display_name": text("uploader", 200), "username": text("channel", 100)}
+    tags = data.get("tags") if isinstance(data.get("tags"), list) else []
+    hashtags = distinct(
+        [normalize_text(tag).lstrip("#")[:80] for tag in tags if isinstance(tag, str)]
+        + TAG.findall(caption)
+    )
+    published = {
+        "creator": {key: [value] for key, value in names.items() if value},
+        "caption": caption,
+        "hashtags": [tag for tag in hashtags if tag][:30],
+    }
+    return published if any(published.values()) else None
+
+
+def fetch_published(tool: str, ffmpeg: str, url: str, directory: Path) -> dict | None:
+    """Ask for the publisher's metadata of media that AKB downloaded before it kept that."""
+    try:
+        result = run(download_command(tool, ffmpeg, url, metadata_only=True), directory, 60)
+    except (OSError, subprocess.TimeoutExpired, ProcessingError):
+        return None
+    return published_metadata(directory / PUBLISHED) if result.returncode == 0 else None
+
+
+def scene_changes(ffmpeg: str, frames: Path, count: int) -> list[float] | None:
+    """Measure how much each sampled frame differs from the one before it, from 0 to 1."""
+    pattern = str(frames).replace("%", "%%") + os.sep + "frame_%06d.png"
+    try:
+        report = media_command(
+            [
+                ffmpeg,
+                "-hide_banner",
+                "-nostdin",
+                "-framerate",
+                "1",
+                "-start_number",
+                "0",
+                "-i",
+                pattern,
+                "-vf",
+                "select='gte(scene,0)',metadata=print",
+                "-f",
+                "null",
+                "-",
+            ],
+            frames,
+            "scene_detection_failed",
+            timeout=120,
+        )
+    except ProcessingError:
+        return None
+    scores = [float(value) for value in SCENE_SCORE.findall(report)]
+    return scores if len(scores) == count else None
 
 
 def media_command(args: list[str], cwd: Path, failure: str, timeout: int = 300) -> str:

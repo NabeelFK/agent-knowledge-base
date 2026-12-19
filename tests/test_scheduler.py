@@ -13,11 +13,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import scripted
 from test_queue_worker import _cfg, _FakeClient, _synthesis_reply
 
 from akb import cli, inbox, queue_service, queue_worker, reassessment, records, scheduler
 from akb.config_schema import SETTINGS, resolve_settings
 from akb.errors import RequestError
+from akb.intelligence.evidence import INSIGHT_SCHEMA
 from akb.intelligence.providers import (
     ProviderError,
     ProviderRouter,
@@ -120,6 +122,8 @@ class ProviderErrorAndCooldownTests(unittest.TestCase):
                     return "claude-cli"
 
                 def chat(self, *args, **kwargs) -> dict:
+                    if len(args) > 2 and args[2] == INSIGHT_SCHEMA:
+                        return dict(scripted.EMPTY_INSIGHT)
                     _SeqClient.call_num += 1
                     if _SeqClient.call_num == 1:
                         return _synthesis_reply("Job 1 succeeds 100ms.", "J1")
@@ -353,6 +357,8 @@ class AuthorizationFinalizationAndReassessmentTests(unittest.TestCase):
             # Local reassessment runs through existing reassessment service with zero media downloads
             class _ReassessClient(_FakeClient):
                 def chat(self, *args, **kwargs) -> dict:
+                    if len(args) > 2 and args[2] == INSIGHT_SCHEMA:
+                        return dict(scripted.EMPTY_INSIGHT)
                     return {"subject": "UI easing", "topic": cfg.intelligence.scope[0]}
 
             with patch("akb.processing.process_one", side_effect=AssertionError("no download")):
@@ -551,6 +557,8 @@ class SchemaV7ConfigAndCLITests(unittest.TestCase):
                     return "claude-cli"
 
                 def chat(self, *args, **kwargs) -> dict:
+                    if len(args) > 2 and args[2] == INSIGHT_SCHEMA:
+                        return dict(scripted.EMPTY_INSIGHT)
                     op = kwargs.get("operation", "synthesis")
                     calls.append(op)
                     if op == "relevance" and len(calls) == 1:
@@ -638,6 +646,8 @@ class SchemaV7ConfigAndCLITests(unittest.TestCase):
                 last_provenance: dict = {}
 
                 def chat(self, *a, **kw):
+                    if len(a) > 2 and a[2] == INSIGHT_SCHEMA:
+                        return dict(scripted.EMPTY_INSIGHT)
                     raise ProviderError("timed out", "timeout", provider="claude-cli")
 
             router._instances["claude-cli"] = _TimeoutProv()  # type: ignore[assignment]
@@ -893,6 +903,8 @@ class SchemaV7ConfigAndCLITests(unittest.TestCase):
 
                 class ReassessmentClient(_FakeClient):
                     def chat(inner, *args, **kwargs):
+                        if len(args) > 2 and args[2] == INSIGHT_SCHEMA:
+                            return dict(scripted.EMPTY_INSIGHT)
                         self.assertEqual(kwargs["operation"], "reassessment")
                         self.assertTrue(
                             renewed.wait(5), "Heartbeat could not renew during inference"
@@ -1092,6 +1104,9 @@ class SchemaV7ConfigAndCLITests(unittest.TestCase):
                 )["results"]
             self.assertEqual(client.calls, 1)
             self.assertTrue((records.job_path(cfg, source_ids[0]) / "knowledge.json").is_file())
+            # Optional synthesis never exceeds the owner's budget or blocks the job.
+            record = records.current_record(records.job_path(cfg, source_ids[0]))
+            self.assertIn("insight_budget_exhausted", record["review_flags"])
             self.assertEqual(results[0]["job"]["state"], "completed")
             self.assertEqual(results[1]["job"]["blocked_reason"], "authorization_budget_exhausted")
             with database(cfg.database) as conn:
@@ -1142,6 +1157,8 @@ class SchemaV7ConfigAndCLITests(unittest.TestCase):
                 last_provenance: dict = {}
 
                 def chat(self, *a, **kw):
+                    if len(a) > 2 and a[2] == INSIGHT_SCHEMA:
+                        return dict(scripted.EMPTY_INSIGHT)
                     raise ProviderError("rate limited", "rate_limited", provider="claude-cli")
 
             fallback_called = []
@@ -1151,6 +1168,8 @@ class SchemaV7ConfigAndCLITests(unittest.TestCase):
                 last_provenance: dict = {}
 
                 def chat(self, *a, **kw):
+                    if len(a) > 2 and a[2] == INSIGHT_SCHEMA:
+                        return dict(scripted.EMPTY_INSIGHT)
                     fallback_called.append(True)
                     return {"ok": True}
 
@@ -1246,6 +1265,8 @@ class SchemaV7ConfigAndCLITests(unittest.TestCase):
 
                 class UnavailableLocal(_FakeClient):
                     def chat(self, *args, **kwargs):
+                        if len(args) > 2 and args[2] == INSIGHT_SCHEMA:
+                            return dict(scripted.EMPTY_INSIGHT)
                         if cancel_during_primary:
                             with database(cfg.database) as second:
                                 queue_service.cancel_job(second, job_id)

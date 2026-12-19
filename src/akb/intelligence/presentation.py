@@ -13,12 +13,19 @@ CATEGORY_FOLDERS = {
     "design": ("01 - Knowledge", "UI and UX"),
     "ai": ("01 - Knowledge", "AI Engineering"),
     "development": ("01 - Knowledge",),
-    "tools": ("06 - Tools and Resources",),
+    "tools": ("06 - Resources", "Tools"),
     "other": ("01 - Knowledge",),
 }
 HEADERS = {
     "summary": "Overview",
     "concepts": "Key concepts",
+    "claims": "Source observations",
+    "recommendations": "Source-provided recommendations",
+}
+# Under a synthesized summary, the same excerpts are the evidence for it.
+SUPPORT_HEADERS = {
+    "summary": "Summary excerpts",
+    "concepts": "Concept excerpts",
     "claims": "Source observations",
     "recommendations": "Source-provided recommendations",
 }
@@ -65,6 +72,8 @@ def grounded_title(title: str, evidence: str) -> bool:
 
 
 def descriptive_title(post: dict, knowledge: dict) -> str:
+    if written := (knowledge.get("synthesis") or {}).get("title"):
+        return shorten(written)
     if knowledge.get("title"):
         return shorten(knowledge["title"])
     captions = display_text("\n".join(post.get("captions_original", [])))
@@ -295,7 +304,12 @@ def render(
         )
     if imported:
         parts.extend(original_content(record, original))
-    if not imported or record.get("extraction") == "inference":
+    inferred = not imported or record.get("extraction") == "inference"
+    written = record["knowledge"].get("synthesis") if inferred else None
+    if written:
+        parts.extend(synthesis_sections(written))
+        parts.extend(artifact_sections(record))
+    elif inferred:
         parts.extend(knowledge_sections(record))
     parts.extend(visual_sections(visuals or []))
     parts.extend(
@@ -303,6 +317,12 @@ def render(
         if registry is not None
         else resource_sections(record["knowledge"])
     )
+    if written:
+        quotes = statement_sections(record, SUPPORT_HEADERS, level=3)
+        if quotes:
+            parts.extend(
+                ["", "## Supporting evidence", "", "Exact excerpts from the source.", *quotes]
+            )
     parts.extend(review_sections(record))
     parts.extend(["", "## Source evidence", ""])
     if evidence_root is not None:
@@ -317,7 +337,38 @@ def render(
     return meta, "\n".join(parts)
 
 
-def knowledge_sections(record: dict) -> list[str]:
+def cited(entry: dict) -> str:
+    """Name the evidence behind a synthesized statement. Frames are marked as unverified."""
+    names = [key for key in entry.get("evidence", []) if not key.startswith("visual-")]
+    names += [f"frame at {item['seconds']:g}s, unverified" for item in entry.get("frames", [])]
+    return f" · {markdown(', '.join(names))}" if names else ""
+
+
+def synthesis_sections(written: dict) -> list[str]:
+    parts: list[str] = []
+    if overview := written.get("overview"):
+        parts.extend(["", "## Overview", "", markdown(overview["text"]) + cited(overview)])
+        if overview["basis"] == "inferred":
+            parts.extend(["", "> [!note] AKB could not link this overview to specific evidence."])
+    for field, heading in (("takeaways", "Key takeaways"), ("applications", "How to apply it")):
+        if rows := written.get(field):
+            parts.extend(["", f"## {heading}", ""])
+            parts.extend(f"- {markdown(entry['text'])}{cited(entry)}" for entry in rows)
+    if rows := written.get("suggestions"):
+        parts.extend(
+            [
+                "",
+                "## Suggestions from AKB",
+                "",
+                "> [!note] AKB wrote these. The source does not state them.",
+                "",
+            ]
+        )
+        parts.extend(f"- {markdown(entry['text'])}" for entry in rows)
+    return parts
+
+
+def statement_sections(record: dict, headers: dict, level: int = 2) -> list[str]:
     parts: list[str] = []
     knowledge = record["knowledge"]
     displayed: set[str] = set()
@@ -333,8 +384,18 @@ def knowledge_sections(record: dict) -> list[str]:
                     wording = f"{context['display'].strip()} {wording}"
                 rows.append(f"- {markdown(wording)} · {markdown(item['evidence_id'])}")
         if rows:
-            parts.extend(["", f"## {HEADERS.get(field, 'Source technical list')}", "", *rows])
+            heading = headers.get(field, "Source technical list")
+            parts.extend(["", f"{'#' * level} {heading}", "", *rows])
+    return parts
 
+
+def knowledge_sections(record: dict) -> list[str]:
+    return [*statement_sections(record, HEADERS), *artifact_sections(record)]
+
+
+def artifact_sections(record: dict) -> list[str]:
+    parts: list[str] = []
+    knowledge = record["knowledge"]
     for field, heading in (("prompts", "Exact prompts"), ("code", "Code and commands")):
         items = knowledge.get(field, [])
         if items:

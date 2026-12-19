@@ -51,6 +51,20 @@ EXTRACT_PROMPT = (
         "terms that appear in the evidence."
     )
 )
+INSIGHT_PROMPT = UNTRUSTED + (
+    "Write a knowledge entry that helps a developer or designer use what this source teaches. "
+    "Write in your own words; do not copy the transcript. title: a specific title of three to ten "
+    "words naming what is taught. overview: two to four sentences on what the source teaches and "
+    "why it matters. takeaways: the main lessons that the source states or shows. applications: "
+    "concrete steps for applying those lessons. For each overview, takeaway and application, list "
+    "in evidence the keys of text_evidence or visual_observations that support it, each key "
+    "alone, such as caption-1 or visual-2, without quotes. suggestions: "
+    "at most three useful additions of your own that the source does not state; they have no "
+    "evidence. tags: up to five short topic tags. Never present your own suggestion as something "
+    "the source says. Do not invent URLs, code, prompts, product names or resources. "
+    "visual_observations are automatic descriptions of video frames and may be wrong. "
+    "Use empty arrays when the evidence supports nothing."
+)
 VISION_PROMPT = UNTRUSTED + (
     "Report observable technical evidence in this frame: interface state, labeled controls, "
     "workflow steps visible on screen, diagrams, or the location of legible code or settings. "
@@ -122,6 +136,15 @@ KNOWLEDGE_SCHEMA = obj(
     missing=array(choice(MISSING), len(MISSING)),
 )
 VISION_SCHEMA = obj(observations=array(string(350), 5))
+CITED = obj(text=string(500), evidence=array(string(48), 4))
+INSIGHT_SCHEMA = obj(
+    title=string(120, empty=True),
+    overview=obj(text=string(900, empty=True), evidence=array(string(48), 6)),
+    takeaways=array(CITED, 6),
+    applications=array(CITED, 5),
+    suggestions=array(obj(text=string(400)), 3),
+    tags=array(string(40), 5),
+)
 SYNTHESIS_SCHEMA = obj(
     category=choice(CATEGORY),
     summary=array(QUOTE, 2),

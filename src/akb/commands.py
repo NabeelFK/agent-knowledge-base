@@ -125,6 +125,8 @@ def finish(conn: sqlite3.Connection, config: Config, keys: list[str], vault: boo
         for name, outcome in refresh_indexes(conn, config).items():
             if outcome == "kept":
                 print(f"The {name} page was edited, so AKB left it unchanged.")
+            elif outcome == "skipped":
+                print(f"The {name} page could not be written. The next sync updates it.")
 
 
 def needs_vault(config: Config, args: argparse.Namespace) -> None:

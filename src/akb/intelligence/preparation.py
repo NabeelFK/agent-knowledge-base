@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from akb.intelligence.candidates import CODE, SETTING, TOOL, URL
 from akb.intelligence.evidence import Evidence
-from akb.intelligence.ocr import Frame, sample
+from akb.intelligence.ocr import Frame
 from akb.intelligence.spans import BULLET, display_text, match_key
 
 
@@ -137,7 +137,49 @@ def visual_added_value(ocr: list[dict], captions: list[str]) -> bool:
     return False
 
 
-def technical_frames(frames: list[Frame], ocr: list[dict], limit: int) -> list[Frame]:
+def settled_frames(
+    frames: list[Frame], changes: dict[str, float] | None, limit: int
+) -> list[Frame]:
+    """Choose frames that show a new screen state, away from the opening hook and closing call."""
+    if len(frames) <= limit:
+        return list(frames)
+    edge = max(1, round(len(frames) * 0.1))
+    interior = frames[edge:-edge] if len(frames) - 2 * edge >= limit else frames[1:-1] or frames
+    scores = [changes.get(frame.id) for frame in interior] if changes else []
+    if not scores or None in scores or not any(scores):
+        # Without a picture change to follow, the middle of equal parts covers the video.
+        return [interior[int((n + 0.5) * len(interior) / limit)] for n in range(limit)]
+    # A shot begins where the picture changes. Its middle shows the settled state.
+    threshold = max(0.06, sorted(scores)[int(len(scores) * 0.75)])
+    shots: list[list[int]] = [[0]]
+    for position, score in enumerate(scores[1:], 1):
+        if score >= threshold:
+            shots.append([])
+        shots[-1].append(position)
+    span = max(1.0, interior[-1].seconds - interior[0].seconds)
+    weighted = [
+        (interior[shot[len(shot) // 2]], scores[shot[0]] + 0.02 * min(len(shot), 5))
+        for shot in shots
+    ]
+    chosen: list[Frame] = []
+    while weighted and len(chosen) < limit:
+
+        def value(item: tuple[Frame, float]) -> float:
+            frame, weight = item
+            distance = min(
+                (abs(frame.seconds - other.seconds) / span for other in chosen), default=0
+            )
+            return weight + 0.3 * distance
+
+        best = max(weighted, key=value)
+        weighted.remove(best)
+        chosen.append(best[0])
+    return sorted(chosen, key=lambda frame: frame.seconds)
+
+
+def technical_frames(
+    frames: list[Frame], ocr: list[dict], limit: int, changes: dict[str, float] | None = None
+) -> list[Frame]:
     if not frames:
         return []
     words = {
@@ -150,9 +192,7 @@ def technical_frames(frames: list[Frame], ocr: list[dict], limit: int) -> list[F
     }
     frequency = Counter(word for frame in words.values() for word in frame)
     if not any(score for frame in words.values() for score in frame.values()):
-        # Interior samples avoid common title cards and calls to action.
-        interior = frames[1:-1] if len(frames) > 2 else frames
-        return sample(interior, limit)
+        return settled_frames(frames, changes, limit)
     span = max(1, frames[-1].seconds - frames[0].seconds)
     seen: set[str] = set()
     chosen: list[Frame] = []
