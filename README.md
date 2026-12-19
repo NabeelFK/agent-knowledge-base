@@ -159,6 +159,7 @@ The intelligence engine extracts quotes, resource references, and separately fla
 - [Interactive setup wizard and noninteractive configuration](docs/setup-wizard.md)
 - [Agent-assisted installation](docs/agent-installation.md)
 - [User-login startup service and lightweight system tray utility](docs/service-and-tray.md)
+- [Optional HiveMind desktop integration](docs/hivemind-integration.md)
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Inbox and processing queue](docs/inbox.md)
 - [Capture from other devices](docs/capture.md)

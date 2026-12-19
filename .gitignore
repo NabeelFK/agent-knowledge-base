@@ -137,6 +137,9 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+integrations/hivemind/**/bin/
+integrations/hivemind/**/obj/
+integrations/hivemind/**/out/
 
 # The fixture directory contains synthetic data only.
 !tests/fixtures/instagram-posts.json

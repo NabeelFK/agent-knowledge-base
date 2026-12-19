@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>HiveMind.AKB.Tests</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\AKB\AkbSettings.cs" Link="AkbSettings.cs" />
+    <Compile Include="..\AKB\AkbModels.cs" Link="AkbModels.cs" />
+    <Compile Include="..\AKB\AkbCliClient.cs" Link="AkbCliClient.cs" />
+    <Compile Include="..\AKB\AkbCaptureWriter.cs" Link="AkbCaptureWriter.cs" />
+  </ItemGroup>
+
+</Project>
