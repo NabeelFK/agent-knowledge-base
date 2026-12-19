@@ -102,6 +102,10 @@ DECISIONS = {
         "A cached provider cooldown is in force.",
         "Wait, or review 'akb providers runtime'.",
     ),
+    "deferred_budget": (
+        "The owner's daily external request allowance for unattended processing has been reached.",
+        f"Wait for the next UTC day reset, check 'akb service status', or run '{RUN} --authorize-external'.",
+    ),
     "deferred_schedule": (
         "The owner's processing window is closed.",
         f"Wait for the window, or run '{RUN} --no-download'.",

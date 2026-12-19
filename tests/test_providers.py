@@ -96,7 +96,7 @@ class ProviderRegistryAndConfigTests(unittest.TestCase):
 
     def test_provider_settings_marked_sensitive_and_validated(self):
         provider_keys = [k for k in SETTINGS if k.startswith("providers.")]
-        self.assertEqual(len(provider_keys), 31)
+        self.assertEqual(len(provider_keys), 34)
         for key in provider_keys:
             self.assertTrue(SETTINGS[key].sensitive, f"{key} must be marked sensitive")
         with tempfile.TemporaryDirectory() as td:
