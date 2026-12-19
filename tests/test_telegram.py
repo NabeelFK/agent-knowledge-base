@@ -23,6 +23,7 @@ from akb import (
     records,
     retrieval,
     search,
+    setup_service,
     storage,
     telegram_api,
     telegram_cli,
@@ -32,7 +33,7 @@ from akb import (
 )
 from akb import telegram_sync as sync
 from akb.agent_operations import scoped_config
-from akb.config import CaptureConfig
+from akb.config import CaptureConfig, load_config
 from akb.errors import RequestError
 from akb.importers.instagram import ImportResult, parse_post
 from akb.paths import LockBusy
@@ -1357,6 +1358,54 @@ class TelegramMonitorTests(unittest.TestCase):
         ):
             queue_watch.watch(self.cfg, stop=stop, max_runtime_seconds=30)
         self.assertGreaterEqual(len(passes), 3)
+
+    def test_disabling_telegram_stops_remote_polling_during_a_job(self):
+        config_file = self.root / "config.toml"
+        config_file.write_text(
+            f'[paths]\nworkspace = "{self.cfg.workspace.as_posix()}"\n'
+            f'[telegram]\nenabled = true\nuser_id = "{OWNER}"\n',
+            encoding="utf-8",
+        )
+        config = load_config(config_file, environ={})
+        with storage.database(config.database) as conn:
+            inbox.submit_text(conn, config, "synthetic queued work")
+        entered, saved, checked = threading.Event(), threading.Event(), threading.Event()
+        stop = queue_watch.StopRequest()
+
+        def reload_config():
+            current = load_config(config_file, environ={})
+            if not current.telegram_enabled:
+                checked.set()
+            return current
+
+        def remote(_config, *, clock, stopping):
+            if entered.is_set():
+                # Release the job so an unexpected second poll fails the assertion below.
+                checked.set()
+            else:
+                entered.set()
+                self.assertTrue(saved.wait(10))
+            return {"received": 0, "states": {}, "reason_code": ""}
+
+        def long_job(*_args, **_kwargs):
+            try:
+                self.assertTrue(entered.wait(10))
+                setup_service.apply_setup_plan(config_file, updates={"telegram.enabled": False})
+            finally:
+                saved.set()
+            self.assertTrue(checked.wait(10))
+            stop.request()
+            return {"results": []}
+
+        with (
+            patch.object(telegram_cli, "POLL_SECONDS", 0.05),
+            patch.object(telegram_cli, "run_sync", side_effect=remote) as poll,
+            patch.object(queue_watch.queue_worker, "run_queue", side_effect=long_job),
+        ):
+            result = queue_watch.watch(config, reload_config=reload_config, stop=stop)
+        self.assertEqual(result["stop_reason"], "stop_requested")
+        poll.assert_called_once()
+        self.assertFalse(load_config(config_file, environ={}).telegram_enabled)
 
     def test_busy_and_failing_passes_are_reported_and_paced(self):
         outcomes = [

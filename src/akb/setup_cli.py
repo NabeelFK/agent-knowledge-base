@@ -30,6 +30,7 @@ from akb.setup_service import (
     recommend_watch_thresholds,
     setup_summary,
 )
+from akb.telegram_privacy import NOTICE
 
 WIZARD_SECTIONS = (
     "paths",
@@ -678,10 +679,12 @@ def run_wizard(
             "  Uses one Telegram bot that you create and control via BotFather. Messages sent to "
             "your bot are stored by Telegram per Telegram's policies."
         )
-        if _ask_yes_no(
+        telegram_enabled = _ask_yes_no(
             "Enable optional Telegram mobile capture?", current.telegram_enabled, input_fn=input_fn
-        ):
-            updates["telegram.enabled"] = True
+        )
+        if telegram_enabled != current.telegram_enabled:
+            updates["telegram.enabled"] = telegram_enabled
+        if telegram_enabled:
             uid = _ask(
                 "Authorized numeric Telegram user ID (blank to discover later via 'akb telegram identify')",
                 current.telegram_user_id,
@@ -691,10 +694,30 @@ def run_wizard(
                 updates["telegram.user_id"] = uid
             next_steps.extend(
                 [
-                    "akb telegram notice && akb telegram consent --accept-policy telegram-v3",
-                    "akb telegram key init && akb telegram key export --file <recovery-file>",
-                    "akb telegram setup  # stores bot token in OS credential store",
-                    "See docs/mobile.md for iPhone Shortcut & Android sharing QR codes.",
+                    "Create or configure your own bot: docs/telegram.md#create-your-personal-bot",
+                    "After saving, use the same AKB configuration for each command below.",
+                ]
+            )
+            if not uid:
+                next_steps.extend(
+                    [
+                        "Send your bot a private message from your own Telegram account.",
+                        "akb telegram identify",
+                        "Replace YOUR_USER_ID with the numeric account ID printed by identify.",
+                        'akb config set telegram.user_id "YOUR_USER_ID"',
+                    ]
+                )
+            next_steps.extend(
+                [
+                    "akb telegram notice",
+                    "Read the notice and your bot policy. Accept only if you agree.",
+                    f"akb telegram consent --accept-policy {NOTICE}",
+                    "akb telegram key init",
+                    "Replace RECOVERY_FILE with a new private path outside the workspace.",
+                    'akb telegram key export --file "RECOVERY_FILE"',
+                    "Use the hidden prompt to give AKB your bot token.",
+                    "akb telegram setup",
+                    "See docs/mobile.md for phone sharing and the iPhone Shortcut.",
                 ]
             )
 

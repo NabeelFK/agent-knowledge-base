@@ -119,7 +119,7 @@ Each result says why it is related: the same resource, the same tags, the same w
 
 Semantic search starts disabled. It can find entries with a similar meaning, such as “animation” for “motion”. Keyword search works without a model.
 
-You need [Ollama](https://ollama.com/) and an embedding model. AKB never downloads one. `qwen3-embedding:0.6b` (639 MB, Apache 2.0), `embeddinggemma` (622 MB, Gemma terms) and `nomic-embed-text` (274 MB, Apache 2.0) have built-in prompt wording. Other local embedding models receive plain text.
+You need a running [local Ollama installation](installation.md#ollama-local-models-for-fully_local-or-hybrid-mode) and an embedding model. A text-generation model is unnecessary for search by meaning alone. AKB never downloads one. `qwen3-embedding:0.6b` (639 MB, Apache 2.0), `embeddinggemma` (622 MB, Gemma terms) and `nomic-embed-text` (274 MB, Apache 2.0) have built-in prompt wording. Other local embedding models receive plain text.
 
 ```text
 ollama pull qwen3-embedding:0.6b
@@ -127,6 +127,16 @@ akb config set search.embedding_model qwen3-embedding:0.6b
 akb config set search.semantic true
 akb index embed
 ```
+
+Index a workspace that already contains at least one note. For a new workspace, add a short test note, then rerun `akb index embed` and try this query with the same config:
+
+```text
+akb add --title "Focus ring reference" --text "Use a visible focus ring on keyboard navigation."
+akb index embed
+akb search "keyboard accessibility" --mode semantic
+```
+
+A semantic search should run without falling back to keywords. Results depend on similarity, so an empty result for a distant query can be normal. If AKB reports a missing or outdated index, rerun `akb index embed`. If it reports an unavailable model, check `ollama list`, the exact `search.embedding_model` tag, and the loopback Ollama server.
 
 `akb index embed` can take a while for a large collection. You can interrupt it and run it again, and `--limit` bounds one run. Afterwards, commands that change knowledge add up to 256 new passages, and `akb sync` adds all that are missing. Embedding runs on the CPU, so it does not compete with other models for GPU memory. `search.gpu = true` is faster, so it helps for a large first index. AKB unloads the model after indexing. After a search, Ollama keeps it for `search.keep_alive`, so the next search does not have to load it again. If `watch.min_memory_mib` is set, AKB adds no passages while less memory is free.
 

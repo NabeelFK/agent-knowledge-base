@@ -1108,6 +1108,48 @@ class ManagedPathTests(unittest.TestCase):
                 with self.assertRaises(AKBError):
                     managed_child(root, child.name)
 
+    def test_database_rechecks_a_sidecar_unlinked_during_stat(self):
+        for replace_with_link in (False, True):
+            with self.subTest(replace_with_link=replace_with_link):
+                with tempfile.TemporaryDirectory() as name:
+                    cfg = _cfg(Path(name).resolve())
+                    with database(cfg.database):
+                        pass
+                    journal = cfg.database.with_name(cfg.database.name + "-journal")
+                    journal.touch()
+                    original_stat = Path.stat
+                    observed_unlink = False
+
+                    def stat_during_unlink(path, *args, **kwargs):
+                        nonlocal observed_unlink
+                        if (
+                            path != journal
+                            or observed_unlink
+                            or sys._getframe(1).f_globals["__name__"] != "akb.storage"
+                        ):
+                            return original_stat(path, *args, **kwargs)
+                        metadata = list(original_stat(path, *args, **kwargs))
+                        path.unlink()
+                        if replace_with_link:
+                            os.link(cfg.database, path)
+                        observed_unlink = True
+                        metadata[3] = 0  # POSIX may report the inode after its last unlink.
+                        return os.stat_result(metadata)
+
+                    with patch.object(Path, "stat", stat_during_unlink):
+                        if replace_with_link:
+                            with (
+                                self.assertRaisesRegex(AKBError, "regular files"),
+                                database(cfg.database, readonly=True),
+                            ):
+                                self.fail("Opened a database with a hard-linked journal")
+                        else:
+                            with database(cfg.database, readonly=True) as conn:
+                                self.assertEqual(
+                                    conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 0
+                                )
+                    self.assertTrue(observed_unlink)
+
     def test_many_processes_can_open_the_database_while_one_writes(self):
         with tempfile.TemporaryDirectory() as name:
             cfg = _cfg(Path(name).resolve())

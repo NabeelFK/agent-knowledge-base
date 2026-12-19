@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from akb import cli, notes, setup_cli, setup_service
+from akb import cli, credentials, notes, setup_cli, setup_service, telegram_api, telegram_cli
 from akb.config import load_config
 from akb.errors import RequestError
 from akb.permissions import PolicyStore
@@ -228,6 +229,76 @@ class SetupTests(unittest.TestCase):
         )
         self.assertFalse(canceled["applied"])
         self.assertEqual(load_config(self.cfg_file).search.scope, "effective")
+
+    def telegram_wizard(self, *answers):
+        responses = iter(answers)
+        lines = []
+        result = setup_cli.run_wizard(
+            self.cfg_file,
+            only="telegram",
+            input_fn=lambda _: next(responses),
+            output_fn=lines.append,
+        )
+        self.assertEqual(list(responses), [])
+        return result, lines
+
+    def test_telegram_steps_use_separate_powershell_compatible_commands(self):
+        result, lines = self.telegram_wizard("yes", "", "yes")
+        steps = result["next_steps"]
+        commands = [step for step in steps if step.startswith("akb ")]
+        self.assertEqual(
+            commands,
+            [
+                "akb telegram identify",
+                'akb config set telegram.user_id "YOUR_USER_ID"',
+                "akb telegram notice",
+                "akb telegram consent --accept-policy telegram-v3",
+                "akb telegram key init",
+                'akb telegram key export --file "RECOVERY_FILE"',
+                "akb telegram setup",
+            ],
+        )
+        self.assertIn("docs/telegram.md#create-your-personal-bot", "\n".join(lines))
+        for command in commands:
+            self.assertIn(f"  {command}", lines)
+            self.assertNotIn("&&", command)
+            cli.parser().parse_args(shlex.split(command)[1:])
+        self.assertTrue(result["applied"])
+        self.assertEqual(load_config(self.cfg_file).telegram_user_id, "")
+
+    def test_telegram_no_disables_on_reload_and_yes_requires_owner_confirmation(self):
+        self.cfg_file.write_text(
+            f'[paths]\nworkspace = "{self.workspace.as_posix()}"\n'
+            '[telegram]\nenabled = true\nuser_id = "67890"\n',
+            encoding="utf-8",
+        )
+        with (
+            patch.object(credentials, "system_store", side_effect=AssertionError("credential store")),
+            patch.object(telegram_api, "live_request", side_effect=AssertionError("network")),
+        ):
+            disabled, _ = self.telegram_wizard("no", "yes")
+            self.assertTrue(disabled["applied"])
+            self.assertEqual(disabled["next_steps"], [])
+            config = load_config(self.cfg_file)
+            self.assertFalse(config.telegram_enabled)
+            self.assertEqual(config.telegram_user_id, "67890")
+            with self.assertRaises(RequestError) as denied:
+                telegram_cli.run_sync(config)
+            self.assertEqual(denied.exception.code, "telegram_disabled")
+
+            canceled, _ = self.telegram_wizard("yes", "", "no")
+            self.assertFalse(canceled["applied"])
+            self.assertFalse(load_config(self.cfg_file).telegram_enabled)
+
+            enabled, _ = self.telegram_wizard("yes", "", "yes")
+            self.assertTrue(enabled["applied"])
+            self.assertNotIn("akb telegram identify", enabled["next_steps"])
+            config = load_config(self.cfg_file)
+            self.assertTrue(config.telegram_enabled)
+            self.assertEqual(config.telegram_user_id, "67890")
+            with self.assertRaises(RequestError) as denied:
+                telegram_cli.run_sync(config)
+            self.assertEqual(denied.exception.code, "telegram_consent_required")
 
     def test_legacy_pre_marker_note_migration_preserves_user_edits(self):
         self.workspace.mkdir(parents=True)

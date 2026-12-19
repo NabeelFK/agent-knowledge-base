@@ -2,15 +2,71 @@
 
 Telegram capture is experimental and off by default. The owner turns it on with `akb config set telegram.enabled true`. This owner-only setting cannot be changed by agents. Until it is on, AKB reads no bot token and makes no Telegram request. Each installation runs its own bot, and its operator is responsible for following Telegram's terms. Telegram has not reviewed AKB, and questions about AI use of Telegram-derived data remain open; see the [privacy and operator guide](telegram-privacy.md). Local capture through `akb capture` works independently.
 
+## Create your personal bot
+
+1. Install [Telegram](https://telegram.org/apps) on your phone or computer. Open it and sign in with your own phone number. If you are new to Telegram, follow the prompts to verify the number and create your personal account. On your phone, use this same account when sharing to AKB.
+2. Open the verified [@BotFather](https://t.me/BotFather) account in Telegram. Tap **Start** if prompted, then send `/newbot`.
+3. Enter a display name such as **My AKB Capture**. Then choose a unique username ending in `bot`, such as `my_akb_capture_bot` if available. The name appears in the chat. The username is what you search for or enter in the iPhone Shortcut.
+4. BotFather replies with a link to your bot and an API token. Anyone with that token can control the bot. Keep it in a password manager or paste it directly into AKB's hidden prompt. Keep it out of terminal commands, config files, environment variables, screenshots, URLs, shared notes and messages to your bot.
+5. In BotFather, send `/setjoingroups`, select your bot, and choose **Disable**. Leave inline mode off. Use the bot in a one-to-one chat and keep its link to yourself. BotFather's group privacy setting controls which group messages a bot receives. It does not prevent someone from opening a private chat with the bot. AKB checks both the sender ID and private chat ID against the owner ID you supply. [BotFather commands and token management](https://core.telegram.org/bots/features#botfather)
+6. Adapt the [operator policy template](telegram-privacy-policy-template.md) and [publish it for your bot through BotFather](telegram-privacy.md#operator-checklist) before using the bot.
+
+## Pair your bot with AKB
+
+Use the same AKB configuration for every command below. If you ran setup with an explicit file, put `--config "path/to/config.toml"` after `akb` in each example, and replace the path with yours.
+
+1. [Install AKB and run guided setup](installation.md#quick-installation-by-operating-system). Install the `telegram` extra in the same Python environment. From an AKB checkout with that environment active, run `python -m pip install ".[telegram]"`. The extra provides encryption. AKB also needs access to your OS credential store. Windows uses Credential Manager, macOS uses your login Keychain, and Linux needs `secret-tool` and a running, unlocked Secret Service. [Credential storage and key recovery](telegram-privacy.md#at-rest-encryption)
+2. Open the link BotFather gave you, check the username, tap **Start** if prompted, and send a short test message from your own account. This message is for identifying your account.
+3. On your computer, enable the receiver and ask AKB for the account ID. Paste the token into the hidden prompt when asked.
+
+   ```text
+   akb config set telegram.enabled true
+   akb telegram identify
+   ```
+
+   `identify` prints the numeric IDs of pending private senders. It stores no token and consumes no messages. On a new bot used only by you, expect one ID. If you see several and cannot tell which is yours, use a fresh bot and send from your account alone before continuing. This setting accepts an account ID, not your bot's name or ID.
+4. Replace `<your-user-id>` with the number from the previous step. Read your published policy and the AKB notice. If you agree, record consent using the policy ID in the notice. The current ID is `telegram-v3`. Consent applies to messages sent after you accept it, so send a new capture after pairing.
+
+   ```text
+   akb config set telegram.user_id <your-user-id>
+   akb telegram notice
+   akb telegram consent --accept-policy telegram-v3
+   ```
+
+5. Create the encryption key, make a passphrase-protected recovery export in a new file outside the workspace, and pair the bot. Replace the export path with a private location. Paste the bot token again when `setup` asks. Save the recovery file and its passphrase separately.
+
+   ```text
+   akb telegram key init
+   akb telegram key export --file "<private path outside the workspace>"
+   akb telegram setup
+   akb telegram status
+   ```
+
+   Look for an enabled, configured, consented and paired workspace with encryption initialized. The status command reads local state. Use the first capture below to verify live delivery. If setup reports unencrypted legacy state, follow the [legacy recovery instructions](telegram-privacy.md#purge-and-key-erasure) before reconnecting.
+
+## Send your first capture
+
+Send `https://example.com/` to your bot in the private chat. On the computer, run `akb telegram sync` for one bounded poll, then run `akb inbox list` to check the result. The bot should send a receipt once AKB accepts the link. If you already added that link, the receipt may report it as existing or already queued. For a queued job, run `akb queue get <job-id>` using the job ID from the inbox or queue. The receipt confirms acceptance. Job status tells you what happened after that.
+
+Use the [phone sharing and iPhone Shortcut guide](mobile.md) after the first capture works. For continuous collection while your computer is running, use `akb queue watch` or [configure login startup](service-and-tray.md#run-the-monitor-at-login). For an offline computer or paused collection, see [delivery and receipts](#delivery-and-receipts).
+
+## Troubleshoot pairing and delivery
+
+| What you see | What to check |
+| --- | --- |
+| No IDs from `identify` | Send a new private message to the right bot and try again with the token for that bot. Other apps polling the same bot can consume the update first. Use a dedicated bot with one receiver. |
+| A Telegram connection or authorization error | Check Internet access and the token in BotFather. A rejected or revoked token needs replacement. If the bot is connected to a webhook or another poller, use a fresh dedicated bot or disconnect the other integration first. |
+| Setup rejects consent, encryption or the credential store | Run `akb telegram status` and `akb telegram key status` with the same config. Check the owner ID, notice and consent, the `telegram` extra, and the unlocked OS credential store. Restore the matching recovery key if it is missing from an existing workspace. |
+| Telegram shows sent, but there is no receipt | Send a new link after consent from your authorized account in the private chat, then run `akb telegram sync`. Check `akb telegram status` for cooldowns and recent problems. Messages sent before consent, from other accounts or in groups do not qualify. If the update expired, resend it. |
+| Receipt arrives but processing has not finished | Check `akb inbox list` or `akb queue list`. [Inspect or run a job](inbox.md#manual-runs-and-continuous-monitoring). [Check attachment limits and held content](#links-and-held-content). |
+
+## Disconnect or replace a token
+
+Run `akb telegram disconnect` to withdraw consent and remove the stored token. Held captures and the encryption key remain. Set `akb config set telegram.enabled false` if you also want to turn the feature off. Removing captures and erasing the key are separate actions described below.
+
+If a token is exposed, open your bot in BotFather and revoke the token in its **API Token** settings. Use BotFather's `/token` command to obtain a fresh token for the same bot. Disconnect in AKB to remove the old local token. To resume, enable the receiver if you turned it off, review and record consent again, and run `akb telegram setup` with the new token. Keep the existing encryption key. Test with a fresh private message sent after consent. [BotFather token management](https://core.telegram.org/bots/features#botfather)
+
 ## Configuration and commands
-
-The receiver is designed for one owner-controlled BotFather bot per AKB installation. The owner sends URLs, text, and supported files to the bot in a private conversation from their personal Telegram account. AKB matches the numeric sender and private chat IDs against `telegram.user_id`. Group and channel messages are excluded. Native sharing or messaging is the workflow on iPhone, Android, and desktop.
-
-The Telegram app does not show the numeric ID. Send your bot a message, then run `akb telegram identify`: it asks for the token with a hidden prompt, prints only the numeric IDs of private senders, stores nothing and leaves the messages pending. Prepare the ID with `akb config set telegram.user_id <id>`. The ID is an owner-only setting. Keep the bot token out of configuration files, environment variables, command-line arguments, and shared material. The receiver uses Windows Credential Manager, macOS Keychain, or Linux Secret Service through `secret-tool`.
-
-Before connecting, read `akb telegram notice` and the bot operator's privacy policy. If you agree, record your consent with `akb telegram consent --accept-policy telegram-v3`. The receiver requires consent for the configured account and current notice. New consent only covers newly sent messages. Earlier pairings require explicit consent before reconnecting.
-
-Telegram capture requires the `telegram` extra for encrypted local storage. From the checkout, run `python -m pip install ".[telegram]"` in AKB's Python environment. Create the workspace encryption key with `akb telegram key init`, then make a passphrase-protected recovery export with `akb telegram key export --file <path outside the workspace>`. Setup and sync require the library and a matching key. They also refuse to run while unencrypted Telegram data from an earlier version remains. See [encryption and key recovery](telegram-privacy.md#at-rest-encryption).
 
 | Command | Purpose |
 | --- | --- |

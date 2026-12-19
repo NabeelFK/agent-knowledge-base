@@ -4,9 +4,9 @@ AKB reads saved-post and saved-collection JSON files from an Instagram export. T
 
 ## Request your export
 
-1. In Instagram settings, open **Accounts Center** or **Meta Account**, then **Your information and permissions → Export your information**.
-2. Create an export for your Instagram profile and choose **Export to device**. Choose the **Saved** category if it appears, select the date range, and request **JSON**.
-3. Download and extract the archive when it is ready. Keep both copies in private storage. Labels and folder layouts can vary across accounts and app versions. [Instagram Help Center](https://help.instagram.com/181231772500920)
+1. Sign in to Instagram on the app or web with the profile that saved the posts. In Settings, open **Accounts Center** or **Meta Account**, then **Your information and permissions → Export your information**.
+2. Create an export for your Instagram profile and choose **Export to device**. Choose the **Saved** category if it appears, select a date range that covers the saved posts, choose **JSON**, and select **Start export**.
+3. Return to **Export your information** to download the archive when it is ready. Extract it and search the extracted folders for the saved-post and collection files below. Keep both copies in private storage. Labels and folder layouts can vary across accounts and app versions. [Instagram Help Center](https://help.instagram.com/181231772500920)
 
 ## Import and inspect your sources
 

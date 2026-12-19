@@ -4,7 +4,7 @@ AKB imports TikTok video links from an account export you download yourself. The
 
 ## Request your export
 
-1. In the TikTok app, open **Profile → Menu → Settings and privacy → Account → Download your data**.
+1. Sign in to the TikTok account that saved the videos. In the app, open **Profile → Menu → Settings and privacy → Account → Download your data**.
 2. Select the information you want to export. If TikTok offers an activity category that includes favorites, select it. Choose **JSON** or **TXT** and submit the request.
 3. Return to the same screen and open **Download data** when TikTok says the file is ready. Download it to your computer and keep it in private storage. [TikTok's account export instructions](https://support.tiktok.com/en/account-and-privacy/personalized-ads-and-data/requesting-your-data)
 

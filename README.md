@@ -71,7 +71,7 @@ Run the commands without `--dry-run` to import. AKB reads exports locally. For n
 
 ## Mobile capture
 
-1. On your computer, set up and pair your own Telegram bot with AKB. Telegram capture is experimental and starts disabled. [Set up Telegram capture](docs/telegram.md)
+1. On your computer, set up and pair your own Telegram bot with AKB. Telegram capture is experimental and starts disabled. [Create a Telegram bot and pair it with AKB](docs/telegram.md#create-your-personal-bot)
 2. On iPhone or Android, open the Instagram Reel or TikTok video, tap **Share**, choose **Telegram**, and send the link to your bot’s conversation. If the app only offers **Copy link**, paste the link in the chat. Android steps have simulated coverage and still need testing on a device.
 3. On iPhone, you can also add **Send to AKB** from the QR code below. Enter your bot’s username when prompted. The Shortcut opens the bot conversation with the link filled in. You still need the paired bot and must tap **Send**.
 
@@ -150,10 +150,10 @@ Open **Store → Install from folder…** in HiveMind and select the package dir
 
 | Topic | Guides |
 | --- | --- |
-| Install and configure | [Supported platforms and installation profiles](docs/installation.md) · [Interactive and scripted setup](docs/setup-wizard.md) · [Configuration keys and paths](docs/configuration.md) · [Agent-assisted installation](docs/agent-installation.md) |
+| Install and configure | [Supported platforms and installation profiles](docs/installation.md) · [Setup wizard and where to get its values](docs/setup-wizard.md#where-to-get-the-setup-values) · [Configuration keys and paths](docs/configuration.md) · [Agent-assisted installation](docs/agent-installation.md) |
 | Import and capture | [Instagram exports](docs/instagram.md) · [TikTok exports](docs/tiktok.md) · [Supported sources and URLs](docs/sources.md) · [Phone sharing and the iPhone Shortcut](docs/mobile.md) · [Browser installation and capture](docs/desktop.md) · [Capture files for scripts and other apps](docs/capture.md) |
-| Telegram | [Bot setup and pairing](docs/telegram.md) · [Telegram privacy and retention](docs/telegram-privacy.md) · [Bot privacy policy template](docs/telegram-privacy-policy-template.md) · [Synthetic device trial](docs/telegram-trial.md) |
-| Process and organize | [Media tools, models and extraction](docs/intelligence.md) · [Local, cloud and hybrid provider routes](docs/providers.md) · [Inbox and queue controls](docs/inbox.md) · [Notes, collections and resources](docs/knowledge.md) · [Keyword and semantic search](docs/search.md) |
+| Telegram | [Create and pair a Telegram bot](docs/telegram.md#create-your-personal-bot) · [Telegram privacy and retention](docs/telegram-privacy.md) · [Bot privacy policy template](docs/telegram-privacy-policy-template.md) · [Synthetic device trial](docs/telegram-trial.md) |
+| Process and organize | [Media tools, models and extraction](docs/intelligence.md) · [Local AI, transcription and OCR setup](docs/installation.md#media-tools-and-model-verification) · [Cloud AI setup](docs/providers.md#set-up-a-cloud-provider) · [Inbox and queue controls](docs/inbox.md) · [Notes and Obsidian setup](docs/knowledge.md#set-up-an-obsidian-vault) · [Keyword and semantic search](docs/search.md) |
 | Connect agents and apps | [Supported agent clients](docs/agent-integrations.md) · [Local MCP server](docs/mcp.md) · [AKB skills](docs/agent-skills.md) · [Agent permission policy](docs/permissions.md) · [HiveMind integration](docs/hivemind-integration.md) |
 | Run and maintain | [Login startup and tray controls](docs/service-and-tray.md) · [Recover interrupted work](docs/recovery.md) · [Back up or move a workspace](docs/migration.md) · [Storage and architecture](docs/architecture.md) |
 

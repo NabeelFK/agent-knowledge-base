@@ -10,7 +10,7 @@ Save what you find while browsing with the **Send to AKB** button, or with a com
 
 ## Add the browser button
 
-The button comes with AKB. Run this to see where it is on your computer:
+The button comes with [AKB](installation.md#quick-installation-by-operating-system). Install a supported browser on the same computer and open its normal profile. [Chrome download](https://www.google.com/chrome/) · [Edge download](https://www.microsoft.com/edge/download) · [Brave download](https://brave.com/download/). Run this command to find the extension folder in your AKB installation:
 
 ```text
 akb capture browser
@@ -27,6 +27,8 @@ akb capture browser
    ```
 
 The button also works without opening its options. It then saves to `AKB Capture` in your download folder.
+
+For a first capture, open `https://example.com/` and select **Send to AKB**. After the button shows **OK**, run `akb capture scan` and check `akb inbox list` using the same config as the folder setup. If the browser asks where to save the capture, keep the file in the AKB capture folder.
 
 ### Choose another folder
 

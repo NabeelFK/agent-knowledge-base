@@ -12,6 +12,42 @@ AKB derives the mode from the routes for `relevance`, `vision`, `synthesis` and 
 
 Switching between modes never deletes existing knowledge, collections, resources, relevance decisions, or historical provider provenance, and never triggers silent reprocessing.
 
+## Set up a cloud provider
+
+For a signed-in CLI route such as `claude-cli`, install the command-line client, sign in using an account that can run it, and confirm the executable is on PATH. [Claude Code setup](https://code.claude.com/docs/en/setup). Codex and Antigravity inference routes also require their [experimental provider controls](#experimental-cli-providers-codex-cli-antigravity-cli). Installing a client for MCP does not configure AKB inference.
+
+For an API route, create a key with permission to use the model you choose. Follow the provider's setup and billing instructions. An app subscription may be separate from API access.
+
+| AKB provider ID | Where to create the key | Variable AKB reads |
+| --- | --- | --- |
+| `openai-api` | [OpenAI API quickstart](https://developers.openai.com/api/docs/quickstart) | `OPENAI_API_KEY` |
+| `anthropic-api` | [Get a Claude API key](https://platform.claude.com/docs/en/get-api-key) | `ANTHROPIC_API_KEY` |
+| `gemini-api` | [Set up a Gemini API key](https://ai.google.dev/gemini-api/docs/api-key) | `GEMINI_API_KEY` |
+
+Give the key to the terminal process that launches AKB. Use a password manager or hidden prompt and keep it out of AKB config, saved commands and shell history. For example, in Windows PowerShell:
+
+```powershell
+$env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'OpenAI API key' -AsSecureString)).Password
+```
+
+In Bash:
+
+```bash
+read -r -s -p "OpenAI API key: " OPENAI_API_KEY
+export OPENAI_API_KEY
+```
+
+Use the variable for your provider and run AKB from that terminal. A terminal-scoped variable is not inherited by a service started separately at login. Start with a manual run before setting up unattended access. If a key is exposed, revoke it in the provider's console, create a replacement, and update the process environment.
+
+Run `akb setup --only intelligence` to choose a cloud or hybrid route. Enter a model ID available to your account and enable external inference for the provider you choose. Leave image and reassessment consent off unless you intend to use those operations. Then inspect your settings and validate the provider locally. This example uses OpenAI. Substitute your provider ID.
+
+```text
+akb providers status
+akb providers validate openai-api
+```
+
+Validation checks configuration and credential availability. If it passes and you want a live check, run `akb providers test openai-api --allow-external --yes`. It sends synthetic text to the provider and may incur a charge. Look for `ok=True`. If authentication fails, check the variable in the terminal that launches AKB, the key's permissions and your provider's account and billing settings. If dispatch is denied, check [external authorization](#external-and-experimental-authorization) and the chosen route. For a real job, [authorize its provider and request limit](#authentication-and-billing-safety).
+
 ## Providers and verification
 
 | Provider ID | Support Tier | Execution Assurance | Locality | Text | Vision | Structured JSON | Supported Modes | Verification Status |

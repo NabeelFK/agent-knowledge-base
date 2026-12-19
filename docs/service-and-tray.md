@@ -10,6 +10,8 @@ Ordinary installation (`scripts/setup.ps1`, `scripts/setup.sh`, `pip install`) n
 2. **Manually started foreground monitor:** Run `akb queue watch` in a terminal window.
 3. **Opt-in user-login startup:** Register a user-level background service with `akb service install`.
 
+Start with `akb queue watch` in a terminal if you want to see the monitor before registering it at login. Keep that terminal open during the check. In a second terminal, use `akb queue monitor-status` with the same config to check whether it is active. Stop the foreground monitor before testing login startup. Preview the registration, check the config path, install it and run `akb service start` if the monitor is not running yet. `akb service status` shows both registration and monitor state.
+
 ### Security, privacy, and operational guarantees
 
 - **User-level only:** Uses no administrator privileges or elevation (`LeastPrivilege` on Windows, `~/Library/LaunchAgents` on macOS, `~/.config/systemd/user` on Linux). Starts only after you sign in on a running computer.
@@ -55,6 +57,8 @@ akb --config config.toml service uninstall
 | macOS | LaunchAgent (`~/Library/LaunchAgents/io.akb.akb-monitor-<id>.plist`) | Live LaunchAgent verification pending | Run `akb --config config.toml queue watch` or load the generated plist manually with `launchctl bootstrap` |
 | Linux | systemd user unit (`~/.config/systemd/user/akb-monitor-<id>.service`) | Live systemd verification pending | Run `akb --config config.toml queue watch` or enable the unit manually with `systemctl --user enable --now` |
 
+Use your own account's session for startup registration. Linux automatic startup requires a working systemd user session and `systemctl --user`; on systems without it, use the foreground monitor. If registration exists but the monitor stops, check `akb service logs --lines 50` with the same config. Check the executable and config still exist where they did at registration before changing any settings.
+
 Configure optional vault note writing and log rotation in `config.toml`:
 
 ```toml
@@ -99,6 +103,8 @@ akb --config config.toml tray
 # Or via the dedicated entry point:
 akb-tray --config config.toml
 ```
+
+Run the tray in a desktop session and look for the AKB icon in the notification area, overflow menu or menu bar. Open its menu to read the monitor state. Some Linux desktops need a system tray or status notifier host. If the icon is unavailable, confirm the `tray` extra is installed in AKB's Python environment and use `akb tray status` for the same workspace.
 
 Configure defaults in `config.toml`:
 

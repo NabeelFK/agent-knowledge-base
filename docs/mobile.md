@@ -6,7 +6,7 @@ Telegram capture is experimental and off by default. Set it up on your computer 
 
 ## Before you start
 
-1. Finish the Telegram setup on your computer: your bot, `telegram.user_id`, consent and `akb telegram connect`.
+1. [Create your own bot and pair it with AKB](telegram.md#create-your-personal-bot). Finish the first test capture before setting up sharing.
 2. Install Telegram on your phone and sign in with the same Telegram account that you paired with AKB. Your conversation with the bot appears on every device signed in to that account, so the phone needs no pairing of its own.
 3. Open the conversation with your bot once on the phone. Sending it a short message is a quick test: AKB replies after it has saved the message.
 
@@ -54,7 +54,7 @@ Whether a link's video is downloaded and processed depends on your settings on t
 
 Telegram's sent indicator means Telegram has the message. AKB's reply is the receipt: it means AKB saved the message, and it says whether a link was queued, was already queued, or was already in AKB. It never means processing has finished.
 
-When your computer is off or AKB is not running, Telegram keeps the message for up to 24 hours, and the receipt arrives after AKB collects it. If AKB was not running for longer than that, the message is lost and you get no receipt. Send it again. [Delivery and receipts](telegram.md#delivery-and-receipts)
+When your computer is off or AKB is not running, Telegram keeps the message for up to 24 hours, and the receipt arrives after AKB collects it. If the pending update expires, AKB cannot collect it even if the message still appears in your chat. Send it again. [Delivery and receipts](telegram.md#delivery-and-receipts)
 
 ## iPhone Shortcut
 
@@ -66,7 +66,7 @@ The Shortcut holds your bot's username, which anyone can see in Telegram. It nev
 
 1. Scan the code with your iPhone, or open [Send to AKB](https://www.icloud.com/shortcuts/de6b2a3e43154de79385f88c6b302942) on it, and add the Shortcut.
 2. When it asks, enter your own bot's username without the @.
-3. In any app, tap **Share**, choose **Send to AKB**, and tap **Send** in Telegram.
+3. In an app that shares a link or text, tap **Share**, choose **Send to AKB**, and tap **Send** in Telegram. Check that Telegram opened your own bot chat. If the Shortcut is missing from the share sheet, check **Show in Share Sheet** in its Shortcuts settings and confirm the app is sharing a URL or text. [Show a shortcut in the share sheet](https://support.apple.com/guide/shortcuts/apd163eb9f95/ios)
 
 ### Build it yourself
 

@@ -48,9 +48,16 @@ Use the path to your copy of `HiveMind.exe` if it is installed elsewhere. The sc
 
 ## Install from a package folder
 
-1. Install and configure [AKB](installation.md) and install HiveMind. For a source build, use the directory printed by the script. If you have a prebuilt package ZIP, extract it and use the folder containing `app.json`. The .NET SDK is only needed for a source build.
+1. On Windows, [download and install HiveMind](https://hive-mind.us/download/) and open it. [Install AKB and run setup](installation.md#quick-installation-by-operating-system). For a source build, use the directory printed by the script above. If you already have a prebuilt package ZIP, extract it and use the folder containing `app.json`. The .NET SDK is only needed for a source build.
 2. In HiveMind, open **Store → Install from folder…** and select the package folder. Then open **AKB** from HiveMind’s library.
-3. In the AKB panel’s **Settings** tab, choose the **AKB executable**. Set **Configuration file** if you want to select a specific workspace. Select **Save settings**, then **Test connection**.
+3. In AKB's **Settings**, choose **AKB executable** and select the full path to `.venv/Scripts/akb.exe` in your checkout if you used its setup script. Choose the same **Configuration file** you use in the terminal. Select **Save settings**, then **Test connection**. Expect **Connected. Configuration is valid.**
+4. Add a test note in the terminal using the configuration you entered in HiveMind:
+
+   ```text
+   akb add --title "HiveMind setup test" --text "AKB is connected to this workspace."
+   ```
+
+   Open **Knowledge** in HiveMind and search for the note title. If the connection fails or the note is missing, run `akb config validate` and `akb search "HiveMind setup test"` using the same executable and config you entered in HiveMind.
 
 ## Browse and search notes
 
@@ -80,7 +87,7 @@ akb --config config.toml agents install claude-code --scope user --yes
 akb --config config.toml agents install codex --scope user --yes
 ```
 
-Inspect active permissions and client status anytime from the **Agents & Permissions** tab or via `akb permissions show` and `akb agents status`.
+Inspect active permissions and client status anytime from the **Agents & Permissions** tab or via `akb permissions show` or `akb agents status claude-code --scope user`. Substitute `codex` for a Codex client.
 
 ## Security, privacy, and uninstall
 

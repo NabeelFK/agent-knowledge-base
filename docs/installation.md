@@ -15,7 +15,8 @@ The core CLI can import and search offline without extra Python packages. For AI
 
 ## Prerequisites
 
-- **Required:** Python 3.11 or later with `pip` and `venv`.
+- **Python 3.11 or later with `pip` and `venv`.** Use the [official Python downloads](https://www.python.org/downloads/) on Windows or macOS. On Windows, open a new PowerShell window after installation and check `python --version`. If only the Python launcher works, check `py --version` and pass `-Python py` to the Windows setup script. On macOS and Linux, check `python3 --version`. On Linux, use your distribution's Python and install its venv package if it is separate, such as `python3-venv` on Debian or Ubuntu. [Python virtual environments](https://docs.python.org/3/library/venv.html)
+- **An AKB checkout or an AKB wheel you already have.** Open a terminal in the folder containing `pyproject.toml` for the checkout instructions. If you have repository access, you can use [GitHub's clone instructions](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) or extract a source archive you received. The setup scripts use the checkout. Use the wheel instructions below if you received a wheel.
 - **Optional Python extras** (never required for core AKB):
   - `[mcp]` — Official MCP Python SDK (`mcp>=2.3.0,<3`) for the local stdio MCP server (`akb mcp` / `akb-mcp`).
   - `[telegram]` — `cryptography>=42` for encrypted local Telegram holds (`akb telegram`).
@@ -51,6 +52,10 @@ sh scripts/setup.sh --extra mcp,telegram,tray
 # Launch guided onboarding:
 .venv/bin/akb setup
 ```
+
+The scripts create the `.venv` folder beside `pyproject.toml`. Use that environment for the guide commands. In PowerShell you can invoke `& "./.venv/Scripts/akb.exe"` followed by the arguments. On macOS or Linux, use `.venv/bin/akb` followed by the arguments or activate the environment with `. .venv/bin/activate`. If PowerShell blocks activation scripts, call the executable directly.
+
+In the wizard, choose **core** for your first offline search. Pick a private workspace folder where your account can write. Keep using the same config file. After saving, try the [README's sample note and search](../README.md#quick-start) to confirm setup. If `akb` cannot be found, check that the setup script completed and run the executable from the environment above.
 
 ### Install from a checkout or wheel
 
@@ -119,9 +124,9 @@ AKB never downloads models or installs system packages automatically.
 
 ### FFmpeg, FFprobe, and yt-dlp
 
-- **Windows:** Install a full FFmpeg build that includes the `whisper` filter (tested with FFmpeg 9.0 full build from gyan.dev) and `yt-dlp` (tested with `2026.12.12`). If a `winget` alias cannot be launched directly, set explicit paths under `[tools]` in `config.toml`.
+- **Windows:** From the [FFmpeg download page](https://ffmpeg.org/download.html), choose a Windows build that includes the `whisper` filter. The tested build was FFmpeg 9.0 full from gyan.dev. Extract it and add its `bin` directory to your user PATH, or point `tools.ffmpeg` and `tools.ffprobe` at the extracted executables. If you want to acquire public video links, follow the [yt-dlp installation guide](https://github.com/yt-dlp/yt-dlp/wiki/Installation). Set `tools.yt_dlp` if the executable is outside PATH or a package-manager alias cannot be launched.
 - **macOS / Linux:** Install `ffmpeg` (with `whisper` filter for transcription, or standard build with `--no-transcript`) and `yt-dlp` via your package manager (`brew`, `apt`, `dnf`, etc.).
-- Verify the Whisper filter: `ffmpeg -hide_banner -h filter=whisper`.
+- Open a new terminal after changing PATH. Check `ffmpeg -version`, `ffprobe -version` and, if installed, `yt-dlp --version`. Run `ffmpeg -hide_banner -h filter=whisper` for the binary AKB will use. If it reports an unknown filter, choose a build with Whisper support or process with `--no-transcript`. `akb doctor` shows the tools AKB resolves.
 
 ### Whisper speech model
 
@@ -132,13 +137,15 @@ akb model download --yes
 akb model verify
 ```
 
+Run `akb model verify` with the same config you use for processing. For the first transcription, process a supported video you have permission to use and inspect its [source evidence](search.md#read-one-source) for speech or transcript text. With a different model file, set `whisper.model` to its path. Match the model and language to the audio.
+
 ### Ollama local models (for `fully_local` or `hybrid` mode)
 
-1. Install Ollama and pull a local model explicitly:
+1. Install Ollama using its [official quickstart](https://docs.ollama.com/quickstart). Start the Ollama app on Windows or macOS. On Linux, check that its service is running or start `ollama serve` in a separate terminal when no server is running. In the AKB setup wizard, use the exact local tag you pull. For example:
    ```text
    ollama pull qwen3.5:4b
    ```
-2. Optional local semantic search embedding model:
+2. For [search by meaning](search.md#search-by-meaning), pull its separate embedding model:
    ```text
    ollama pull qwen3-embedding:0.6b
    ```
@@ -147,14 +154,17 @@ akb model verify
    - Set `OLLAMA_MODELS=/path/to/ollama-models` (restart Ollama afterward) to store model weights on another drive.
 4. Verify local readiness:
    ```text
+   ollama list
    akb doctor --require-intelligence
    ```
+
+   Check that `ollama list` shows the exact tag in `ollama.model`. For a first inference check, run `akb providers test ollama --yes`. It sends synthetic text to local Ollama and reports `ok=True` on success. If AKB cannot connect, check that the server is running at the loopback endpoint in `ollama.endpoint`.
 
 ### PaddleOCR and GPU compatibility guidance
 
 Keep CPU and GPU PaddleOCR installations in separate Python 3.12 virtual environments and point `[ocr].python` at the chosen interpreter.
 
-**CPU environment (Windows / Linux):**
+**CPU environment on Windows PowerShell:**
 
 ```powershell
 py -3.12 -m venv .venv-ocr
@@ -162,6 +172,10 @@ py -3.12 -m venv .venv-ocr
 ```
 
 - On Windows CPU, keep `ocr.enable_mkldnn = false` (oneDNN workaround validated during testing).
+
+On Linux, use a Python 3.12 environment and its `bin/python` rather than `Scripts\python.exe`. Check the [upstream PaddlePaddle package instructions](https://www.paddlepaddle.org.cn/install/quick) for your platform and accelerator.
+
+After installing the packages, [provision the OCR model directories and configure the interpreter](intelligence.md#paddleocr). Set `ocr.python` to the executable in your OCR environment. Use the directory containing each model's files for `ocr.detection_dir` and `ocr.recognition_dir`. Enable OCR, run `akb doctor --require-intelligence`, then process one known image or video with readable text and check its evidence. If the check reports missing packages or weights, check that AKB is using your OCR environment and the actual model directories.
 
 **NVIDIA GPU environment (tested on Windows 11, RTX 3070 Ti Laptop 8 GB, CUDA 12.6):**
 
@@ -182,9 +196,9 @@ py -3.12 -m venv .venv-ocr-gpu
 - **Interactive onboarding & noninteractive setup:** [Setup wizard](setup-wizard.md)
 - **Agent-assisted installation:** [Agent-assisted installation](agent-installation.md)
 - **Login startup service & system tray / menu bar utility:** [Startup service and tray utility](service-and-tray.md)
-- **Obsidian vault setup:** `akb init --vault /path/to/vault` (optional; AKB is standalone and works without Obsidian). See [Managing knowledge](knowledge.md).
-- **Instagram & TikTok imports:** [Instagram guide](instagram.md) · [Source adapters and TikTok imports](sources.md)
-- **Mobile & desktop capture:** [Capture overview](capture.md) · [Mobile capture (iPhone & Android)](mobile.md) · [Desktop browser capture](desktop.md) · [Telegram capture](telegram.md)
+- **[Create or connect an Obsidian vault](knowledge.md#set-up-an-obsidian-vault)**
+- **Instagram & TikTok imports:** [Instagram guide](instagram.md) · [TikTok export and import](tiktok.md)
+- **Mobile & desktop capture:** [Capture overview](capture.md) · [Mobile capture (iPhone & Android)](mobile.md) · [Desktop browser capture](desktop.md) · [Create and pair your Telegram bot](telegram.md#create-your-personal-bot)
 - **AI agents & MCP permissions:** [Agent integrations](agent-integrations.md) · [Local MCP server](mcp.md) · [Agent permissions](permissions.md)
 - **Configuration reference:** [Configuration](configuration.md)
 

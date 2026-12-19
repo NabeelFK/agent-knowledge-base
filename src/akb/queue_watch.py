@@ -338,6 +338,20 @@ def watch(
     observer = resources or ResourceObserver(monotonic=monotonic, utcnow=utcnow)
     workspace = config.workspace.resolve()
     vault = config.vault
+    config_lock = threading.Lock()
+
+    def current_config() -> Config:
+        if reload_config is None:
+            return config
+        with config_lock:
+            refreshed = reload_config()
+        if refreshed.workspace.resolve() != workspace or refreshed.vault != vault:
+            raise RequestError(
+                "Workspace or vault changed. Restart the queue monitor.",
+                "watch_restart_required",
+            )
+        return refreshed
+
     monitor_id = f"watch-{uuid.uuid4().hex[:16]}"
     started = monotonic()
     base = {
@@ -508,7 +522,7 @@ def watch(
             if loop.done():
                 loop.result()
                 remote_passes.pop(name)
-        if not enabled:
+        if not enabled(config):
             if name in remote_off:
                 remote_off[name].set()
             remote_state.pop(name, None)
@@ -516,18 +530,24 @@ def watch(
             off, results = threading.Event(), queue.SimpleQueue()
             remote_off[name], remote_results[name] = off, results
 
+            def stopping():
+                return remote_stop.is_set() or off.is_set() or bool(reason())
+
             def passes():
-                while not (remote_stop.is_set() or off.is_set() or reason()):
+                while not stopping():
                     remote_busy.set()
                     try:
-                        # The current configuration, so an owner change applies to the next pass.
+                        # Jobs can occupy the main loop while the receiver keeps polling.
+                        refreshed = current_config()
+                        if stopping() or not enabled(refreshed):
+                            return
                         details = remote_outcome(
                             name,
                             lambda: run(
-                                config,
+                                refreshed,
                                 *args,
                                 clock=lambda: utcnow().timestamp(),
-                                stopping=lambda: remote_stop.is_set() or bool(reason()),
+                                stopping=stopping,
                                 **options,
                             ),
                         )
@@ -552,13 +572,7 @@ def watch(
         emit("starting")
         try:
             while not (stop_reason := reason()):
-                if reload_config is not None:
-                    config = reload_config()
-                    if config.workspace.resolve() != workspace or config.vault != vault:
-                        raise RequestError(
-                            "Workspace or vault changed. Restart the queue monitor.",
-                            "watch_restart_required",
-                        )
+                config = current_config()
                 if monitor_paused(workspace):
                     emit("paused_by_owner")
                     if exit_when_idle:
@@ -591,7 +605,7 @@ def watch(
                     collect_remote(
                         remote_executor,
                         "telegram",
-                        config.telegram_enabled and config.telegram_user_id,
+                        lambda cfg: cfg.telegram_enabled and bool(cfg.telegram_user_id),
                         telegram_cli.POLL_SECONDS,
                         telegram_cli.run_sync,
                     )

@@ -3,6 +3,21 @@
 Use `akb agents` to install AKB's skill and register its local MCP server with a supported client.
 Choose the workspace and policy separately. [Local MCP server](mcp.md) · [Agent permissions](permissions.md)
 
+## Connect your first client
+
+1. Install and sign in to the client you want to use. For Claude Code or Codex, start the terminal client once and confirm it can open a session. Use the project directory you will open later. [Claude Code setup](https://code.claude.com/docs/en/setup) · [Codex CLI setup](https://developers.openai.com/codex/cli). For other supported clients, follow their installation and sign-in instructions first. [Gemini CLI installation](https://geminicli.com/docs/get-started/installation/) · [Antigravity documentation](https://antigravity.google/docs)
+2. Install [AKB with the MCP extra](mcp.md#install-mcp-support) in the Python environment you use for AKB. Run `akb agents detect`. If the client is not detected, open a new terminal and check that the client's command is on PATH there.
+3. In the workspace the client should read, add a test note. Choose the read-only profile only if you want all clients connected to this workspace to have that policy. Replace the config and project paths below with yours. Use `codex` in place of `claude-code` for Codex.
+
+   ```text
+   akb --config "<path to config.toml>" add --title "Agent setup test" --text "AKB is connected."
+   akb --config "<path to config.toml>" permissions profile read-only --yes
+   akb --config "<path to config.toml>" agents plan claude-code --scope project --target "<absolute project directory>"
+   akb --config "<path to config.toml>" agents install claude-code --scope project --target "<absolute project directory>" --yes
+   ```
+
+4. Open a new client session in that project. Approve project or MCP configuration if prompted and if you trust the project and the AKB server entry. Ask the client to use AKB to search for **Agent setup test**. A successful connection returns the test note. If the tool is missing, check `akb agents status claude-code --scope project --target "<absolute project directory>"` with your client and target, then check the workspace policy with `akb permissions show`. A cloud-backed client may send retrieved notes to its own provider. Use synthetic material for the first check.
+
 ## Supported clients and test coverage
 
 The table records the versions and workflows tested. “Fixture tests” means the integration was exercised with synthetic configuration or protocol tests. It does not establish behavior in a live client session.

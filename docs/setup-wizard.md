@@ -40,6 +40,21 @@ The full wizard walks through:
 14. Local MCP permission preset (`disabled`, `read-only`, `inbox-capture`, or `knowledge-editor`)
 15. Tray notification preferences, a review of the changes, and validation diagnostics
 
+## Where to get the setup values
+
+| What the wizard asks for | What to enter or do |
+| --- | --- |
+| Workspace path and config | Pick a private folder for AKB data. The default config is `config.toml` in the current directory when present. If you use `--config`, keep passing the same file to later commands and integrations. [Installation](installation.md#quick-installation-by-operating-system) |
+| Ollama model or cloud route | Use the exact local tag shown by `ollama list`, or the model ID your cloud account can use. [Install local models](installation.md#ollama-local-models-for-fully_local-or-hybrid-mode) · [Set up provider credentials](providers.md#set-up-a-cloud-provider) |
+| Whisper or OCR | Install the needed tools and model files first, then select their actual local paths where required. [Transcription and OCR setup](installation.md#media-tools-and-model-verification) |
+| Obsidian vault | Select the folder opened as a vault in Obsidian. [Create or connect a vault](knowledge.md#set-up-an-obsidian-vault) |
+| Capture folder | Save the browser extension's options first and use the full folder path it prints. [Browser capture setup](desktop.md#add-the-browser-button) |
+| Telegram account ID | Create your own bot and use `akb telegram identify` after sending it a private message. Leave the ID blank if you will discover it later. Enabling capture here saves config settings. Consent, key setup and bot pairing follow in the owner CLI. [Create and pair a bot](telegram.md#create-your-personal-bot) |
+| Agent client and permissions | Install and sign in to the client, install AKB with `mcp`, and choose the access profile before registering and testing the client. [First connection](agent-integrations.md#connect-your-first-client) |
+| Monitor, tray, or login startup | Start with a foreground monitor if you want to watch the first job. Follow your OS's tray or login instructions when ready. [Monitor and startup setup](service-and-tray.md) |
+
+The wizard previews config changes. After saving, run `akb config validate` and `akb doctor` with the same config. Then run the first-use check in the guide for the integration you enabled. Set up the [semantic index](search.md#search-by-meaning) separately if you want search by meaning.
+
 ## Re-running a single section
 
 Update one area without repeating the full onboarding wizard:

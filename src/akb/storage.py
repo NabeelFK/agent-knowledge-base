@@ -9,7 +9,7 @@ from typing import Iterator
 
 from akb.errors import AKBError
 from akb.importers.instagram import ImportResult, merge_post
-from akb.paths import file_lock, managed_child
+from akb.paths import RESOLVE_ATTEMPTS, file_lock, managed_child
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -671,13 +671,22 @@ def database(
         yield None
         return
     for suffix in ("", "-journal", "-wal", "-shm"):
-        file = managed_child(path.parent, path.name + suffix)
-        try:
-            metadata = file.stat()
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        for _ in range(RESOLVE_ATTEMPTS):
+            file = managed_child(path.parent, path.name + suffix)
+            try:
+                metadata = file.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                break
+            if stat.S_ISREG(metadata.st_mode):
+                if metadata.st_nlink == 1:
+                    break
+                if suffix and metadata.st_nlink == 0:
+                    # SQLite may unlink a sidecar after stat has resolved its inode.
+                    # Recheck the name so a replacement must pass the same checks.
+                    continue
             raise AKBError("Database files must be regular files owned by one workspace.")
+        else:
+            raise AKBError("A database sidecar kept changing while the workspace was opened.")
     if not readonly:
         path.parent.mkdir(parents=True, exist_ok=True)
     connection = (

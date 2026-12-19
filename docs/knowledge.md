@@ -4,6 +4,19 @@ Use these commands to add your own material, organize sources, track resources, 
 
 Changes to the vault are opt-in. Add `--write-note` where available, or run `akb sync --write-note` to update notes and generated indexes.
 
+## Set up an Obsidian vault
+
+1. Install [Obsidian](https://obsidian.md/download). Open the vault switcher and create a local vault, or open an existing folder as a vault. Note the full folder path. AKB uses that folder for Markdown notes. [Obsidian vault setup](https://obsidian.md/help/vault)
+2. Run `akb setup --only obsidian` with the configuration you normally use. Enter the vault folder and agree to initialize missing AKB folders and templates if you want them. [Setup wizard](setup-wizard.md#re-running-a-single-section)
+3. Add a test note, then write the vault notes:
+
+   ```text
+   akb add --title "Vault setup test" --text "My first AKB note in Obsidian."
+   akb sync --write-note
+   ```
+
+   Open the same vault in Obsidian and search for **Vault setup test**. If it is missing, check that `paths.vault` points to the open vault and that both commands used the same workspace. If a Windows file lock prevented a write, close the affected note and run the sync again. [Notes and your edits](#notes-and-your-edits)
+
 ## Collections
 
 Use `akb collections import-instagram` to map previously imported Instagram saved folders into knowledge collections. Run it again after another export to add memberships. Mapping keeps the AKB collection ID after a rename. Rerunning the command restores exported memberships that you manually removed. `akb sync --write-note` refreshes **Knowledge collections** in the vault. It links available source notes and shows the state of pending and removed records.
