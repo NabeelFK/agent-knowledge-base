@@ -273,7 +273,9 @@ class SetupTests(unittest.TestCase):
             encoding="utf-8",
         )
         with (
-            patch.object(credentials, "system_store", side_effect=AssertionError("credential store")),
+            patch.object(
+                credentials, "system_store", side_effect=AssertionError("credential store")
+            ),
             patch.object(telegram_api, "live_request", side_effect=AssertionError("network")),
         ):
             disabled, _ = self.telegram_wizard("no", "yes")
