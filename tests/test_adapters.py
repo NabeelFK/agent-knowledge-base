@@ -16,7 +16,7 @@ from akb.authorization import open_agent
 from akb.config import load_config
 from akb.config_service import ConfigurationService
 from akb.errors import RequestError
-from akb.importers.instagram import parse_export
+from akb.importers.instagram import normalize_url, parse_export
 from akb.importers.tiktok import parse_tiktok_export
 from akb.network_safety import validate_public_url, verify_public_dns
 from akb.permissions import PolicyStore
@@ -72,6 +72,18 @@ class AdapterAndNormalizationTests(unittest.TestCase):
         ig1 = adapters.detect_url("https://www.instagram.com/reel/AbC_123/?igsh=xyz")[1]
         ig2 = adapters.detect_url("https://m.instagram.com/reels/AbC_123/?utm_source=share")[1]
         ig3 = adapters.detect_url("https://instagr.am/reel/AbC_123/")[1]
+        # A link copied from a profile names the account first.
+        ig4 = adapters.detect_url("https://www.instagram.com/synthetic.maker/reel/AbC_123/")[1]
+        self.assertEqual((ig4.adapter, ig4.canonical_url), ("instagram", ig3.canonical_url))
+        with self.assertRaises(RequestError) as share:
+            adapters.detect_url("https://www.instagram.com/share/reel/BAsynthetic/")
+        self.assertEqual(share.exception.code, "instagram_share_link")
+        with self.assertRaises(ValueError):
+            normalize_url("https://www.instagram.com/share/reel/BAsynthetic/")
+        # Other Instagram pages stay ordinary web references.
+        self.assertEqual(
+            adapters.detect_url("https://www.instagram.com/synthetic.maker/")[1].adapter, "web"
+        )
         self.assertEqual(ig1.source_id, ig2.source_id)
         self.assertEqual(ig1.source_id, ig3.source_id)
         self.assertEqual(ig1.canonical_url, "https://www.instagram.com/reel/AbC_123/")

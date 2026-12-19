@@ -7,6 +7,7 @@ from typing import Any
 
 from akb.errors import RequestError
 from akb.importers.instagram import POST_PATH as IG_POST_PATH
+from akb.importers.instagram import SHARE_PATH as IG_SHARE_PATH
 from akb.importers.tiktok import TIKTOK_HOSTS, normalize_tiktok_url
 from akb.network_safety import validate_public_url
 from akb.paths import hashed_source_key, source_key
@@ -137,10 +138,16 @@ class InstagramAdapter(SourceAdapter):
             validated = validate_public_url(url, allowed_hosts=INSTAGRAM_HOSTS)
         except RequestError:
             return False
-        return bool(IG_POST_PATH.fullmatch(validated.path))
+        return bool(IG_POST_PATH.fullmatch(validated.path) or IG_SHARE_PATH.match(validated.path))
 
     def parse_url(self, url: str) -> NormalizedSource:
         validated = validate_public_url(url, allowed_hosts=INSTAGRAM_HOSTS)
+        if IG_SHARE_PATH.match(validated.path):
+            # The code in a share link is not the post's code, and finding the post needs a request.
+            raise RequestError(
+                "Instagram share links are not supported. Use the post's own link.",
+                "instagram_share_link",
+            )
         match = IG_POST_PATH.fullmatch(validated.path)
         if not match:
             raise RequestError("Unsupported or invalid Instagram post URL.", "invalid_url")

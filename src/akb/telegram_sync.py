@@ -67,11 +67,12 @@ def _secret(text, token):
 
 
 def _links(text, entities):
+    """Return the links in a message and the text that is left once they are removed."""
     if re.fullmatch(r"https?://\S+", text.strip(), re.I):
-        return [text.strip()]
+        return [text.strip()], ""
     # Telegram entity offsets are measured in UTF-16 units, including astral characters.
     encoded = text.encode("utf-16-le", "surrogatepass")
-    links = []
+    links, spans = [], []
     if isinstance(entities, list):
         for entry in entities[:50]:
             if not isinstance(entry, dict) or entry.get("type") != "url":
@@ -82,11 +83,21 @@ def _links(text, entities):
                     url = encoded[2 * start : 2 * (start + length)].decode("utf-16-le")
                 except UnicodeError:
                     continue
-                if re.fullmatch(r"https?://\S+", url, re.I) and url not in links:
-                    links.append(url)
+                # Telegram marks a link that was typed or shared without its scheme as well.
+                if not re.match(r"[a-z][a-z0-9+.-]*://", url, re.I) and re.fullmatch(
+                    r"[\w.-]+\.[a-z]{2,}(?:[/?#]\S*)?", url, re.I
+                ):
+                    url = f"https://{url}"
+                if re.fullmatch(r"https?://\S+", url, re.I):
+                    spans.append((start, start + length))
+                    if url not in links:
+                        links.append(url)
                 if len(links) == 10:
                     break
-    return links
+    rest = bytearray(encoded)
+    for start, end in spans:
+        rest[2 * start : 2 * end] = b" \x00" * (end - start)
+    return links, bytes(rest).decode("utf-16-le", "surrogatepass")
 
 
 def _file_part(message):
@@ -149,9 +160,10 @@ def parts_for(update, user_id, token):
         elif len(content) > 16384:
             parts.append({"error": "invalid_content"})
         elif content.strip().partition(" ")[0] not in {"/start", "/help"}:
-            urls = _links(content, message.get("entities", message.get("caption_entities")))
+            urls, rest = _links(content, message.get("entities", message.get("caption_entities")))
             parts.extend({"kind": "url", "text": url} for url in urls)
-            if content.strip() not in urls:
+            # A message of links alone, as share sheets often send, holds no separate text.
+            if not urls or re.search(r"\w", rest):
                 parts.append({"kind": "text", "text": content})
     if (file := _file_part(message)) is not None:
         parts.append(
@@ -401,6 +413,9 @@ FAILURE_NOTICES = {
     "stored. Revoke that token through BotFather.",
     "attachment_too_large": "The file is too large.",
     "invalid_content": "The text is too long.",
+    "instagram_share_link": "Instagram share links that start with instagram.com/share are not "
+    "supported. In Instagram, tap Share, then Copy link, and send the link of the post itself.",
+    "invalid_url": "The link is not one AKB can use. Send a public http or https link.",
 }
 
 

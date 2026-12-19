@@ -12,7 +12,11 @@ from urllib.parse import urlsplit
 from akb.errors import AKBError
 from akb.paths import source_key
 
-POST_PATH = re.compile(r"/(reel|reels|p|tv)/([A-Za-z0-9_-]{1,64})/?")
+# Links copied from a profile carry the account name first: /name/reel/code/.
+POST_PATH = re.compile(
+    r"/(?:(?!share/)[A-Za-z0-9._]{1,30}/)?(reel|reels|p|tv)/([A-Za-z0-9_-]{1,64})/?"
+)
+SHARE_PATH = re.compile(r"/share/")
 HOSTS = {"instagram.com", "www.instagram.com", "m.instagram.com"}
 TAG = re.compile(r"(?<![\w#])#(\w+)")
 DM_GATE = re.compile(

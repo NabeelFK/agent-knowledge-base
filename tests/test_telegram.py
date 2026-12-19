@@ -399,6 +399,27 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(self.bot.calls.count("file"), 1)
         self.assertEqual(len(self.bot.receipts), 2)
 
+    def test_shared_instagram_links_become_reels_and_share_links_are_explained(self):
+        profile = "https://www.instagram.com/synthetic.maker/reel/AbC_123/?igsh=synthetic"
+        shared = "https://www.instagram.com/share/reel/BAsynthetic/"
+        text = f"{profile}\n{shared}"
+        links = [
+            {"type": "url", "offset": 0, "length": len(profile)},
+            {"type": "url", "offset": len(profile) + 1, "length": len(shared)},
+        ]
+        self.bot.updates = [message(1, 1, text=text, entities=links)]
+        self.run_pass()
+        self.run_pass()
+        (source,) = self.rows("sources")
+        payload = json.loads(source["payload"])
+        self.assertEqual((payload["platform"], payload["kind"]), ("instagram", "reel"))
+        self.assertEqual(payload["url"], "https://www.instagram.com/reel/AbC_123/")
+        (notice,) = self.bot.receipts
+        self.assertTrue(notice["text"].startswith("Partly saved: 1 of 2 parts"))
+        self.assertIn("instagram.com/share are not supported", notice["text"])
+        # Nothing was held for the text, because the message held only links.
+        self.assertEqual(len(self.rows("inbox_submissions")), 1)
+
     def test_partial_failure_keeps_accepted_caption_and_explains_the_rest(self):
         self.bot.updates = [
             message(1, 1, caption="keep this", document=document("../bad.png")),
@@ -988,6 +1009,42 @@ class TelegramTests(EncryptedCase):
         self.assertTrue(finished.is_set())
         self.assertEqual(len(self.rows("inbox_submissions")), 1)
         self.assertEqual(self.rows("inbox_submissions")[0]["runtime_channel"], "capture")
+
+
+class ShareSheetMessageTests(unittest.TestCase):
+    """Messages shaped like those that phone share sheets send, without encryption or a bot."""
+
+    def parts(self, text, *spans):
+        encoded = len(text.encode("utf-16-le")) // 2
+        entities = []
+        for found in spans:
+            start = len(text[: text.index(found)].encode("utf-16-le")) // 2
+            entities.append({"type": "url", "offset": start, "length": len(found)})
+        self.assertLessEqual(max([0, *(e["offset"] for e in entities)]), encoded)
+        return sync.parts_for(message(1, 1, text=text, entities=entities), OWNER, TOKEN)[2]
+
+    def test_a_link_alone_or_with_only_spacing_holds_no_text(self):
+        reel = "https://www.instagram.com/reel/AbC_123/?igsh=synthetic"
+        self.assertEqual(self.parts(f"  {reel}\n"), [{"kind": "url", "text": reel}])
+        tiktok = "https://vm.tiktok.com/ZM8abcXYZ/"
+        self.assertEqual(
+            self.parts(f"{reel}\n\n{tiktok} ", reel, tiktok),
+            [{"kind": "url", "text": reel}, {"kind": "url", "text": tiktok}],
+        )
+
+    def test_words_around_a_shared_link_stay_held_as_text(self):
+        text = "🌱 Synthetic caption from a share sheet https://vm.tiktok.com/ZM8abcXYZ/"
+        found = self.parts(text, "https://vm.tiktok.com/ZM8abcXYZ/")
+        self.assertEqual(found[0], {"kind": "url", "text": "https://vm.tiktok.com/ZM8abcXYZ/"})
+        self.assertEqual(found[1], {"kind": "text", "text": text})
+
+    def test_a_link_without_its_scheme_is_completed(self):
+        text = "instagram.com/reel/AbC_123/"
+        self.assertEqual(
+            self.parts(text, text), [{"kind": "url", "text": "https://instagram.com/reel/AbC_123/"}]
+        )
+        # Something Telegram marks as a link but that is no web address stays text.
+        self.assertEqual(self.parts("ftp://x", "ftp://x"), [{"kind": "text", "text": "ftp://x"}])
 
 
 class ActivationTests(unittest.TestCase):
