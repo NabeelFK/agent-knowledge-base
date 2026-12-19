@@ -128,6 +128,7 @@ class Entry:
 
     kind: str
     active: bool
+    completed: bool = False
     text: dict[str, list[str]] = field(default_factory=dict)
     facets: set[tuple[str, str]] = field(default_factory=set)
     # Retained frames with the unverified description of each.
@@ -285,7 +286,9 @@ def knowledge_entry(
     ).fetchone():
         return None
     post, row, record = parts
-    entry = Entry("knowledge", indexed_status(row, chosen.get(key)) == "complete")
+    entry = Entry(
+        "knowledge", indexed_status(row, chosen.get(key)) == "complete", row["status"] == "complete"
+    )
     entry.mark("kind", "knowledge")
     describe_source(entry, post, row, chosen.get(key))
     describe_knowledge(entry, post, row, record)
@@ -323,6 +326,13 @@ def resource_entry(
         post, row, record = parts
         decision = chosen.get(source)
         describe_source(entry, post, row, decision)
+        if (
+            ref["current"]
+            and (source in own or not own)
+            and row["status"] == "complete"
+            and conn.execute("SELECT 1 FROM record_files WHERE source_id = ?", (source,)).fetchone()
+        ):
+            entry.completed = True
         if indexed_status(row, decision) != "complete":
             hidden.add(source)
         if record is not None:
@@ -352,7 +362,9 @@ def resource_entry(
 def stored_text(config: Config, stored: str) -> str | None:
     """Read a text file from the library. Images and missing files have no text."""
     path = managed_file(config.workspace, stored)
-    if not stored.startswith("library/") or path.suffix not in {".md", ".txt"}:
+    from akb.library import TEXT_SUFFIXES
+
+    if not stored.startswith("library/") or path.suffix not in TEXT_SUFFIXES.values():
         return None
     return path.read_bytes().decode("utf-8-sig") if path.is_file() else None
 
@@ -383,7 +395,9 @@ def replace_entry(conn: sqlite3.Connection, key: str, entry: Entry | None) -> No
     )
 
 
-def update(conn: sqlite3.Connection, config: Config) -> list[str]:
+def update(
+    conn: sqlite3.Connection, config: Config, *, entries: tuple[str, ...] | None = None
+) -> list[str]:
     """Index everything that changed. Return entries whose stored files could not be read.
 
     Each batch is one transaction. An interruption keeps finished batches and the remaining
@@ -393,6 +407,9 @@ def update(conn: sqlite3.Connection, config: Config) -> list[str]:
 
     if not available(conn):
         return []
+    if entries == ():
+        return []
+    restriction = " AND entry_id IN (" + ", ".join("?" for _ in entries) + ")" if entries else ""
     if not created(conn):
         with conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -408,9 +425,9 @@ def update(conn: sqlite3.Connection, config: Config) -> list[str]:
             keys = [
                 row["entry_id"]
                 for row in conn.execute(
-                    "SELECT entry_id FROM search_pending WHERE entry_id > ? "
+                    f"SELECT entry_id FROM search_pending WHERE entry_id > ?{restriction} "
                     "ORDER BY entry_id LIMIT ?",
-                    (last, BATCH),
+                    (last, *(entries or ()), BATCH),
                 )
             ]
             if not keys:
@@ -580,16 +597,42 @@ class Filters:
     until: str | None = None
     visuals: bool = False
     collection: str | None = None
+    completed: bool = False
 
     def __bool__(self) -> bool:
         return bool(
-            any(self.facets.values()) or self.since or self.until or self.visuals or self.collection
+            any(self.facets.values())
+            or self.since
+            or self.until
+            or self.visuals
+            or self.collection
+            or self.completed
         )
 
     def conditions(self, collection_id: str | None = None) -> tuple[list[str], list[object]]:
         sql = ["d.entry_id NOT IN (SELECT entry_id FROM search_pending)"]
         values: list[object] = []
-        if not {"status", "relevance"} & {name for name, found in self.facets.items() if found}:
+        if self.completed:
+            sql.append("""(
+                (d.kind = 'knowledge' AND EXISTS (
+                    SELECT 1 FROM records k JOIN record_files f ON f.source_id = k.source_id
+                    WHERE k.source_id = d.entry_id AND k.status = 'complete'
+                ))
+                OR (d.kind = 'resource' AND EXISTS (
+                    SELECT 1 FROM resource_references r JOIN records k ON k.source_id = r.source_id
+                    JOIN record_files f ON f.source_id = k.source_id
+                    WHERE r.resource_id = d.entry_id AND r.current = 1 AND k.status = 'complete'
+                    AND (r.access = 'user-supplied' OR NOT EXISTS (
+                        SELECT 1 FROM resource_references a WHERE a.resource_id = d.entry_id
+                        AND a.current = 1 AND a.access = 'user-supplied'
+                    ))
+                ))
+                OR (d.kind = 'resource' AND d.active = 1 AND NOT EXISTS (
+                    SELECT 1 FROM resource_references r WHERE r.resource_id = d.entry_id
+                    AND r.current = 1 AND r.access = 'user-supplied'
+                ))
+            )""")
+        elif not {"status", "relevance"} & {name for name, found in self.facets.items() if found}:
             sql.append("d.active = 1")
         exists = "EXISTS (SELECT 1 FROM document_facets f WHERE f.document = d.id AND f.name = ?"
         for name, wanted in self.facets.items():

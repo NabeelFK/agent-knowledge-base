@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from akb import inbox, library, notes, queries, reassessment, records, scheduler
+from akb import inbox, library, notes, queries, reassessment, records, scheduler, search
 from akb.config import Config, load_config
 from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, LocalServiceError, ProcessingError, RequestError
@@ -28,6 +28,7 @@ from akb.intelligence.providers import (
     ProviderRouter,
     WorkloadAuthorization,
     intelligence_mode,
+    model_for_provider,
 )
 from akb.paths import managed_child
 from akb.process_control import cancellation_check
@@ -548,7 +549,20 @@ class _FencedTrackingClient:
         if prov_id != "ollama":
             live_cfg = self._live_config()
             configured = intelligence_mode(self._config)["operations"].get(op)
-            if prov_id != configured and (
+            fallback = prov_id != configured
+            if (
+                self._workload_auth
+                and self._workload_auth.routes
+                and (
+                    intelligence_mode(live_cfg)["operations"].get(op) != configured
+                    or model_for_provider(live_cfg, prov_id, vision=has_images, operation=op)
+                    != model_id
+                )
+            ):
+                raise _WorkerAbort(
+                    "authorization_required", "The configured external route changed."
+                )
+            if fallback and (
                 live_cfg.providers.fallback != "explicit_external"
                 or (
                     PROVIDER_SPECS[prov_id].support_tier == "experimental_cli"
@@ -565,6 +579,7 @@ class _FencedTrackingClient:
                 source_id=self._source_id,
                 model_id=model_id,
                 has_images=has_images,
+                fallback=fallback,
                 workload_auth=self._workload_auth,
                 requests_used=self.budget.requests_used,
                 failures_seen=self.budget.failures_seen,
@@ -573,6 +588,15 @@ class _FencedTrackingClient:
             )
             if not ok_auth:
                 raise _WorkerAbort(auth_code, auth_msg)
+            if fallback and (
+                state := scheduler.active_cooldown_for(self._conn, prov_id, self._now_iso or now())
+            ):
+                raise _WorkerAbort(
+                    "owner_intervention_required"
+                    if state["owner_action_required"]
+                    else "provider_cooldown",
+                    "The authorized fallback provider is currently held by the scheduler.",
+                )
             if (
                 self._workload_auth is not None
                 and self._source_id not in self.budget.sources
@@ -649,6 +673,8 @@ class _FencedTrackingClient:
                 )
                 if not is_uncertain and marker_id in self.active_dispatch_ids:
                     self.active_dispatch_ids.remove(marker_id)
+                if is_uncertain and self._workload_auth and self._workload_auth.routes:
+                    raise _WorkerAbort(error.code, str(error))
             return
         if marker_id is not None:
             update_dispatch_marker(self._conn, marker_id, status="uncertain", quota_uncertain=True)
@@ -851,6 +877,7 @@ def plan_queue_run(
         no_download=no_download,
         unattended=unattended,
         now_iso=now_iso,
+        owner_takeover=not unattended,
     )
 
 
@@ -914,6 +941,7 @@ def _execute_claimed_job(
     budget: _RequestBudget,
     cancel: threading.Event | None,
     before_stage: Callable[[str], tuple[str, str] | None] | None,
+    agent_fence: Callable[[sqlite3.Connection, str, str | None], None] | None = None,
 ) -> dict[str, Any]:
     job = claim["job"]
     job_id = job["id"]
@@ -943,6 +971,8 @@ def _execute_claimed_job(
             raise _WorkerAbort("cancellation_requested", "Cancellation requested during execution.")
         try:
             verify_active_ownership(conn, job_id, owner_id, lease_token, check_cancel=check_cancel)
+            if agent_fence is not None:
+                agent_fence(conn, attempt_id, None)
         except RequestError as exc:
             raise _WorkerAbort(exc.code, str(exc)) from None
 
@@ -951,6 +981,11 @@ def _execute_claimed_job(
         """Mark one media request from just before it starts until its outcome is known."""
         nonlocal active_dispatch_id
         _fence()
+        if agent_fence is not None:
+            try:
+                agent_fence(conn, attempt_id, post.get("url", ""))
+            except RequestError as exc:
+                raise _WorkerAbort(exc.code, str(exc)) from None
         active_dispatch_id = record_dispatch_intent(
             conn,
             job_id=job_id,
@@ -1269,6 +1304,7 @@ def _execute_claimed_job(
                 )
 
             try:
+                scoped = {"scoped_download": not no_download} if agent_fence is not None else {}
                 rec = pipeline.run_source(
                     conn,
                     config,
@@ -1280,6 +1316,7 @@ def _execute_claimed_job(
                     fresh=fresh,
                     fence=_fence,
                     acquiring=_media_dispatch,
+                    **scoped,
                 )
             except BaseException:
                 uncertain_id = client.mark_unpersisted_uncertain()
@@ -1340,7 +1377,16 @@ def _execute_claimed_job(
         try:
             paths = notes.note_paths(config.vault) if write_note and config.vault else None
             note_outcome = notes.refresh(conn, config, source_id, vault=write_note, paths=paths)
-            queries.update_index(conn, config)
+            if agent_fence is None:
+                queries.update_index(conn, config)
+            else:
+                # Leave unrelated pending entries and embeddings to normal index maintenance.
+                resource_ids = conn.execute(
+                    "SELECT DISTINCT resource_id FROM resource_references WHERE source_id = ? "
+                    "ORDER BY resource_id LIMIT 255",
+                    (source_id,),
+                )
+                search.update(conn, config, entries=(source_id, *(row[0] for row in resource_ids)))
             if write_note and config.vault:
                 notes.refresh_indexes(conn, config)
         except RequestError:
@@ -1685,6 +1731,8 @@ def run_queue(
     stopping: Callable[[], bool] | None = None,
     cancel: threading.Event | None = None,
     before_stage: Callable[[str], tuple[str, str] | None] | None = None,
+    grant_id: str | None = None,
+    agent_fence: Callable[[sqlite3.Connection, str, str | None], None] | None = None,
 ) -> dict[str, Any]:
     """Manually execute a bounded batch of eligible queue jobs with provider-aware scheduling."""
     if write_note and config.vault is None:
@@ -1692,6 +1740,10 @@ def run_queue(
             "Configure paths.vault or AKB_VAULT before requesting --write-note.",
             "invalid_configuration",
         )
+    if (grant_id is None) != (agent_fence is None) or (
+        grant_id is not None and (job_id is None or admit is None or write_note or workload_auth)
+    ):
+        raise RequestError("Scoped processing requires one authorized local queue job.")
     if dry_run:
         with database(config.database, readonly=True) as rconn:
             return plan_queue_run(
@@ -1733,6 +1785,7 @@ def run_queue(
                 unattended=unattended,
                 now_iso=stamp,
             )
+            owner_takeover = job_id is not None and grant_id is None and not unattended
             chosen_id = None
             position = None
             while True:
@@ -1741,7 +1794,11 @@ def run_queue(
                     (
                         [
                             scheduler.evaluate_job_schedule(
-                                db, config, get_job(db, job_id), **options
+                                db,
+                                config,
+                                get_job(db, job_id),
+                                scoped_job=grant_id is not None or owner_takeover,
+                                **options,
                             )
                         ],
                         None,
@@ -1776,12 +1833,16 @@ def run_queue(
             if chosen_id is None or (stopping is not None and stopping()):
                 break
             try:
+                if agent_fence is not None:
+                    agent_fence(db, "", None)
                 claim = claim_job_by_id(
                     db,
                     chosen_id,
                     worker_id,
                     lease_seconds=config.inbox.lease_seconds,
                     now_iso=stamp,
+                    grant_id=grant_id,
+                    owner_takeover=owner_takeover,
                 )
             except RequestError as exc:
                 # Another connection changed this job after its evaluation. Use the next one.
@@ -1806,6 +1867,7 @@ def run_queue(
                 budget=budget,
                 cancel=cancel,
                 before_stage=before_stage,
+                agent_fence=agent_fence,
             )
             results.append(res)
 

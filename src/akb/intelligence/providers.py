@@ -618,7 +618,8 @@ def model_for_provider(
         "synthesis": p.synthesis_model,
         "reassessment": p.reassessment_model,
     }
-    if op_key and op_overrides.get(op_key):
+    primary = (getattr(p, op_key, None) or p.default) if op_key in op_overrides else p.default
+    if op_key and provider_id == primary and op_overrides.get(op_key):
         return op_overrides[op_key] or ""
     if provider_id == "ollama":
         return (
@@ -727,6 +728,15 @@ def discover_models(config: Config, provider_id: str) -> dict:
 
 
 @dataclass(frozen=True)
+class WorkloadRoute:
+    provider: str
+    model: str
+    operation: str
+    acknowledgement_token: str = ""
+    fallback: bool = False
+
+
+@dataclass(frozen=True)
 class WorkloadAuthorization:
     """Explicit, bounded, owner-reviewed authorization for a supervised single or batch workload."""
 
@@ -744,6 +754,22 @@ class WorkloadAuthorization:
     max_retries: int = 0
     revoked: bool = False
     supervised: bool = True
+    routes: tuple[WorkloadRoute, ...] = ()
+
+    def matching_route(self, provider, model, operation, *, fallback=False) -> WorkloadRoute | None:
+        return next(
+            (
+                route
+                for route in self.routes
+                if (
+                    route.provider == provider
+                    and route.model == (model or "(client-default)")
+                    and route.operation == operation
+                    and route.fallback == fallback
+                )
+            ),
+            None,
+        )
 
 
 def _parse_utc(timestamp: str) -> datetime | None:
@@ -2374,24 +2400,26 @@ class GeminiAPIProvider(_HTTPAPIProvider):
         return structured
 
 
+PROVIDER_FACTORIES = MappingProxyType(
+    {
+        "claude-cli": ClaudeCLIProvider,
+        "codex-cli": CodexCLIProvider,
+        "antigravity-cli": AntigravityCLIProvider,
+        "openai-api": OpenAIAPIProvider,
+        "anthropic-api": AnthropicAPIProvider,
+        "gemini-api": GeminiAPIProvider,
+    }
+)
+
+
 def build_provider(
     config: Config, provider_id: str, *, ollama_client: Ollama | None = None
 ) -> BaseProvider:
     spec = resolve_spec(provider_id)
     if spec.id == "ollama":
         return OllamaProvider(config, client=ollama_client)
-    if spec.id == "claude-cli":
-        return ClaudeCLIProvider(config)
-    if spec.id == "codex-cli":
-        return CodexCLIProvider(config)
-    if spec.id == "antigravity-cli":
-        return AntigravityCLIProvider(config)
-    if spec.id == "openai-api":
-        return OpenAIAPIProvider(config)
-    if spec.id == "anthropic-api":
-        return AnthropicAPIProvider(config)
-    if spec.id == "gemini-api":
-        return GeminiAPIProvider(config)
+    if factory := PROVIDER_FACTORIES.get(spec.id):
+        return factory(config)
     return BlockedCLIProvider(config, spec)
 
 
@@ -2500,7 +2528,7 @@ class ProviderRouter:
         self.checked[model] = info
         return info
 
-    def _fallback_target(self, failed_id: str, *, vision: bool) -> str | None:
+    def _fallback_target(self, failed_id: str, operation: str, *, vision: bool) -> str | None:
         policy = self.config.providers.fallback
         if policy == "none":
             return None
@@ -2510,10 +2538,18 @@ class ProviderRouter:
             for candidate in self.config.providers.allowed_external:
                 if candidate == failed_id:
                     continue
-                if (
-                    not self.workload_authorization
-                    or self.workload_authorization.provider != candidate
-                ):
+                auth = self.workload_authorization
+                if auth is None:
+                    continue
+                if auth.routes:
+                    model = model_for_provider(
+                        self.config, candidate, vision=vision, operation=operation
+                    )
+                    if not self._dispatch_managed or not auth.matching_route(
+                        candidate, model, operation, fallback=True
+                    ):
+                        continue
+                elif auth.provider != candidate:
                     continue
                 spec = PROVIDER_SPECS[candidate]
                 if spec.support_tier == "experimental_cli":
@@ -2556,7 +2592,10 @@ class ProviderRouter:
                 and fallback_from is not None
                 and (
                     self.workload_authorization is None
-                    or self.workload_authorization.provider != provider_id
+                    or (
+                        not self.workload_authorization.routes
+                        and self.workload_authorization.provider != provider_id
+                    )
                 )
             ):
                 raise ProviderError(
@@ -2643,7 +2682,7 @@ class ProviderRouter:
                 "billing_required",
             }:
                 raise
-            fallback_id = self._fallback_target(pid, vision=image is not None)
+            fallback_id = self._fallback_target(pid, op, vision=image is not None)
             if fallback_id is None:
                 raise
             if code == "timeout" and (

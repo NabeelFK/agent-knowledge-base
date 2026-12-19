@@ -209,6 +209,22 @@ CONTRACTS = MappingProxyType(
             ("job_id",),
             limit="results",
         ),
+        "queue.start": Contract(
+            "akb_start_processing",
+            "processing.execute intelligence.local",
+            "Start one queued job using local processing and cached media.",
+            {"job_id": JOB},
+            ("job_id",),
+            write=True,
+        ),
+        "queue.acquire": Contract(
+            "akb_start_media_acquisition",
+            "processing.execute intelligence.local queue.download external.fetch",
+            "Start one queued job with permission for one download of its resolved video URL.",
+            {"job_id": JOB},
+            ("job_id",),
+            write=True,
+        ),
         "queue.priority": change(
             "akb_set_job_priority",
             "queue.prioritize",

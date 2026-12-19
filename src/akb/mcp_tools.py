@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from akb.config import RETENTION, SEARCH_SCOPES
 from akb.errors import RequestError
 from akb.operations import OPERATIONS
 from akb.permissions import AuthorizationError
@@ -55,6 +56,65 @@ class ToolSpec:
 
 _SPECS = (
     ToolSpec(
+        "akb_refresh_source_index",
+        "index.refresh_source",
+        "Refresh one source's search index",
+        "Refresh bounded derived entries from existing records. This does not run an embedding model.",
+        _schema({"source_id": {"type": "string"}}, ("source_id",)),
+        read_only=False,
+    ),
+    ToolSpec(
+        "akb_index_status",
+        "index.status",
+        "Inspect search index",
+        "Return aggregate index state without reading record files.",
+        _schema({}),
+    ),
+    ToolSpec(
+        "akb_plan_retention",
+        "retention.plan",
+        "Preview retention",
+        "Count eligible files for one source and category without removing them.",
+        _schema(
+            {
+                "source_id": {"type": "string"},
+                "category": {"type": "string", "enum": list(RETENTION)},
+                "minimum_days": {"type": "integer", "minimum": 0, "maximum": 9999},
+            },
+            ("source_id", "category"),
+        ),
+    ),
+    ToolSpec(
+        "akb_review_visual",
+        "visuals.review",
+        "Review visual evidence",
+        "Record the user's decision on one retained frame.",
+        _schema(
+            {
+                "visual_id": {"type": "string"},
+                "review": {"type": "string", "enum": ["automatic", "verified", "rejected"]},
+            },
+            ("visual_id", "review"),
+        ),
+        read_only=False,
+    ),
+    ToolSpec(
+        "akb_attach_resource",
+        "resources.attach",
+        "Attach supplied material",
+        "Attach an authorized local file or a URL supplied by the user. The URL is never opened.",
+        _schema(
+            {
+                "resource_id": {"type": "string"},
+                "file": {"type": "string", "maxLength": 4096},
+                "url": {"type": "string", "maxLength": 2048},
+                "description": {"type": "string", "maxLength": 1000},
+            },
+            ("resource_id",),
+        ),
+        read_only=False,
+    ),
+    ToolSpec(
         "akb_search",
         "knowledge.search",
         "Search knowledge",
@@ -87,6 +147,11 @@ _SPECS = (
                     "enum": ["keyword", "hybrid", "semantic"],
                     "description": "Omit for the owner's default. hybrid and semantic require "
                     "intelligence.local.",
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": list(SEARCH_SCOPES),
+                    "description": "Override search.scope for this query.",
                 },
                 **_PAGE_PROPS,
             }
@@ -769,6 +834,8 @@ def classify_error(code: str) -> str:
         "approval_expired",
         "approval_stale",
         "approval_replayed",
+        "agent_grant_revoked",
+        "agent_grant_expired",
         "unknown_operation",
     }:
         return "authorization"
@@ -791,6 +858,9 @@ def classify_error(code: str) -> str:
         "duplicate_active_job",
         "changed_file_content",
         "staged_missing",
+        "agent_execution_busy",
+        "agent_grant_reserved",
+        "job_not_eligible",
     }:
         return "conflict"
     if code in {"reconciliation_required", "owner_action_required", "migration_required"}:

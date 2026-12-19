@@ -112,7 +112,12 @@ class AgentQueueAuthorizationTests(AgentQueueCase):
                         self.store.save(
                             revision, replace(policy, permissions=everything - {missing})
                         )
-                        self.assert_denied("permission_denied", name, args)
+                        code = (
+                            "external_access_denied"
+                            if missing == "external.fetch"
+                            else "permission_denied"
+                        )
+                        self.assert_denied(code, name, args)
 
     def test_profiles_gain_only_bounded_reads(self):
         self.assertEqual(

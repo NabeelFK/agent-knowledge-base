@@ -20,6 +20,7 @@ def add_organization_parsers(commands) -> None:
         ("remove", "Remove membership links"),
         ("item", "List the collections for an item"),
         ("delete", "Preview or explicitly delete a collection"),
+        ("import-instagram", "Map previously imported Instagram folders to knowledge collections"),
     ):
         action = actions.add_parser(name, help=help_text)
         add_json(action)
@@ -119,6 +120,8 @@ def collection_command(config: Config, args) -> int:
         with processor_lock(config.workspace), database(config.database) as conn:
             if action == "create":
                 result = {"collection": collections.create(conn, args.name, args.description)}
+            elif action == "import-instagram":
+                result = collections.import_instagram(conn)
             elif action == "rename":
                 result = {"collection": collections.update(conn, args.identity, name=args.name)}
             elif action == "describe":
@@ -152,6 +155,10 @@ def collection_command(config: Config, args) -> int:
         print(f"  {shown(member['id'])}  {member['status']}  {shown(member['title'] or '')}")
     if "changed" in result:
         print(f"{result['changed']} membership link(s) changed.")
+    if action == "import-instagram":
+        print(
+            f"{result['collections_created']} collections created, {result['memberships_added']} memberships added."
+        )
     if "deleted" in result:
         print(
             "Collection deleted." if result["deleted"] else "Deletion preview. Use --yes to apply."

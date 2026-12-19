@@ -2,8 +2,7 @@
 
 Every adapter calls the services that the owner CLI uses. Results contain selected fields:
 paths, worker identities, lease details, fingerprints, stored error text and provider scope
-names stay out of agent responses. Executing jobs, reconciliation, authorization for external
-providers and monitor control have no adapter here.
+names stay out of agent responses. The gateway delegates scoped execution to agent_execution.
 """
 
 import json
@@ -12,7 +11,7 @@ import sqlite3
 from dataclasses import replace
 from datetime import datetime
 
-from akb import inbox, queue_service, queue_watch, queue_worker, records, scheduler
+from akb import agent_execution, inbox, queue_service, queue_watch, queue_worker, records, scheduler
 from akb.access_paths import allowed_import, outside
 from akb.agent_operations import Invocation, bounded, identifier, public_url
 from akb.collections import pagination
@@ -180,6 +179,9 @@ def _job(job: dict | None, conn=None) -> dict | None:
         result["lease_expired"] = bool(job["lease_expires_at"] and job["lease_expires_at"] <= now())
     if conn is not None:
         result["reconciliation_required"] = queue_service.needs_reconciliation(conn, job)
+        grant = queue_service.execution_grant(conn, job["id"])
+        if grant is not None:
+            result["agent_execution"] = agent_execution.status(grant)
     return result
 
 
@@ -218,12 +220,14 @@ def _read(ctx, action, args):
         if action == "inbox.stats":
             return inbox.inbox_stats(conn, include_held=False)
         if action == "queue.list":
+            conn.execute("BEGIN")
             page = ctx.page(args)
             filters = {key: args[key] for key in args if key not in page}
             found = queue_service.list_jobs(conn, **filters, **page)
             items = [_job(job, conn) for job in found["jobs"]]
             return {"jobs": items, "page": _page(page, found["total"], items)}
         if action == "queue.get":
+            conn.execute("BEGIN")
             return _job(queue_service.get_job(conn, args["job_id"]), conn)
         if action == "queue.stats":
             return queue_service.queue_status(conn)
@@ -566,6 +570,7 @@ def _guard(ctx, action):
             {**job, "state": "queued", "eligible_at": now()},
             no_download=True,
             unattended=True,
+            scoped_job=True,
         )
         if current["decision"] not in READY:
             raise RequestError(

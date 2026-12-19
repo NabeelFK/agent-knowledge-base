@@ -16,8 +16,17 @@ from akb.errors import AKBError
 from akb.paths import linked, managed_child
 from akb.storage import json_text, now
 
-TEXT_SUFFIXES = {".md": ".md", ".markdown": ".md", ".txt": ".txt", ".prompt": ".txt"}
+TEXT_SUFFIXES = {
+    ".md": ".md",
+    ".markdown": ".md",
+    ".txt": ".txt",
+    ".prompt": ".txt",
+    ".rst": ".rst",
+    ".org": ".org",
+    ".csv": ".csv",
+}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+SUPPORTED_FILES = ", ".join(sorted(TEXT_SUFFIXES.keys() | IMAGE_SUFFIXES))
 TEXT_LIMIT = 512 * 1024
 IMAGE_LIMIT = 32 * 1024 * 1024
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -84,9 +93,7 @@ def read_file(path: Path) -> Supplied:
     path = path.expanduser()
     suffix = path.suffix.lower()
     if suffix not in TEXT_SUFFIXES and suffix not in IMAGE_SUFFIXES:
-        raise AKBError(
-            "Unsupported file type. Use .md, .markdown, .txt, .prompt, .png, .jpg, .jpeg or .webp."
-        )
+        raise AKBError(f"Unsupported file type. Use one of: {SUPPORTED_FILES}.")
     limit = TEXT_LIMIT if suffix in TEXT_SUFFIXES else IMAGE_LIMIT
     try:
         if linked(path) or not stat.S_ISREG(path.stat().st_mode):
@@ -102,9 +109,7 @@ def supplied_file(path: Path, data: bytes) -> Supplied:
     """Validate bytes already read from a file authorized by the caller."""
     suffix = path.suffix.lower()
     if suffix not in TEXT_SUFFIXES and suffix not in IMAGE_SUFFIXES:
-        raise AKBError(
-            "Unsupported file type. Use .md, .markdown, .txt, .prompt, .png, .jpg, .jpeg or .webp."
-        )
+        raise AKBError(f"Unsupported file type. Use one of: {SUPPORTED_FILES}.")
     limit = TEXT_LIMIT if suffix in TEXT_SUFFIXES else IMAGE_LIMIT
     if len(data) > limit:
         raise AKBError(f"The supplied file exceeds {limit // 1024} KiB.")

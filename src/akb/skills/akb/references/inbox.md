@@ -27,7 +27,7 @@ anything. Say "queued", not "imported" or "processed", until the job state is `c
    - `created_job`: new work is queued.
    - `reused_active_job`: the same material is already waiting or running.
    - `already_completed`: finished knowledge exists. Reprocessing needs an explicit user request.
-4. Report `next_step`. The job runs only when the owner's monitor or a bounded owner run
+4. Report `next_step`. The job can run through an authorized scoped request or when the owner's monitor or a bounded owner run
    processes it.
 5. A registered video or web page has no downloaded content yet. If `akb_plan_queue` returns
    `missing_content`, tell the user. Only the owner can allow the download.

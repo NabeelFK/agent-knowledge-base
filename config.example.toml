@@ -27,7 +27,7 @@ vision_frames = 2
 evidence_chars = 12000
 chunk_chars = 5200
 # Replace these examples with 1 to 20 topics in your own words.
-# Changes affect future relevance decisions. Existing knowledge remains available.
+# Changes affect future relevance decisions. Use reassess plan --stale-scope for earlier imports.
 scope = [
     "AI engineering",
     "software development",
@@ -42,6 +42,12 @@ scope = [
     "technical 3D and Blender workflows",
     "related technical knowledge",
 ]
+# Categories for newly extracted knowledge. Use scope to control what AKB considers relevant.
+categories = ["development", "design", "ai", "tools", "other"]
+
+[search]
+# Use "completed" to search all completed knowledge regardless of effective relevance.
+scope = "effective"
 
 # Receives capture files from local programs. Folder capture is off while this is unset.
 # [capture]

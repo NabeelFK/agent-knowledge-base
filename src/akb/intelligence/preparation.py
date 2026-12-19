@@ -212,6 +212,14 @@ def technical_frames(
 
     available = list(frames)
     while available and len(chosen) < limit:
+        if len(chosen) == limit - 1 and chosen and changes:
+            # Reserve one view for a distinct shot with little OCR, such as a diagram.
+            graphical = [frame for frame in available if not words.get(frame.id)]
+            if graphical:
+                candidates = settled_frames(frames, changes, min(len(frames), limit + 1))
+                fresh_shots = [frame for frame in candidates if frame in graphical]
+                if fresh_shots:
+                    available = fresh_shots
         frame = max(available, key=score)
         available.remove(frame)
         chosen.append(frame)

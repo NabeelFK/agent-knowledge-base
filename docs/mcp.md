@@ -97,7 +97,7 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 - If a permission is revoked during a running session, a client with a stale tool list is still denied immediately (`permission_denied`).
 - Because policy changes happen out-of-band via `akb permissions`, the server does not watch the filesystem or emit `notifications/tools/list_changed`. Clients may need to refresh tools or reconnect to discover newly granted capabilities.
 
-### Exposed MCP tools (52 tools across 51 agent operations)
+### Exposed MCP tools (59 tools across 58 agent operations)
 
 | Category | MCP tools |
 | --- | --- |
@@ -106,8 +106,10 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 | Inbox | `akb_submit_inbox`, `akb_list_inbox`, `akb_get_submission`, `akb_inbox_stats` |
 | Queue inspection | `akb_plan_queue`, `akb_list_jobs`, `akb_get_job`, `akb_queue_stats`, `akb_get_job_attempts`, `akb_get_job_checkpoints` |
 | Queue changes | `akb_set_job_priority`, `akb_pause_job`, `akb_resume_job`, `akb_cancel_job`, `akb_retry_job`, `akb_queue_reprocessing`, `akb_queue_reassessment` |
+| Scoped execution | `akb_start_processing`, `akb_start_media_acquisition` |
 | Monitor, resources and providers | `akb_get_monitor_status`, `akb_get_resource_status`, `akb_get_provider_runtime` |
-| Resources | `akb_list_resources`, `akb_get_resource`, `akb_register_resource`, `akb_update_resource` |
+| Resources | `akb_list_resources`, `akb_get_resource`, `akb_register_resource`, `akb_update_resource`, `akb_attach_resource` |
+| Maintenance and review | `akb_index_status`, `akb_refresh_source_index`, `akb_plan_retention`, `akb_review_visual` |
 | Knowledge writes | `akb_add_knowledge`, `akb_import_file` |
 | Collections | `akb_list_collections`, `akb_get_collection`, `akb_get_item_collections`, `akb_create_collection`, `akb_update_collection`, `akb_update_collection_membership` |
 | Relevance | `akb_set_relevance` |
@@ -123,14 +125,17 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 
 ## Inbox and queue tools
 
-An agent can submit material, explain why a job waits, and change waiting jobs. **No MCP tool runs a job.** Processing happens when the owner runs `akb queue watch` or `akb queue run`. Each change tool accepts one job and an optional `dry_run`.
+An agent can submit material, explain why a job waits, change waiting jobs, and explicitly start a scoped request for one job. The owner workflows `akb queue watch` and `akb queue run` also use the same queue.
 
 - `akb_plan_queue` describes what an owner monitor with local inference could run now. Every entry has a `decision`, a `reason_code`, an `explanation` and an `owner_option`. It uses cached provider state, starts no provider client and assumes no download. It checks at most 50 jobs. `inspection_complete` is false if more jobs wait behind them, and those may be able to run. With `resources.inspect`, it also applies the owner's resource thresholds.
 - `akb_cancel_job` returns `canceled` for a waiting job. For a running job it returns `cancellation_requested`, which records the request. The job can still finish first.
 - `akb_get_monitor_status` tests the monitor's lock. With `queue.read` it also reports the running job and its last checkpoint. Start time, session counts and the stop reason are not recorded, and the tool says so.
 - `akb_get_resource_status` reuses a measurement for `watch.resource_seconds`.
 
-Running jobs stays outside MCP for a practical reason. A tool call holds the session and the policy lock until it returns, and a client that cancels a call cannot stop the work. A job can take minutes, and during that time the owner could not revoke access. The monitor has none of these limits. It also keeps accepting submissions while it works.
+- `akb_start_processing` starts one existing `job_id` using local intelligence and cached media. It requires `processing.execute` and `intelligence.local`. Call it only when the user asks to start that job.
+- `akb_start_media_acquisition` additionally requires `queue.download` and `external.fetch`. It can make one download attempt for the resolved public Instagram Reel or TikTok video named by that job. The existing cookie, pacing, cooldown and reconciliation rules apply. Cached media can be used directly. Short-link resolution stays an owner workflow.
+- The MCP host executes requests asynchronously. Inspect `agent_execution` in `akb_get_job` with `queue.read`. One request can be active per workspace. Each request expires after 15 minutes and authorizes one attempt. Pending requests can resume when the same host configuration reconnects. If a worker disappears after claiming a request, the queue's lease and reconciliation rules apply.
+- Changing the originating policy or its effective configuration invalidates the request. Processing rechecks authority at the claim, stage, subprocess and publication boundaries. Download authority is checked and consumed at dispatch. Use `akb_cancel_job` with `queue.cancel` to cancel a request. The owner can explicitly take over a waiting job with `akb queue run --job <id>`.
 
 Error categories separate the next step: `owner_action` (for example `reconciliation_required`), `conflict` (the job's state does not allow the change), `unavailable` (for example `database_busy`), `limit`, `invalid_request`, `not_found`, `authorization` and `operational`. [Permissions](permissions.md#inbox-and-processing-permissions) | [Inbox and queue](inbox.md#agent-access)
 
@@ -150,7 +155,7 @@ Error categories separate the next step: `owner_action` (for example `reconcilia
 ## Approval-dependent and direct-CLI-only operations
 
 - **Collection deletion (`collections.delete`) is unavailable through MCP.** Although AKB has in-process `TrustedApprovals` primitives, MCP elicitation and client confirmation dialogs do not independently prove trusted human authorization across clients. `TrustedApprovals.approve()` is never exposed as an MCP tool, and agent-supplied flags such as `approved: true` are rejected.
-- **Direct-CLI-only operations (39 operations)** remain unavailable through MCP even if corresponding permission IDs are granted: `vault.initialize`, `capabilities.doctor`, `sources.import_export`, `sources.resolve`, `sources.acquire`, `resources.attach`, `resources.detach`, `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`, `processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`, `index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`, `queue.execute`, `queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`, `discord.status` and `discord.disconnect` (legacy maintenance for the retired Discord capture), `telegram.setup`, `telegram.identify`, `telegram.status`, `telegram.sync`, `telegram.disconnect`, `telegram.notice`, `telegram.consent`, `telegram.key`, `telegram.list`, `telegram.show`, `telegram.delete`, `telegram.expire`, and `telegram.purge`. Telegram compliance holds are omitted from agent inbox results.
+- **Direct-CLI-only operations (35 operations)** include bulk export ingestion, network source resolution and acquisition, index rebuild and sync, cleanup, job execution and reconciliation, monitor control, sensitive configuration, credential and model administration, and Telegram administration. Telegram compliance holds are omitted from agent inbox results. Use `akb permissions list` for the complete catalog.
 
 ## Security, privacy, and explicit invocation limitations
 

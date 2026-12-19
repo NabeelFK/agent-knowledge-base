@@ -339,6 +339,9 @@ def providers_command(config: Config, args) -> int:
             emit(output)
         else:
             print(f"Default provider: {output['routing']['default']}")
+            print(f"Intelligence mode: {mode_info['mode']}")
+            for operation, model in output["models"].items():
+                print(f"  {operation}: {output['routing'][operation]} / {model}")
             print(f"External enabled: {output['external_authorization']['allow_external']}")
             print(f"Fallback policy:  {output['external_authorization']['fallback']}")
         return 0

@@ -106,7 +106,15 @@ Every experimental CLI execution requires:
 
 ## Authentication and billing safety
 
-An external fallback requires owner authorization for its provider and applicable model and operation. Configuring `explicit_external` and listing an allowed provider do not grant workload authority. Queue invocations currently cover a single external provider, so automatic failover between external providers is unavailable.
+Provider adapter contributors implement the `BaseProvider` contract and register a capability specification and trusted factory. Keep routing and workload authorization in the shared provider services. Verify model and modality discovery, restricted inference, provenance and denied dispatch with synthetic fixtures before proposing a provider for the built-in registry.
+
+Use repeatable `--authorize-route OPERATION PROVIDER MODEL` flags on `akb queue run` to authorize independently configured external routes for a bounded invocation. For example, configure external relevance and synthesis separately and name both exact routes in the run.
+
+```text
+akb queue run --job <id> --no-download --max-requests 4 --authorize-route relevance openai-api <relevance-model> --authorize-route synthesis anthropic-api <synthesis-model>
+```
+
+For an authorized fallback, set `providers.fallback` to `explicit_external` and add `--authorize-fallback OPERATION PROVIDER MODEL`. The fallback uses that provider's configured model. A fallback after a confirmed external failure also needs room in the shared request and failure budgets. `--max-failures` defaults to one. Dispatch checks the live settings, evidence consent, operation, model, expiry and budget. Uncertain external outcomes still require reconciliation. The existing `--authorize-external` form remains available for a single provider. Exact grants expire and are never persisted. Vision requires `--allow-images` and the existing external image consent.
 
 `akb queue watch` only runs local inference. Standard external, API and experimental providers are available through the applicable owner-authorized manual workflows. Foreground monitor sessions do not inherit supervised permission, and the local-only policy is checked at dispatch as well as during scheduling.
 

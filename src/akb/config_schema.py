@@ -6,8 +6,10 @@ from types import MappingProxyType
 from typing import Any
 
 from akb.config import (
+    DEFAULT_CATEGORIES,
     DEFAULT_SCOPE,
     RETENTION,
+    SEARCH_SCOPES,
     SHA256,
     Config,
     InboxConfig,
@@ -104,6 +106,7 @@ CONSTRAINTS = {
         "max_items": 16,
     },
     "fallback_policy": {"allowed": list(FALLBACK_POLICIES)},
+    "search_scope": {"allowed": list(SEARCH_SCOPES)},
     "provider_model": {"format": "Provider model identifier", "max_length": 128},
     "topics": {
         "min_items": 1,
@@ -527,11 +530,17 @@ SETTINGS = MappingProxyType(
             "Per-request evidence character budget.", _intelligence.chunk_chars, 256, 20000
         ),
         "intelligence.scope": Setting(
-            "Subjects used for future relevance decisions.",
+            "Domains, topics and inclusion preferences used for future relevance decisions.",
             DEFAULT_SCOPE,
             (list,),
             "topics",
             affects_relevance=True,
+        ),
+        "intelligence.categories": Setting(
+            "Category labels for newly extracted knowledge. Unclassified knowledge uses other.",
+            DEFAULT_CATEGORIES,
+            (list,),
+            "topics",
         ),
         "visuals.max_per_source": number(
             "Maximum selected visual references per source.", _core.visual_references, 0, 24
@@ -652,6 +661,12 @@ SETTINGS = MappingProxyType(
             _search.results,
             1,
             100,
+            affects_processing=False,
+        ),
+        "search.scope": string(
+            "Search using effective relevance or include all completed knowledge.",
+            _search.scope,
+            "search_scope",
             affects_processing=False,
         ),
         "search.semantic": boolean(
@@ -884,6 +899,9 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
                 ):
                     raise ValueError
                 return tuple(dict.fromkeys(value))
+            case "search_scope":
+                if value not in SEARCH_SCOPES:
+                    raise ValueError
             case "fallback_policy":
                 if value not in FALLBACK_POLICIES:
                     raise ValueError

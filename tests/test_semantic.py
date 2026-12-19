@@ -121,14 +121,24 @@ class SemanticIndexTests(SemanticCase):
             self.assertEqual(semantic.embed(conn, self.config), 1)
             self.assertEqual(semantic.state(conn, self.config)["state"], "ready")
         self.assertEqual(self.ollama.texts, ["Spring easing\nMotion shows where something went."])
-        # Text that left the index leaves this one too, before any model runs.
+        # Relevance can hide completed text without throwing away its existing vectors.
         with self.connect() as conn:
             decide(conn, spring, "irrelevant", "")
             search.update(conn, self.config)
             left = conn.execute(
                 "SELECT count(*) FROM semantic_passages WHERE entry_id = ?", (spring,)
             ).fetchone()[0]
-        self.assertEqual(left, 0)
+        self.assertGreater(left, 0)
+        self.assertNotIn(spring, self.found("motion"))
+        self.assertIn(spring, self.found("motion", scope="completed"))
+        self.akb("clean", "--source-id", spring, "--remove", "knowledge", "--yes")
+        with self.connect() as conn:
+            self.assertEqual(
+                conn.execute(
+                    "SELECT count(*) FROM semantic_passages WHERE entry_id = ?", (spring,)
+                ).fetchone()[0],
+                0,
+            )
 
     def test_rebuilding_the_full_text_index_keeps_vectors(self):
         self.library()
@@ -322,6 +332,35 @@ class HybridSearchTests(SemanticCase):
         self.assertEqual(self.look("motion")["page"]["limit"], 1)
         self.assertEqual(self.look("motion", limit=2)["page"]["returned"], 2)
 
+    def test_completed_scope_keeps_relevance_filters_with_semantic_matching(self):
+        from akb import collections
+
+        finished = self.seed("HiddenMotion", "Easing", summary=["Easing and spring."])
+        incomplete = self.seed(
+            "UnfinishedMotion", "Easing", summary=["Easing."], status="incomplete"
+        )
+        with self.connect() as conn:
+            with conn:
+                for key in (finished, incomplete):
+                    decide(conn, key, "review")
+            collections.create(conn, "Motion")
+            collections.change_members(
+                conn, "Motion", [("source", finished), ("source", incomplete)], add=True
+            )
+            search.update(conn, self.config)
+        self.embed()
+        filters = search.Filters({"relevance": ("review",)}, collection="Motion")
+        for mode in ("semantic", "hybrid"):
+            found = self.look("motion", mode, filters=filters, scope="completed")
+            self.assertEqual([item["id"] for item in found["results"]], [finished])
+        # An older semantic index would omit the hidden record. Explicit embedding fills the gap.
+        with self.connect() as conn, conn:
+            conn.execute("DELETE FROM semantic_passages WHERE entry_id = ?", (finished,))
+        self.assertGreater(self.embed(), 0)
+        self.assertEqual(
+            self.found("motion", "semantic", filters=filters, scope="completed"), [finished]
+        )
+
     def test_exact_requests_and_browsing_do_not_use_the_model(self):
         self.library()
         self.embed()
@@ -415,6 +454,13 @@ class VisualTests(SemanticCase):
         self.assertEqual([item["id"] for item in found["results"]], [key])
         frame = found["results"][0]["frames"][0]
         self.assertEqual((frame["visual_id"], frame["found_by"]), (names[1], ["meaning"]))
+        from akb.intelligence.visuals import review_visual
+
+        with self.connect() as conn:
+            review_visual(conn, names[1], "rejected")
+        self.assertNotIn(
+            key, self.found("carousel", "semantic", filters=search.Filters(visuals=True))
+        )
 
 
 class RelatedTests(SemanticCase):

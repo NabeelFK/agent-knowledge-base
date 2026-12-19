@@ -8,20 +8,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
-from akb import collections, inbox, ingestion, reassessment, retrieval, search, semantic
+from akb import collections, inbox, ingestion, reassessment, retention, retrieval, search, semantic
 from akb.access_paths import Boundary, allowed_import, outside, read_bounded
-from akb.config import Config
+from akb.config import RETENTION, SEARCH_SCOPES, Config
 from akb.config_schema import SETTINGS
 from akb.config_service import ConfigurationService
 from akb.errors import AKBError, RequestError
 from akb.intelligence.ollama import loopback_endpoint
 from akb.intelligence.pipeline import import_record
+from akb.intelligence.visuals import review_visual
 from akb.library import (
     IMAGE_SUFFIXES,
     TEXT_SUFFIXES,
     Supplied,
     checked_text,
     import_source,
+    label,
+    store,
     supplied_file,
     validate_url,
 )
@@ -30,7 +33,7 @@ from akb.paths import SOURCE_ID, managed_file
 from akb.permissions import AuthorizationError, Policy
 from akb.records import DECISIONS, decide
 from akb.related import related
-from akb.resources import TYPES, correct
+from akb.resources import TYPES, attach, correct, resource
 from akb.storage import database, processor_lock
 
 RESOURCE_ID = re.compile(r"res-[a-f0-9]{20}")
@@ -247,6 +250,20 @@ def visual(ctx, row, image=False):
 def read_operation(ctx, action, args):
     config = ctx.config
     with ctx.read() as conn:
+        if action == "index.status":
+            return retrieval.index_state(retrieval.ready(conn))
+        if action == "retention.plan":
+            key = identifier(args, "source_id")
+            category = choice(args, "category", RETENTION)
+            days = bounded(args, "minimum_days", 9999, 0, minimum=0)
+            plan = retention.plan(conn, config, {category: days}, key)
+            return {
+                "source_id": key,
+                "category": category,
+                "files": len(plan.items),
+                "bytes": sum(item.size for item in plan.items),
+                "kept": plan.skipped,
+            }
         if action == "knowledge.search":
             filters = {}
             for key in ("kind", "relevance", "category", "tag"):
@@ -268,6 +285,7 @@ def read_operation(ctx, action, args):
                 query,
                 search.Filters(filters, visuals=visuals, collection=group),
                 mode=mode,
+                scope=choice(args, "scope", SEARCH_SCOPES) if "scope" in args else None,
                 model=local,
                 timeout=ctx.policy.limit("local_timeout"),
                 read_evidence=lambda path: evidence_reader(ctx, path.parent.name)(path),
@@ -375,19 +393,21 @@ def read_operation(ctx, action, args):
     raise AssertionError("Read operation has no adapter")
 
 
+def approved_file(ctx, value):
+    path, boundary = allowed_import(value, ctx.policy.imports)
+    inbox.reject_held_path(ctx.config, path)
+    if path == ctx.config_file or path.suffix.lower() not in (
+        TEXT_SUFFIXES.keys() | IMAGE_SUFFIXES
+    ):
+        raise outside()
+    return supplied_file(path, read_bounded(path, boundary, ctx.policy.limit("import_bytes")))
+
+
 def manual_input(ctx, action, args):
     if action == "resources.register":
         supplied = Supplied("url", validate_url(string(args, "url", 2048)).encode("utf-8"))
     elif action == "knowledge.import":
-        path, boundary = allowed_import(string(args, "file", 4096), ctx.policy.imports)
-        inbox.reject_held_path(ctx.config, path)
-        if path == ctx.config_file or path.suffix.lower() not in (
-            TEXT_SUFFIXES.keys() | IMAGE_SUFFIXES
-        ):
-            raise outside()
-        supplied = supplied_file(
-            path, read_bounded(path, boundary, ctx.policy.limit("import_bytes"))
-        )
+        supplied = approved_file(ctx, string(args, "file", 4096))
     else:
         limit = ctx.policy.limit("import_bytes")
         raw = string(args, "text", limit).encode("utf-8")
@@ -419,6 +439,31 @@ def manual_input(ctx, action, args):
 
 def write_operation(ctx, action, args, expected=None):
     config = ctx.config
+    if action == "resources.attach":
+        key = identifier(args, "resource_id", RESOURCE_ID)
+        if ("file" in args) == ("url" in args):
+            raise invalid()
+        supplied = approved_file(ctx, string(args, "file", 4096)) if "file" in args else None
+        description = label(string(args, "description", 1000, default=""), "description", 1000)
+        url = None if supplied else validate_url(string(args, "url", 2048))
+        with processor_lock(config.workspace), database(config.database) as conn:
+            resource(conn, key)
+            fields = {"method": "supplied by user", "description": description}
+            if supplied:
+                stored = store(config.workspace, supplied)
+                changed = attach(
+                    conn,
+                    key,
+                    "file",
+                    stored,
+                    filename=supplied.name,
+                    digest=supplied.digest,
+                    **fields,
+                )
+            else:
+                changed = attach(conn, key, "url", url, **fields)
+            search.update(conn, config)
+        return {"resource_id": key, "changed": changed}
     if action == "sources.register":
         url = string(args, "url", 2048)
         dry_run = boolean(args, "dry_run")
@@ -450,6 +495,29 @@ def write_operation(ctx, action, args, expected=None):
         if not entries:
             raise invalid()
     with processor_lock(config.workspace), database(config.database) as conn:
+        if action == "index.refresh_source":
+            key = identifier(args, "source_id")
+            maximum = ctx.policy.limit("results")
+            search.require(conn)
+            retrieval.source_row(conn, key)
+            entries = (
+                key,
+                *(
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT DISTINCT resource_id FROM resource_references WHERE source_id = ? LIMIT ?",
+                        (key, maximum),
+                    )
+                ),
+            )
+            bounded({"entries": len(entries)}, "entries", maximum)
+            search.touch(conn, [key])
+            failed = search.update(conn, config, entries=entries)
+            return {"source_id": key, "entries": len(entries), "failed": len(failed)}
+        if action == "visuals.review":
+            key = identifier(args, "visual_id", VISUAL_ID)
+            state = choice(args, "review", {"automatic", "verified", "rejected"})
+            return {"visual_id": key, "source_id": review_visual(conn, key, state), "review": state}
         if action == "collections.create":
             return collections.create(
                 conn, string(args, "name", 120), string(args, "description", 1000, default="")

@@ -49,6 +49,7 @@ PERMISSIONS = MappingProxyType(
         "queue.retry": "Retry eligible jobs within their existing limits.",
         "queue.reprocess": "Submit an explicit reprocessing job.",
         "queue.reassess": "Submit an explicit queued reassessment job.",
+        "queue.download": "Authorize one download for a specific agent processing job.",
         "monitor.read": "Probe whether the owner monitor is active.",
         "resources.inspect": "Measure bounded local resource availability.",
         "providers.runtime.read": "Inspect cached provider scheduling observations.",

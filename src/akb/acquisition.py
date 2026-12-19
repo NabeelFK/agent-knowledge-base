@@ -14,7 +14,7 @@ from akb.errors import AKBError, RequestError
 from akb.intelligence.pipeline import downloadable_video
 from akb.paths import LockBusy, managed_child
 from akb.processing import defer_requests, next_request, published
-from akb.storage import database, processor_lock, queued
+from akb.storage import agent_execution_enabled, database, processor_lock, queued
 
 # Earlier captures queued again in one pass. The rest follow in later passes.
 RECOVERY_BATCH = 20
@@ -57,10 +57,13 @@ def _unsettled_videos(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Video sources whose latest extraction job finished unsettled and that have no active job."""
     active = ", ".join(f"'{state}'" for state in sorted(queue_service.ACTIVE_STATES))
     unresolved = ", ".join(f"'{name}'" for name in queue_service.UNRESOLVED_OUTCOMES)
+    owner_jobs = ""
+    if agent_execution_enabled(conn):
+        owner_jobs = "AND j.id NOT IN (SELECT job_id FROM agent_execution_grants)"
     return conn.execute(
         f"""SELECT j.source_id, s.payload FROM processing_jobs AS j
         JOIN sources AS s ON s.id = j.source_id
-        WHERE j.job_type = 'extract' AND j.state = 'completed'
+        WHERE j.job_type = 'extract' AND j.state = 'completed' {owner_jobs}
           AND j.outcome_summary IN ({unresolved})
           AND json_extract(s.payload, '$.platform') IN ('instagram', 'tiktok')
           AND json_extract(s.payload, '$.kind') IN ('reel', 'video')

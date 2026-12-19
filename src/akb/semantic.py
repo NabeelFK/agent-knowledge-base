@@ -67,6 +67,9 @@ RESCORE = 2000
 FUSION = 60
 # Text that nobody verified, or that only names something, counts a little less.
 WEIGHTS = {"unverified": 0.9, "quotation": 0.95, "title": 0.95}
+VISIBLE_PASSAGE = """(p.reference IS NULL OR EXISTS (
+    SELECT 1 FROM visuals v WHERE v.id = p.reference AND v.selected = 1 AND v.review != 'rejected'
+))"""
 CHANGED = "The embedding model or its settings changed. Run akb index embed."
 SENTENCE = re.compile(r"(?<=[.!?。！？])\s+")
 
@@ -149,7 +152,7 @@ def replace_passages(
     if not created(conn):
         return
     wanted = {}
-    if entry is not None and entry.active:
+    if entry is not None and (entry.active or entry.completed):
         title = " ".join(entry.text.get("title", []))
         for item in passages(entry, config.search.passages):
             identity = "\0".join((item.field, item.reference or "", title, item.text))
@@ -283,6 +286,17 @@ def prepare(conn: sqlite3.Connection, config: Config) -> list[str]:
             for statement in TABLES:
                 conn.execute(statement)
             index.mark_all(conn)
+    elif index.created(conn):
+        # Earlier indexes omitted finished records whose effective relevance hid them.
+        # Queue only those missing documents. The existing vectors keep their fingerprints.
+        where, values = index.scope(conn, index.Filters(completed=True))
+        with conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO search_pending(entry_id) SELECT d.entry_id FROM documents d "
+                f"WHERE d.active = 0 AND {where} AND NOT EXISTS ("
+                "SELECT 1 FROM semantic_passages p WHERE p.entry_id = d.entry_id)",
+                values,
+            )
     return index.update(conn, config)
 
 
@@ -443,7 +457,7 @@ def nearest(
         ((signs ^ int.from_bytes(row[1], "big")).bit_count(), row[0])
         for row in conn.execute(
             "SELECT p.id, p.signs FROM semantic_passages p WHERE p.signs IS NOT NULL AND "
-            f"p.entry_id IN (SELECT d.entry_id FROM documents d WHERE {where})",
+            f"{VISIBLE_PASSAGE} AND p.entry_id IN (SELECT d.entry_id FROM documents d WHERE {where})",
             values,
         )
     )
@@ -452,8 +466,8 @@ def nearest(
     for start in range(0, len(chosen), 500):
         part = chosen[start : start + 500]
         for row in conn.execute(
-            "SELECT id, entry_id, field, reference, text, vector FROM semantic_passages "
-            f"WHERE length(vector) = ? AND id IN ({', '.join('?' * len(part))})",
+            "SELECT id, entry_id, field, reference, text, vector FROM semantic_passages p "
+            f"WHERE length(vector) = ? AND id IN ({', '.join('?' * len(part))}) AND {VISIBLE_PASSAGE}",
             (4 * len(vector), *part),
         ):
             weight = 1.0 if visuals and row["reference"] else WEIGHTS.get(row["field"], 1.0)

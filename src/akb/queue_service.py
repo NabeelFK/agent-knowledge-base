@@ -14,7 +14,7 @@ from typing import Any
 from akb.config import Config
 from akb.errors import RequestError
 from akb.intelligence.providers import intelligence_mode
-from akb.storage import checkpointed, json_text, now, queued
+from akb.storage import agent_execution_enabled, checkpointed, json_text, now, queued
 
 JOB_STATES = (
     "queued",
@@ -689,7 +689,14 @@ def cancel_job(conn: sqlite3.Connection | None, job_id: str, *, dry_run: bool = 
             (now(), job_id),
         )
         return {"dry_run": False, "action": "cancel_requested", "job": get_job(db, job_id)}
-    return _transition(db, job_id, "canceled", dry_run=dry_run)
+    result = _transition(db, job_id, "canceled", dry_run=dry_run)
+    if not dry_run and agent_execution_enabled(db):
+        db.execute(
+            "UPDATE agent_execution_grants SET state = 'finished', outcome = 'canceled' "
+            "WHERE job_id = ? AND state = 'pending'",
+            (job_id,),
+        )
+    return result
 
 
 @_atomic_change
@@ -960,6 +967,14 @@ def verify_active_ownership(
     return _row_to_job(row)
 
 
+def execution_grant(conn: sqlite3.Connection, job_id: str) -> sqlite3.Row | None:
+    if not agent_execution_enabled(conn):
+        return None
+    return conn.execute(
+        "SELECT * FROM agent_execution_grants WHERE job_id = ?", (job_id,)
+    ).fetchone()
+
+
 def claim_job_by_id(
     conn: sqlite3.Connection | None,
     job_id: str,
@@ -967,6 +982,8 @@ def claim_job_by_id(
     *,
     lease_seconds: int = 300,
     now_iso: str | None = None,
+    grant_id: str | None = None,
+    owner_takeover: bool = False,
 ) -> dict[str, Any]:
     """Atomically claim one explicitly targeted eligible job without bypassing state guards."""
     db = require_queue_schema(conn)
@@ -994,6 +1011,24 @@ def claim_job_by_id(
                 f"Job '{job_id}' is not eligible for execution (state='{row['state']}').",
                 "job_not_eligible",
             )
+        grant = execution_grant(db, job_id)
+        if grant_id is not None:
+            if (
+                grant is None
+                or grant["id"] != grant_id
+                or grant["state"] != "pending"
+                or grant["source_id"] != row["source_id"]
+                or grant["expires_at"] <= now()
+            ):
+                raise RequestError(
+                    "The scoped execution request is no longer valid.", "agent_grant_revoked"
+                )
+        elif grant is not None and not (owner_takeover and grant["state"] != "running"):
+            raise RequestError(
+                "This job is reserved for a scoped agent request.", "agent_grant_reserved"
+            )
+        elif grant is not None:
+            db.execute("DELETE FROM agent_execution_grants WHERE job_id = ?", (job_id,))
         lease_token = uuid.uuid4().hex
         attempt_num = row["attempts"] + 1
         attempt_id = f"att-{uuid.uuid4().hex[:24]}"
@@ -1010,6 +1045,11 @@ def claim_job_by_id(
             ) VALUES (?, ?, ?, ?, ?, ?, 'running')""",
             (attempt_id, job_id, attempt_num, owner_id, lease_token, stamp),
         )
+        if grant_id is not None:
+            db.execute(
+                "UPDATE agent_execution_grants SET state = 'running', attempt_id = ? WHERE id = ?",
+                (attempt_id, grant_id),
+            )
         updated = db.execute("SELECT * FROM processing_jobs WHERE id = ?", (job_id,)).fetchone()
         db.execute("COMMIT")
         return {
@@ -1058,6 +1098,12 @@ def reclaim_expired_leases(conn: sqlite3.Connection, *, now_iso: str | None = No
             WHERE id = ?""",
             (stamp, row["id"]),
         )
+        if agent_execution_enabled(conn):
+            conn.execute(
+                "UPDATE agent_execution_grants SET state = 'finished', outcome = 'lease_expired' "
+                "WHERE job_id = ? AND state = 'running'",
+                (row["id"],),
+            )
         reclaimed.append(row["id"])
     return reclaimed
 
@@ -1079,9 +1125,12 @@ def claim_next_job(
         db.execute("BEGIN IMMEDIATE")
         reclaim_expired_leases(db, now_iso=stamp)
         uncertain = _reconciliation_sql(db, "previous")
+        reserved = ""
+        if agent_execution_enabled(db):
+            reserved = "AND id NOT IN (SELECT job_id FROM agent_execution_grants)"
         candidate = db.execute(
             f"""SELECT * FROM processing_jobs AS candidate
-            WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ?
+            WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ? {reserved}
             AND NOT EXISTS (SELECT 1 FROM processing_jobs AS previous
                 WHERE previous.source_id = candidate.source_id AND {uncertain})
             ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
@@ -1251,4 +1300,17 @@ def complete_attempt(
                 job_id,
             ),
         )
+        if agent_execution_enabled(db):
+            db.execute(
+                """UPDATE agent_execution_grants SET state = 'finished', outcome = ?
+                   WHERE job_id = ? AND state = 'running' AND attempt_id IN (
+                       SELECT id FROM processing_attempts WHERE job_id = ? AND lease_token = ?)
+                """,
+                (
+                    clean_blocked or clean_code or clean_summary or final_state,
+                    job_id,
+                    job_id,
+                    lease_token,
+                ),
+            )
     return {"job": get_job(db, job_id)}

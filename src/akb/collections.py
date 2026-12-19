@@ -143,6 +143,17 @@ def update(conn: sqlite3.Connection, identity: str, *, name=None, description=No
 def members(conn: sqlite3.Connection | None, identity: str, *, limit=20, offset=0) -> dict:
     bounds(limit, offset)
     current = collection(conn, identity)
+    entries = member_entries(conn, current["id"], limit, offset)
+    return {
+        "collection": current,
+        "members": entries,
+        "page": pagination(
+            limit, offset, current["source_count"] + current["resource_count"], len(entries)
+        ),
+    }
+
+
+def member_entries(conn: sqlite3.Connection, key: str, limit=-1, offset=0) -> list[dict]:
     rows = conn.execute(
         """SELECT m.kind, m.item_id AS id,
            CASE WHEN m.kind = 'resource' THEN r.name ELSE k.title END AS title,
@@ -156,21 +167,74 @@ def members(conn: sqlite3.Connection | None, identity: str, *, limit=20, offset=
         LEFT JOIN sources s ON m.kind = 'source' AND s.id = m.item_id
         LEFT JOIN resources r ON m.kind = 'resource' AND r.id = m.item_id
         WHERE m.collection_id = ? ORDER BY m.kind, m.item_id LIMIT ? OFFSET ?""",
-        (current["id"], limit, offset),
-    ).fetchall()
+        (key, limit, offset),
+    )
     entries = []
     for row in rows:
         entry = dict(row)
         if corrections := entry.pop("corrections"):
             entry["title"] = json.loads(corrections).get("name", entry["title"])
         entries.append(entry)
-    return {
-        "collection": current,
-        "members": entries,
-        "page": pagination(
-            limit, offset, current["source_count"] + current["resource_count"], len(rows)
-        ),
-    }
+    return entries
+
+
+def import_instagram(conn: sqlite3.Connection) -> dict:
+    """Copy imported Instagram folders and their memberships into user collections."""
+    mapping = {}
+    mapped = created = 0
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        stamp = now()
+        for row in conn.execute("SELECT identity, payload FROM collections ORDER BY identity"):
+            folder = json.loads(row["payload"])
+            key = (
+                "collection-"
+                + hashlib.sha256(("instagram\0" + row["identity"]).encode()).hexdigest()[:32]
+            )
+            if not conn.execute(
+                "SELECT 1 FROM knowledge_collections WHERE id = ?", (key,)
+            ).fetchone():
+                name = " ".join(
+                    "".join(
+                        char
+                        for char in folder["name"]
+                        if unicodedata.category(char) not in {"Cc", "Cs"}
+                    ).split()
+                )
+                base = f"Instagram · {name or 'Saved items'}"
+                name = base[:120].rstrip()
+                ordinal = 1
+                while conn.execute(
+                    "SELECT 1 FROM knowledge_collections WHERE name_key = ?", (name_key(name),)
+                ).fetchone():
+                    ordinal += 1
+                    suffix = f" ({ordinal})"
+                    name = base[: 120 - len(suffix)].rstrip() + suffix
+                conn.execute(
+                    "INSERT INTO knowledge_collections VALUES (?, ?, ?, ?, ?, ?)",
+                    (key, name, name_key(name), "Imported Instagram collection", stamp, stamp),
+                )
+                created += 1
+            mapping[(folder["original_name"], folder["created_at"])] = key
+        if mapping:
+            for source in conn.execute(
+                "SELECT id, payload FROM sources WHERE id LIKE 'instagram-%'"
+            ):
+                for member in json.loads(source["payload"]).get("collections", []):
+                    key = mapping.get((member.get("original_name"), member.get("created_at")))
+                    if key is None:
+                        continue
+                    added = conn.execute(
+                        "INSERT INTO collection_members VALUES (?, 'source', ?) ON CONFLICT DO NOTHING",
+                        (key, source["id"]),
+                    ).rowcount
+                    if added:
+                        conn.execute(
+                            "UPDATE knowledge_collections SET updated_at = ? WHERE id = ?",
+                            (stamp, key),
+                        )
+                        mapped += 1
+    return {"collections_created": created, "memberships_added": mapped}
 
 
 def item_collections(

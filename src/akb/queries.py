@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 from akb import adapters, ingestion, retrieval, search, semantic
-from akb.config import Config
+from akb.config import SEARCH_SCOPES, Config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.spans import display_text
 from akb.resources import AVAILABILITY, TYPES
@@ -148,6 +148,7 @@ def add_parsers(commands) -> None:
         help="Compare words, meaning (semantic) or both (hybrid). Default: hybrid if "
         "search.semantic is on, otherwise keyword",
     )
+    find.add_argument("--scope", choices=SEARCH_SCOPES, help="Override search.scope for this query")
     add_paging(find, None)
 
     near = commands.add_parser("related", help="Find knowledge related to a source or resource")
@@ -285,7 +286,14 @@ def search_command(config: Config, args: argparse.Namespace) -> int:
     )
     with database(config.database, readonly=True) as conn:
         found = retrieval.search(
-            conn, config, text, filters, limit=args.limit, offset=args.offset, mode=args.mode
+            conn,
+            config,
+            text,
+            filters,
+            limit=args.limit,
+            offset=args.offset,
+            mode=args.mode,
+            scope=args.scope,
         )
     if args.json:
         emit(found)

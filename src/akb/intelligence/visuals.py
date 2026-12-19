@@ -10,6 +10,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from akb.errors import RequestError
 from akb.intelligence.candidates import CODE, PROMPT, URL
 from akb.intelligence.ocr import Frame
 from akb.intelligence.preparation import technical_score
@@ -88,21 +89,23 @@ def choose(
     text: str,
     observed: set[str],
     limit: int,
+    *,
+    similar: dict[str, str] | None = None,
 ) -> list[dict]:
     """Select distinct technical frames and at most one short interaction sequence."""
     if limit < 1:
         return []
-    if not ocr:
-        # Without recognized text, only frames with an accepted visual observation qualify.
-        return [
-            {"frame": frame, "reasons": ["visual observation"], "sequence": None}
-            for frame in frames
-            if frame.id in observed
-        ][:limit]
     labels = screen_labels(ocr, plain_words(text))
-    eligible = {
-        frame.id: frame for frame in frames if frame.id in labels and reasons_for(labels[frame.id])
-    }
+    reasons = {}
+    for frame in frames:
+        found = labels.setdefault(frame.id, {})
+        cues = reasons_for(found)
+        if frame.id in observed:
+            cues.append("visual observation")
+        if cues:
+            reasons[frame.id] = cues
+    eligible = {frame.id: frame for frame in frames if frame.id in reasons}
+    similar = similar or {}
     interactive = bool(INTERACTION.search(text)) and limit >= 3
     singles = limit - (SEQUENCE_FRAMES - 1) if interactive else limit
 
@@ -124,7 +127,14 @@ def choose(
         while remaining and len(chosen) < maximum:
             key = max(remaining, key=lambda name: (score(name), -remaining[name].seconds))
             del remaining[key]
-            if any(repeats(labels[key], labels[other]) for other in {*chosen, *kept}):
+            if any(
+                repeats(labels[key], labels[other])
+                or (
+                    similar.get(key, key) == similar.get(other, other)
+                    and labels[key].keys() == labels[other].keys()
+                )
+                for other in {*chosen, *kept}
+            ):
                 continue
             chosen.append(key)
             seen.update(labels[key])
@@ -136,7 +146,7 @@ def choose(
     result = [
         {
             "frame": eligible[key],
-            "reasons": reasons_for(labels[key]),
+            "reasons": reasons[key],
             "sequence": sequence.index(key) + 1 if key in sequence else None,
         }
         for key in {*chosen, *sequence}
@@ -255,6 +265,21 @@ def save_visuals(conn: sqlite3.Connection, record: dict) -> None:
                 conn.execute(
                     "UPDATE visuals SET selected = 0, updated_at = ? WHERE id = ?", (stamp, key)
                 )
+
+
+def review_visual(conn: sqlite3.Connection, key: str, review: str) -> str:
+    """Record a reader's decision and return the source ID for the caller."""
+    if review not in {"verified", "rejected", "automatic"}:
+        raise RequestError("Choose verified, rejected or automatic.")
+    with conn:
+        row = conn.execute("SELECT source_id, review FROM visuals WHERE id = ?", (key,)).fetchone()
+        if row is None:
+            raise RequestError("No visual reference matches that ID.", "not_found")
+        if row["review"] != review:
+            conn.execute(
+                "UPDATE visuals SET review = ?, updated_at = ? WHERE id = ?", (review, now(), key)
+            )
+    return row["source_id"]
 
 
 def visuals_for(conn: sqlite3.Connection, workspace: Path, source: str) -> list[dict]:

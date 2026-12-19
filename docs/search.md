@@ -18,6 +18,10 @@ After upgrading from an earlier version, run `akb sync` once to build the search
 
 `akb search` covers your knowledge and your resources together. Each result shows a title, its source, the matching text and an ID for the other commands.
 
+The default `effective` scope uses the current relevance decision. Set `akb config set search.scope completed` to include stored completed knowledge that was subsequently marked irrelevant or sent to review. Use `akb search orchard --scope completed` or `--scope effective` for one search. Explicit relevance and collection filters still apply. The completed scope excludes unfinished knowledge, and an explicit relevance filter still uses the current decision. The `scope` argument to `akb_search` accepts the same values, including when using semantic or hybrid search.
+
+Run `akb index embed` once after upgrading if you already had a semantic index. It fills in completed entries that older versions omitted and reuses existing vectors.
+
 ```text
 1. Golden hour portraits
    photography | instagram | maker | saved 2026-03-02 | 4 frames

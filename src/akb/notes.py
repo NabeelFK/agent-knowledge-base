@@ -9,6 +9,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from akb.collections import member_entries
 from akb.config import Config
 from akb.errors import AKBError
 from akb.intelligence.presentation import (
@@ -31,6 +32,7 @@ from akb.records import (
     read_record,
 )
 from akb.resources import listing, register, unresolved
+from akb.storage import organized
 
 BEGIN = "%% akb:begin %%"
 END = re.compile(
@@ -41,6 +43,7 @@ ATTACHMENTS = ("99 - System", "Attachments", "AKB")
 RESOURCES = "06 - Resources"
 MISSING_INDEX = (RESOURCES, "Missing and gated resources.md")
 REGISTRY_INDEX = (RESOURCES, "Resource registry.md")
+COLLECTION_INDEX = (RESOURCES, "Knowledge collections.md")
 # Earlier vaults kept these indexes elsewhere. They move once, with any edits the user made.
 LEGACY_INDEXES = {
     MISSING_INDEX: ("07 - Pending DM Requests", "Missing and gated resources.md"),
@@ -160,6 +163,8 @@ def vault_folder(vault: Path, *parts: str) -> Path:
 def index_path(vault: Path, parts: tuple[str, str]) -> Path:
     """Return where an index belongs, moving it there from an earlier layout once."""
     target = vault_folder(vault, *parts)
+    if parts not in LEGACY_INDEXES:
+        return target
     legacy = vault_folder(vault, *LEGACY_INDEXES[parts])
     if not target.exists() and legacy.is_file() and not linked(legacy):
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -389,7 +394,7 @@ def resource_line(item: dict, links: dict[str, dict]) -> list[str]:
 
 
 def refresh_indexes(conn: sqlite3.Connection, config: Config) -> dict[str, str]:
-    """Rebuild the generated resource pages from SQLite."""
+    """Rebuild the generated resource and collection pages from SQLite."""
     if config.vault is None:
         raise AKBError("Configure paths.vault or AKB_VAULT before requesting notes.")
     links = source_links(conn)
@@ -453,6 +458,26 @@ def refresh_indexes(conn: sqlite3.Connection, config: Config) -> dict[str, str]:
         {"title": "Resource registry", "generated_by": "akb"},
         "\n".join(body),
     )
+    if organized(conn):
+        groups = conn.execute(
+            "SELECT id, name, description FROM knowledge_collections ORDER BY name_key"
+        )
+        body = ["# Knowledge collections"]
+        for group in groups:
+            body.extend(["", f"## {markdown(group['name'])}", ""])
+            if group["description"]:
+                body.extend([markdown(" ".join(group["description"].split())), ""])
+            for item in member_entries(conn, group["id"]):
+                title = markdown(item["title"] or item["id"])
+                source = links.get(item["id"]) if item["kind"] == "source" else None
+                if source and item["status"] == "complete":
+                    title = source["link"]
+                status = item["status"].replace("_", " ")
+                body.append(f"- {title} · {item['kind']} · {status}")
+        if len(body) > 1 or index_path(config.vault, COLLECTION_INDEX).exists():
+            result["collections"] = publish_index(
+                config.vault, COLLECTION_INDEX, {"title": "Knowledge collections"}, "\n".join(body)
+            )
     return result
 
 

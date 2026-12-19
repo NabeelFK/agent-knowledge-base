@@ -17,6 +17,7 @@ import scripted
 from test_queue_worker import _cfg, _FakeClient, _synthesis_reply
 
 from akb import cli, inbox, queue_service, queue_worker, reassessment, records, scheduler
+from akb.config import Config
 from akb.config_schema import SETTINGS, resolve_settings
 from akb.errors import RequestError
 from akb.intelligence.evidence import INSIGHT_SCHEMA
@@ -24,6 +25,7 @@ from akb.intelligence.providers import (
     ProviderError,
     ProviderRouter,
     WorkloadAuthorization,
+    WorkloadRoute,
     model_for_provider,
 )
 from akb.storage import (
@@ -1232,6 +1234,45 @@ class SchemaV7ConfigAndCLITests(unittest.TestCase):
                 self.assertEqual(
                     [(m["provider_id"], m["status"]) for m in markers], [("claude-cli", "failed")]
                 )
+
+    def test_exact_routes_bind_operation_model_and_fallback_role(self):
+        cfg = Config(Path("unused"))
+        routes = (
+            WorkloadRoute("openai-api", "model-a", "relevance"),
+            WorkloadRoute("anthropic-api", "model-b", "synthesis"),
+            WorkloadRoute("gemini-api", "model-c", "synthesis", fallback=True),
+        )
+        auth = WorkloadAuthorization(
+            "",
+            "",
+            (),
+            ("text",),
+            ("manual-example",),
+            1,
+            3,
+            "2099-01-01T00:00:00+00:00",
+            "",
+            routes=routes,
+        )
+        with patch("akb.scheduler.provider_readiness", return_value={"available": True}):
+            for route in routes:
+                args = dict(
+                    source_id="manual-example",
+                    model_id=route.model,
+                    fallback=route.fallback,
+                    workload_auth=auth,
+                )
+
+                def call(**overrides):
+                    return scheduler.authorize_dispatch(
+                        cfg, route.provider, route.operation, **(args | overrides)
+                    )[0]
+
+                self.assertTrue(call())
+                self.assertFalse(call(model_id="other"))
+                self.assertFalse(call(fallback=not route.fallback))
+                self.assertFalse(call(source_id="manual-other"))
+                self.assertFalse(call(requests_used=3))
 
     def test_authorized_external_fallback_has_its_own_boundary(self):
         with tempfile.TemporaryDirectory() as td:

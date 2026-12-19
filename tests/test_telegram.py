@@ -1442,7 +1442,10 @@ class FailClosedWithoutLibraryTests(unittest.TestCase):
 class TelegramMigrationTests(unittest.TestCase):
     def legacy_workspace(self, path, version):
         """Create a synthetic schema 9 or 10 workspace holding plaintext Telegram state."""
-        patches = [patch.object(storage, "TELEGRAM_ENCRYPTED_SCHEMA", "")]
+        patches = [
+            patch.object(storage, "TELEGRAM_ENCRYPTED_SCHEMA", ""),
+            patch.object(storage, "AGENT_EXECUTION_SCHEMA", ""),
+        ]
         if version == 9:
             patches.append(patch.object(storage, "TELEGRAM_LIFECYCLE_SCHEMA", ""))
         for item in patches:
@@ -1481,7 +1484,7 @@ class TelegramMigrationTests(unittest.TestCase):
                 tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema")}
                 self.assertTrue(storage.TELEGRAM_LIFECYCLE_TABLES.isdisjoint(tables))
             with storage.database(path) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
                 self.assertEqual(
                     conn.execute("SELECT next_offset FROM telegram_connection").fetchone()[0], 43
                 )
@@ -1504,7 +1507,7 @@ class TelegramMigrationTests(unittest.TestCase):
                 names = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema")}
                 self.assertTrue(storage.TELEGRAM_ENCRYPTED_TABLES.isdisjoint(names))
             with storage.database(cfg.database) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
                 self.assertEqual(
                     conn.execute("SELECT COUNT(*) FROM telegram_messages").fetchone()[0], 1
                 )
@@ -1561,7 +1564,7 @@ class TelegramMigrationTests(unittest.TestCase):
                 names = {r[0] for r in conn.execute("SELECT name FROM sqlite_schema")}
                 self.assertTrue(storage.TELEGRAM_TABLES.isdisjoint(names))
             with storage.database(path) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
                 self.assertEqual(
                     conn.execute("SELECT channel_id FROM remote_channels").fetchone()[0], 1
                 )

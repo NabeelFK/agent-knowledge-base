@@ -33,12 +33,14 @@ MCP tool failures return `is_error: true` with `structured_content.error = {code
 
 ## Direct-CLI-only and withheld operations
 
-The following 39 operations have no MCP adapter and remain owner-only direct CLI operations:
+`akb_plan_retention` previews aggregate cleanup impact for one source and one category. It requires
+`retention.manage`.
+
+The following 35 operations have no MCP adapter and remain owner-only direct CLI operations:
 `vault.initialize`, `capabilities.doctor`, `sources.import_export`, `sources.resolve`,
-`sources.acquire`, `resources.attach`,
-`resources.detach`, `visuals.review`, `config.sensitive`, `processing.plan`, `processing.execute`,
-`processing.extract`, `processing.retry`, `model.verify`, `model.download`, `index.status`,
-`index.rebuild`, `index.sync`, `retention.plan`, `retention.cleanup`, `queue.execute`,
+`sources.acquire`, `resources.detach`, `config.sensitive`, `processing.plan`, `processing.execute`,
+`processing.extract`, `processing.retry`, `model.verify`, `model.download`,
+`index.rebuild`, `index.sync`, `retention.cleanup`, `queue.execute`,
 `queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`, `discord.status`,
 `discord.disconnect`, `telegram.setup`, `telegram.identify`, `telegram.status`, `telegram.sync`, `telegram.disconnect`,
 `telegram.notice`, `telegram.consent`, `telegram.key`, `telegram.list`, `telegram.show`, `telegram.delete`, `telegram.expire`,

@@ -28,7 +28,7 @@ from akb.queue_service import (
     sanitize_error,
     unreconciled_job,
 )
-from akb.storage import checkpointed, now, scheduled
+from akb.storage import agent_execution_enabled, checkpointed, now, scheduled
 
 RATE_LIMIT_CODES = frozenset({"rate_limited", "http_429"})
 SUBSCRIPTION_LIMIT_CODES = frozenset({"subscription_limit", "usage_limit_reached"})
@@ -494,6 +494,7 @@ def authorize_dispatch(
     source_id: str = "",
     model_id: str = "",
     has_images: bool = False,
+    fallback: bool = False,
     workload_auth: WorkloadAuthorization | None = None,
     requests_used: int = 0,
     failures_seen: int = 0,
@@ -568,7 +569,10 @@ def authorize_dispatch(
         expired = True
     if expired:
         return False, "authorization_expired", "WorkloadAuthorization has expired."
-    if workload_auth.provider != provider_id:
+    route = workload_auth.matching_route(provider_id, model_id, operation, fallback=fallback)
+    if workload_auth.routes and route is None:
+        return False, "authorization_required", "This exact external route was not authorized."
+    if not route and workload_auth.provider != provider_id:
         return (
             False,
             "authorization_required",
@@ -576,7 +580,8 @@ def authorize_dispatch(
         )
     if experimental:
         version = readiness.get("installed_version")
-        if not version or workload_auth.acknowledgement_token != spec.acknowledgement_token(
+        token = route.acknowledgement_token if route else workload_auth.acknowledgement_token
+        if not version or token != spec.acknowledgement_token(
             installed_version=version, mode="supervised"
         ):
             return False, "acknowledgement_stale", "Workload client acknowledgement is stale."
@@ -626,7 +631,7 @@ def authorize_dispatch(
     return True, "", ""
 
 
-def _active_cooldown_for(
+def active_cooldown_for(
     conn: sqlite3.Connection | None, provider_id: str, stamp: str
 ) -> dict[str, Any] | None:
     if conn is None or not scheduled(conn):
@@ -656,6 +661,7 @@ def evaluate_job_schedule(
     no_download: bool = False,
     unattended: bool = False,
     now_iso: str | None = None,
+    scoped_job: bool = False,
 ) -> dict[str, Any]:
     """Compute a deterministic, zero-quota scheduling decision for one queue job."""
     stamp = now_iso or now()
@@ -714,6 +720,14 @@ def evaluate_job_schedule(
             "reason_code": job.get("blocked_reason") or "blocked",
             "owner_action_required": True,
         }
+    if (
+        not scoped_job
+        and agent_execution_enabled(conn)
+        and conn.execute(
+            "SELECT 1 FROM agent_execution_grants WHERE job_id = ?", (job_id,)
+        ).fetchone()
+    ):
+        return {**base, "decision": "blocked_authorization", "reason_code": "agent_grant_reserved"}
     # Claims refuse a source while any of its jobs has an uncertain outcome.
     if (blocker := unreconciled_job(conn, sid)) is not None:
         return {
@@ -835,7 +849,7 @@ def evaluate_job_schedule(
 
     # Check cached provider runtime state (cooldowns / auth / billing)
     for prov_id in req_providers:
-        rt = _active_cooldown_for(conn, prov_id, stamp)
+        rt = active_cooldown_for(conn, prov_id, stamp)
         if rt is not None:
             cooldowns.append(
                 {
@@ -962,9 +976,12 @@ def candidate_page(
         later = """AND (priority < ? OR (priority = ?
             AND (eligible_at, created_at, id) > (?, ?, ?)))"""
         params += [after[0], *after]
+    reserved = ""
+    if agent_execution_enabled(conn):
+        reserved = "AND id NOT IN (SELECT job_id FROM agent_execution_grants)"
     rows = conn.execute(
         f"""SELECT * FROM processing_jobs
-        WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ? {later}
+        WHERE state IN ('queued','deferred','retry_wait') AND eligible_at <= ? {later} {reserved}
         ORDER BY priority DESC, eligible_at ASC, created_at ASC, id ASC
         LIMIT ?""",
         (*params, size + 1),
@@ -1010,6 +1027,7 @@ def build_schedule_plan(
     unattended: bool = False,
     now_iso: str | None = None,
     max_inspect: int | None = None,
+    owner_takeover: bool = False,
 ) -> dict[str, Any]:
     """Read-only, zero-quota provider-aware scheduling plan and bounded workload disclosure."""
     eff_limit = config.inbox.default_run_limit if limit is None else limit
@@ -1073,6 +1091,7 @@ def build_schedule_plan(
             no_download=no_download,
             unattended=unattended,
             now_iso=stamp,
+            scoped_job=bool(job_id and owner_takeover),
         )
         # Check missing staged file for disclosure
         sub = db.execute(

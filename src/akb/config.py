@@ -23,6 +23,7 @@ DEFAULT_SCOPE = (
     "technical 3D and Blender workflows",
     "related technical knowledge",
 )
+DEFAULT_CATEGORIES = ("development", "design", "ai", "tools", "other")
 RETENTION = ("video", "audio", "frames", "checkpoints", "visuals", "evidence", "knowledge")
 
 
@@ -64,6 +65,7 @@ class IntelligenceConfig:
     evidence_chars: int = 12000
     chunk_chars: int = 5200
     scope: tuple[str, ...] = DEFAULT_SCOPE
+    categories: tuple[str, ...] = DEFAULT_CATEGORIES
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,9 @@ class WatchConfig:
     window: str = ""
 
 
+SEARCH_SCOPES = ("effective", "completed")
+
+
 @dataclass(frozen=True)
 class SearchConfig:
     """Result limits, and search by meaning, which is off until the owner chooses a model."""
@@ -157,6 +162,7 @@ class SearchConfig:
     candidates: int = 50
     min_similarity: float = 0.4
     passages: int = 24
+    scope: str = "effective"
 
 
 @dataclass(frozen=True)

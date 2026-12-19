@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from akb import agent_queue, collections
+from akb import agent_execution, agent_queue, collections
 from akb.access_paths import Boundary, outside, path_info
 from akb.agent_operations import (
     Invocation,
@@ -207,6 +207,7 @@ class AgentGateway:
         self._workspace = None
         self._events = deque(maxlen=AUDIT_EVENTS)
         self._lock = Lock()
+        self._execution = agent_execution.AgentExecution(self._policy, file)
 
     def _policy(self):
         try:
@@ -296,7 +297,17 @@ class AgentGateway:
         return self._request(operation, arguments, preview=True)
 
     def invoke(self, operation, arguments, *, approval: str | None = None) -> dict:
-        return self._request(operation, arguments, approval=approval)
+        result = self._request(operation, arguments, approval=approval)
+        if operation in {"queue.start", "queue.acquire"}:
+            self.resume_execution()
+        return result
+
+    def resume_execution(self) -> None:
+        """Wake the worker for previously authorized requests when the local host starts."""
+        self._execution.wake()
+
+    def close(self) -> None:
+        self._execution.close()
 
     @staticmethod
     def _collection_state(ctx, args):
@@ -373,6 +384,11 @@ class AgentGateway:
                         "reassessment.resume",
                     }:
                         result = reassess(ctx, operation, args)
+                    elif operation in {"queue.start", "queue.acquire"}:
+                        CONTRACTS[operation].check(args)
+                        result = self._execution.reserve(
+                            ctx, args["job_id"], download=operation == "queue.acquire"
+                        )
                     elif operation in CONTRACTS:
                         result = agent_queue.run(ctx, operation, args)
                     elif "db.write" in spec.effects:

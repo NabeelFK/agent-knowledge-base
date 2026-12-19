@@ -62,7 +62,10 @@ def display(output: dict) -> None:
             print(f"    Effective  {render(after['effective'])} ({after['origin']})")
             for flag, text in (
                 ("overridden", "A runtime or environment value overrides this setting."),
-                ("affects_relevance", "Applies to future relevance decisions."),
+                (
+                    "affects_relevance",
+                    "Applies to future decisions. To review earlier imports, run akb reassess plan --stale-scope.",
+                ),
                 ("filesystem_access", "Affects filesystem access."),
                 ("external_access", "Affects a service or network-related operation."),
                 ("requires_authorization", "Marked sensitive for future agent authorization."),

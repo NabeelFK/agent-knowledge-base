@@ -1,6 +1,7 @@
 """Shared source adapter contracts and built-in platform adapters (Instagram, TikTok, GitHub, Web)."""
 
 import re
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from types import MappingProxyType
 from typing import Any
@@ -339,9 +340,11 @@ def get_adapter(adapter_id: str) -> SourceAdapter:
     return ADAPTERS[adapter_id]
 
 
-def detect_url(url: str) -> tuple[SourceAdapter, NormalizedSource]:
+def detect_url(
+    url: str, *, adapters: Iterable[SourceAdapter] = _ORDERED_ADAPTERS
+) -> tuple[SourceAdapter, NormalizedSource]:
     """Validate and route a URL to the most specific matching source adapter (offline)."""
-    for adapter in _ORDERED_ADAPTERS:
+    for adapter in adapters:
         if adapter.matches_url(url):
             return adapter, adapter.parse_url(url)
     raise RequestError("URL is invalid or not supported.", "invalid_url")

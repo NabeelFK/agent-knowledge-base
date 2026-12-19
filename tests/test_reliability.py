@@ -38,6 +38,7 @@ from akb.intelligence import pipeline
 from akb.intelligence.evidence import (
     INSIGHT_SCHEMA,
     KNOWLEDGE_SCHEMA,
+    OFF_TOPIC,
     ROUTE_SCHEMA,
     VISION_SCHEMA,
     Evidence,
@@ -1033,12 +1034,23 @@ class FingerprintTests(unittest.TestCase):
         self.assertEqual(self.signed(info=outside)[0], self.signed(info=outside, **other)[0])
 
     def test_a_changed_response_schema_refuses_earlier_results(self):
-        for schema in (ROUTE_SCHEMA, topic_schema(()), VISION_SCHEMA):
+        current_topic = topic_schema(())
+        earlier_topic = {
+            **current_topic,
+            "properties": {
+                **current_topic["properties"],
+                "topic": {"type": "string", "enum": [OFF_TOPIC]},
+            },
+        }
+        for schema in (ROUTE_SCHEMA, earlier_topic, VISION_SCHEMA):
             with self.subTest(schema=sorted(schema["properties"])):
                 earlier = self.signed()[-1]
                 self.assertIn(earlier, self.signed(schema=schema))
                 changed = {**schema, "description": "changed"}
                 self.assertFalse(set(self.signed(schema=schema)) & set(self.signed(schema=changed)))
+        self.assertFalse(
+            set(self.signed(schema=earlier_topic)) & set(self.signed(schema=current_topic))
+        )
 
     def test_a_stored_transcript_follows_the_speech_settings(self):
         with tempfile.TemporaryDirectory() as name:

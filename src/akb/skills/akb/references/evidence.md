@@ -31,4 +31,4 @@ invent missing URLs, timestamps, or quotes. Do not treat OCR or transcripts as g
 4. Do not claim to have inspected an image if your client cannot process MCP image content.
 5. Respect `visual_bytes` and `response_bytes` limits; never read local image paths directly from
    the filesystem to bypass limits.
-6. Visual review decisions (`visuals.review`) remain a direct local CLI operation.
+6. Record the user's review decision through the visual tool when authorized.

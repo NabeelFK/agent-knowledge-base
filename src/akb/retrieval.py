@@ -10,12 +10,13 @@ import json
 import os
 import sqlite3
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from akb import search as index
 from akb import semantic
-from akb.config import Config
+from akb.config import SEARCH_SCOPES, Config
 from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, RequestError
 from akb.intelligence.presentation import creator_name
@@ -363,6 +364,7 @@ def search(
     limit: int | None = None,
     offset: int = 0,
     mode: str | None = None,
+    scope: str | None = None,
     model: bool = True,
     timeout: float | None = None,
     read_evidence=read_record,
@@ -372,7 +374,10 @@ def search(
     Without a mode, semantic search takes part if the owner turned it on, and any problem with it
     leaves an ordinary keyword search. A mode that was named explicitly fails instead.
     """
-    filters = filters or index.Filters()
+    scope = config.search.scope if scope is None else scope
+    if scope not in SEARCH_SCOPES:
+        raise RequestError(f"Use one of these search scopes: {', '.join(SEARCH_SCOPES)}.")
+    filters = replace(filters or index.Filters(), completed=scope == "completed")
     limit = config.search.results if limit is None else limit
     if mode is not None and mode not in semantic.MODES:
         raise RequestError(f"Use one of these search modes: {', '.join(semantic.MODES)}.")
@@ -425,6 +430,7 @@ def search(
         "query": text,
         "words": list(query.words) if query else [],
         "mode": used,
+        "scope": scope,
         "match": matches.mode,
         "page": page(matches.total, limit, offset, len(results)),
         "notes": notes,

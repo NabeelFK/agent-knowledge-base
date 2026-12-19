@@ -36,10 +36,10 @@ class MCPCoreTests(test_organization.OrganizationCase):
         }
         direct_only = {name for name, spec in OPERATIONS.items() if not spec.agent}
         approval_only = {name for name, spec in OPERATIONS.items() if spec.agent and spec.approval}
-        self.assertEqual(len(OPERATIONS), 91)
-        self.assertEqual(len(agent_non_approval), 51)
+        self.assertEqual(len(OPERATIONS), 94)
+        self.assertEqual(len(agent_non_approval), 58)
         self.assertEqual(len(approval_only), 1)
-        self.assertEqual(len(direct_only), 39)
+        self.assertEqual(len(direct_only), 35)
         telegram = {
             f"telegram.{action}"
             for action in (
@@ -58,7 +58,7 @@ class MCPCoreTests(test_organization.OrganizationCase):
             )
         }
         self.assertLessEqual(telegram, direct_only)
-        self.assertEqual(len(TOOL_SPECS), 52)
+        self.assertEqual(len(TOOL_SPECS), 59)
         exposed_ops = {spec.operation for spec in TOOL_SPECS.values()}
         self.assertEqual(exposed_ops, agent_non_approval)
         self.assertTrue(exposed_ops.isdisjoint(direct_only))
@@ -82,6 +82,22 @@ class MCPCoreTests(test_organization.OrganizationCase):
             text=True,
         )
         self.assertIn("mcp_loaded=False", out)
+
+    def test_source_index_refresh_is_permission_controlled_and_leaves_other_work_pending(self):
+        key = self.seed("refresh-one", "Recipe notes")
+        other = self.seed("refresh-two", "Another note", index=False)
+        self.json("permissions", "profile", "read-only", "--yes")
+        arguments = {"source_id": key}
+        error, _, failed = dispatch_tool(self.gateway, "akb_refresh_source_index", arguments)
+        self.assertTrue(failed)
+        self.assertEqual(error["error"]["code"], "permission_denied")
+        self.json("permissions", "grant", "index.manage", "--yes")
+        output, _, failed = dispatch_tool(self.gateway, "akb_refresh_source_index", arguments)
+        self.assertFalse(failed, output)
+        self.assertEqual(output["data"]["entries"], 1)
+        self.assertEqual(
+            [row["entry_id"] for row in self.rows("SELECT entry_id FROM search_pending")], [other]
+        )
 
     def test_missing_sdk_reports_clear_stderr_diagnostic_and_clean_stdout(self):
         stdout = io.StringIO()
@@ -107,6 +123,25 @@ class MCPCoreTests(test_organization.OrganizationCase):
         self.assertEqual(code2, 1)
         self.assertEqual(stdout2.getvalue(), "")
         self.assertIn("agent-knowledge-base[mcp]", stderr2.getvalue())
+
+    def test_resource_attachment_requires_an_approved_file_and_keeps_original_bytes(self):
+        self.akb("add", "--text", "Synthetic resource", "--type", "prompt")
+        key = self.rows("SELECT id FROM resources")[0]["id"]
+        supplied = self.settings.with_name("attachment.txt")
+        supplied.write_bytes(b"Synthetic attachment\r\n")
+        self.json("permissions", "profile", "read-only", "--yes")
+        self.json("permissions", "grant", "resources.acquire", "--yes")
+        arguments = {"resource_id": key, "file": str(supplied)}
+        error, _, failed = dispatch_tool(self.gateway, "akb_attach_resource", arguments)
+        self.assertTrue(failed)
+        self.assertEqual(error["error"]["code"], "resource_outside_scope")
+        self.assertFalse(self.rows("SELECT id FROM attachments"))
+        self.json("permissions", "allow-import", supplied, "--yes")
+        output, _, failed = dispatch_tool(self.gateway, "akb_attach_resource", arguments)
+        self.assertFalse(failed, output)
+        self.assertTrue(output["data"]["changed"])
+        attachment = self.rows("SELECT value FROM attachments")[0]["value"]
+        self.assertEqual((self.config.workspace / attachment).read_bytes(), supplied.read_bytes())
 
     def test_dispatch_enforces_gateway_boundaries_and_visual_deduplication(self):
         self.assertEqual(visible_tools(self.gateway), [])

@@ -13,6 +13,9 @@ Retrieve the minimum necessary context and stop once you have enough grounded ma
 - `akb_list_sources` (`status`, `relevance`, `platform`, `eligible`, `limit`, `offset`)
 - `akb_get_source` (`source_id`)
 - `akb_get_statistics` (no arguments)
+- `akb_index_status` (no arguments) inspects derived index state.
+- `akb_refresh_source_index` requires `source_id` and an `index.manage` grant.
+- `akb_review_visual` requires `visual_id` and `review` (`automatic`, `verified`, `rejected`).
 - `akb_get_processing_status` (`status`, `limit`, `offset`)
 
 ## Efficient workflow

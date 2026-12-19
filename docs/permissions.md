@@ -98,7 +98,9 @@ These boundaries hold for every agent request:
 - Retry and resume respect the attempt limit, a pending backoff, a provider cooldown and a block that still applies.
 - Results leave out paths, stored error text, worker and lease identities, fingerprints and provider scope names.
 
-These operations are registered as owner-only and have no agent adapter, whatever the policy grants: `queue.execute` (including any authorization for external providers), `queue.reconcile`, `monitor.manage` and `providers.clear_cooldown`. Use `akb queue run`, `akb queue reconcile`, `akb queue watch` and `akb providers clear-cooldown`. [Inbox and queue](inbox.md#agent-access)
+Grant `processing.execute` and `intelligence.local` explicitly to permit an agent to start a scoped local job. A separate media tool also requires `queue.download` and `external.fetch`. An agent request names exactly one existing job, authorizes one attempt and expires after 15 minutes. Its authority is tied to the originating policy and configuration. Policy changes revoke outstanding requests. `queue.cancel` can cancel a specific job.
+
+The owner retains `queue.execute` for ordinary runs and external provider authorization, `queue.reconcile`, `monitor.manage` and `providers.clear_cooldown`. [Inbox and queue](inbox.md#agent-access)
 
 ## External intelligence authorization
 
@@ -106,4 +108,6 @@ These operations are registered as owner-only and have no agent adapter, whateve
 
 ## Source ingestion authorization
 
-`sources.register` (offline URL registration only, exposed as `akb_register_source` in MCP when explicitly granted) and `sources.acquire` (network-gated resolution and public metadata acquisition, kept direct-CLI-only alongside `external.fetch`) are excluded from `disabled`, `read-only`, and `knowledge-editor` profiles. [Source adapters and ingestion](sources.md)
+Agent URL registration is offline. An explicitly granted media request accepts one resolved public video job and rechecks a separate per-job download authorization before dispatch. The owner resolves short links and handles public metadata acquisition. For images already obtained, `akb sources attach-images` works offline.
+
+`sources.register`, `sources.acquire`, `queue.download` and `external.fetch` are excluded from `disabled`, `read-only`, and `knowledge-editor` profiles. The `sources.acquire` operation is direct CLI for resolution and public metadata. [Source adapters and ingestion](sources.md)

@@ -9,6 +9,7 @@ datasets, and other artifacts referenced by sources or registered directly.
 - `akb_get_resource` (`resource_id`)
 - `akb_register_resource` (required `url`, `kind`; optional `title`)
 - `akb_update_resource` (required `resource_id`; optional `name`, `kind`, `verification`)
+- `akb_attach_resource` requires `resource_id` and a supplied `url` or an authorized `file`.
   - `verification` enum: `verified`, `unverified` (conditionally requires `resources.verify`).
 
 ## Resource states
@@ -30,5 +31,5 @@ Distinguish accurately:
   evidence, and explain what the user would need to obtain independently.
 - `akb_register_resource` stores an HTTP/HTTPS URL without fetching it. Do not fetch external URLs
   just because they appear in a resource.
-- Attaching or detaching local files (`resources.attach`, `resources.detach`) remains a direct local
+- Detaching local files (`resources.detach`) remains a direct local
   CLI operation.

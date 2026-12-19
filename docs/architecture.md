@@ -85,6 +85,8 @@ Generated note content carries a hash. AKB replaces it only if the hash still ma
 
 Collection filtering joins live, indexed membership associations during search. Collection edits need no FTS rebuild. An automated reassessment decision updates the affected source and resource facets through the existing pending-index triggers. A later successful extraction decision can supersede it. The latest manual decision always wins, and the reassessment worklist retains the earlier outcome.
 
+The completed search scope checks the underlying record and record-file registration before applying effective relevance and collection filters. Existing semantic vectors remain available for a completed record when relevance changes. Explicit embedding fills gaps from earlier indexes. Removing a record through cleanup still removes its passages.
+
 Triggers add an entry to `search_pending` in the same transaction as any change to a record, decision, resource, reference or attachment. The next update writes pending entries in batches, each in one transaction. Search skips pending entries, so it never presents outdated text as current. The hash in `record_files` reveals a record file that changed without the database. `akb sync` registers it.
 
 User text never reaches FTS5 as syntax. Each word or phrase becomes a quoted string, and filter values are bound parameters. The tokenizer reduces English word endings and ignores accents. A separate column holds alternative spellings for names that it would split or shorten, such as C++, Next.js, useEffect and unspaced Chinese or Japanese text. Titles, labels and body text are scored separately with BM25 and added with fixed weights, so repetition in one group levels off.
@@ -158,6 +160,8 @@ Reassessment planning, collection inspection, collection edits, deletion, and re
 ## Agent authorization
 
 Trusted host setup holds a workspace-bound policy and gives the optional local stdio MCP server (`akb mcp` / `akb-mcp`) only `AgentGateway`. Each call checks the operation inventory, policy, argument allowlist, resource limits and applicable approval before service dispatch. The separate in-process approval issuer and administrative commands stay outside MCP tool dispatch, and approval-dependent operations remain omitted until a trusted client approval workflow is verified.
+
+Schema 12 stores scoped agent requests in `agent_execution_grants`. The gateway records one job, expiry and originating policy/configuration binding. The MCP host wakes the existing local queue worker after the policy lock is released. Claim and attempt completion update the request atomically with the job. The lease fence rechecks the grant at execution boundaries. A download consumes its separate URL-bound allowance before the worker records dispatch intent. Uncertain dispatches follow the existing owner reconciliation path. The regular monitor skips reserved jobs. The owner can take over a waiting job by naming it explicitly.
 
 Inbox and queue operations are defined once in `queue_contracts.py`. That definition produces the operation inventory entry, the MCP tool and the argument validation that the gateway applies to every caller. The adapters use the same services as the CLI. Conditions that an agent cannot override run as a guard inside the transaction that makes the change. Running jobs is deliberately not among these operations, because a synchronous tool call would hold the policy lock for the whole run.
 

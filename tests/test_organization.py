@@ -42,6 +42,26 @@ class OrganizationCase(test_search.SearchCase):
 
 
 class CollectionTests(OrganizationCase):
+    def test_imported_folder_maps_once_and_survives_rename(self):
+        key = self.seed("socialFolder", "Wildlife photography")
+        folder = {"name": "Photography", "original_name": "Photography", "created_at": 42}
+        with self.connect() as conn, conn:
+            conn.execute(
+                "INSERT INTO collections VALUES (?, ?)", ('["Photography",42]', json_text(folder))
+            )
+            post = json.loads(
+                conn.execute("SELECT payload FROM sources WHERE id = ?", (key,)).fetchone()[0]
+            )
+            post["collections"] = [folder]
+            conn.execute("UPDATE sources SET payload = ? WHERE id = ?", (json_text(post), key))
+        self.assertEqual(self.json("collections", "import-instagram")["memberships_added"], 1)
+        mapped = self.json("collections", "show", "Instagram · Photography")
+        self.assertEqual([item["id"] for item in mapped["members"]], [key])
+        self.json("collections", "rename", mapped["collection"]["id"], "Wildlife")
+        after = self.json("collections", "import-instagram")
+        self.assertEqual((after["collections_created"], after["memberships_added"]), (0, 0))
+        self.assertEqual(self.json("collections", "list")["collections"][0]["name"], "Wildlife")
+
     def test_unicode_uniqueness_and_stable_metadata(self):
         key = self.collection("Éducation 日本語")
         self.json("collections", "create", "E\u0301DUCATION 日本語", code=2)
@@ -397,4 +417,4 @@ class OrganizationMigrationTests(OrganizationCase):
             self.rows("SELECT identity FROM collections"), [{"identity": "platform-id"}]
         )
         with database(self.config.database, readonly=True) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)

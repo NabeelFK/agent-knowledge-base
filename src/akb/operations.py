@@ -51,7 +51,11 @@ OPERATIONS = MappingProxyType(
                 spec.description,
                 spec.permission,
                 (
-                    "db.read db.write workspace.write"
+                    "db.read db.write workspace.write subprocess local_inference external_network"
+                    if name == "queue.acquire"
+                    else "db.read db.write workspace.write subprocess local_inference"
+                    if name == "queue.start"
+                    else "db.read db.write workspace.write"
                     if name == "inbox.submit"
                     else "db.read db.write"
                     if spec.write
@@ -94,7 +98,7 @@ OPERATIONS = MappingProxyType(
             "turned it on and granted intelligence.local.",
             "knowledge.read resources.read",
             "db.read workspace.read knowledge.read resources.read local_inference",
-            "query collection kind relevance category tag visuals mode limit offset",
+            "query collection kind relevance category tag visuals mode scope limit offset",
             limit="results",
             conditional_permissions=(("visuals", "visuals.read"),),
         ),
@@ -332,8 +336,8 @@ OPERATIONS = MappingProxyType(
         "resources.attach": op(
             "Attach local material or an already-obtained link.",
             "resources.acquire",
-            "db.write file.read workspace.write index.write optional_vault.write",
-            agent=False,
+            "db.write approved_file.read workspace.write index.write",
+            "resource_id file url description",
         ),
         "resources.detach": op(
             "Remove an attachment association and retain the original file.",
@@ -344,8 +348,8 @@ OPERATIONS = MappingProxyType(
         "visuals.review": op(
             "Review a retained frame.",
             "visuals.review",
-            "db.write optional_vault.write",
-            agent=False,
+            "db.write",
+            "visual_id review",
         ),
         "config.sensitive": op(
             "Change path, endpoint, or other sensitive configuration.",
@@ -392,10 +396,16 @@ OPERATIONS = MappingProxyType(
             approval=True,
         ),
         "index.status": op(
-            "Inspect index state and managed record files.",
+            "Inspect aggregate derived index state.",
             "processing.inspect",
-            "db.read workspace.read",
-            agent=False,
+            "db.read",
+        ),
+        "index.refresh_source": op(
+            "Refresh derived entries for one known source and its resource references.",
+            "index.manage",
+            "db.write workspace.read index.write",
+            "source_id",
+            limit="results",
         ),
         "index.rebuild": op(
             "Rebuild FTS from stored workspace records.",
@@ -410,11 +420,10 @@ OPERATIONS = MappingProxyType(
             agent=False,
         ),
         "retention.plan": op(
-            "Inspect retention or interrupted staging targets.",
+            "Summarize the cleanup impact for one source.",
             "retention.manage",
             "db.read workspace.read",
-            agent=False,
-            preview=True,
+            "source_id category minimum_days",
         ),
         "retention.cleanup": op(
             "Remove selected staged or retained workspace files.",

@@ -148,6 +148,37 @@ class SearchCase(KnowledgeCase):
 
 
 class QueryTests(SearchCase):
+    def test_completed_scope_preserves_decisions_and_composes_with_collection(self):
+        from akb import collections
+
+        visible = self.seed("ScopeA", "Orchard care")
+        hidden = self.seed("ScopeB", "Orchard storage")
+        unfinished = self.seed("ScopeC", "Orchard yields", status="incomplete")
+        self.seed("ScopeD", "Orchard planting")
+        with self.connect() as conn:
+            with conn:
+                decide(conn, hidden, "irrelevant", "Synthetic override")
+                decide(conn, unfinished, "irrelevant", "Synthetic override")
+            collections.create(conn, "Gardening")
+            collections.change_members(
+                conn,
+                "Gardening",
+                [("source", key) for key in (visible, hidden, unfinished)],
+                add=True,
+            )
+            search.update(conn, self.config)
+
+        def ids(*args):
+            result = self.json("search", "orchard", "--collection", "Gardening", *args)
+            return {item["id"] for item in result["results"]}
+
+        self.assertEqual(ids(), {visible})
+        self.assertEqual(ids("--scope", "completed"), {visible, hidden})
+        self.assertEqual(ids("--scope", "completed", "--relevance", "irrelevant"), {hidden})
+        self.json("config", "set", "search.scope", "completed")
+        self.assertEqual(ids(), {visible, hidden})
+        self.assertEqual(ids("--scope", "effective"), {visible})
+
     def test_terms_phrases_case_and_word_forms(self):
         menu = self.seed("A", "Menu motion", summary=["Keep every menu animation short."])
         other = self.seed("B", "Short films", summary=["Keep every menu. Film an animation."])
@@ -988,7 +1019,7 @@ class MigrationTests(SearchCase):
         self.akb("sync")
         conn = sqlite3.connect(self.config.database)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
             self.assertEqual(
                 {name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in tables}, before
             )

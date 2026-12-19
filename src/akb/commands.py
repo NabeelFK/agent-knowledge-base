@@ -10,6 +10,7 @@ from akb import inbox, queries, search
 from akb.config import RETENTION, Config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.pipeline import import_record
+from akb.intelligence.visuals import review_visual
 from akb.library import Supplied, checked_text, import_source, label, read_file, store, validate_url
 from akb.notes import note_paths, refresh, refresh_indexes
 from akb.processing import cleanup
@@ -26,7 +27,7 @@ from akb.records import (
 )
 from akb.resources import AVAILABILITY, TYPES, attach, correct, detach, listing, resource
 from akb.retention import apply, plan
-from akb.storage import database, now, processor_lock
+from akb.storage import database, processor_lock
 
 OUTCOMES = {
     "created": "note created",
@@ -262,17 +263,12 @@ def visuals_command(config: Config, args: argparse.Namespace) -> int:
         raise RequestError("Use --json with visuals list or visuals get.")
     review = {"verify": "verified", "reject": "rejected", "reset": "automatic"}[args.action]
     with processor_lock(config.workspace), database(config.database) as conn:
-        row = conn.execute("SELECT * FROM visuals WHERE id = ?", (args.id,)).fetchone()
-        if row is None:
-            raise AKBError("No visual reference matches that ID.")
-        if row["review"] != review:
-            with conn:
-                conn.execute(
-                    "UPDATE visuals SET review = ?, updated_at = ? WHERE id = ?",
-                    (review, now(), args.id),
-                )
+        try:
+            source = review_visual(conn, args.id, review)
+        except RequestError as error:
+            raise AKBError(str(error)) from None
         print(f"{args.id} {review}")
-        finish(conn, config, [row["source_id"]], args.write_note)
+        finish(conn, config, [source], args.write_note)
     return 0
 
 

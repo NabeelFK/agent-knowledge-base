@@ -37,6 +37,8 @@ akb import tiktok --file user_data_tiktok.json --json
 
 ## Static images, carousels, and slideshows
 
+The upstream `gallery-dl` catalog lists both platforms, and the TikTok extractor has a photo option. AKB has no verified unauthenticated path that constrains the image count, byte budget and downstream destinations for these extractors. Ordered local attachment is available for both platforms. [Supported sites](https://github.com/mikf/gallery-dl/blob/master/docs/supportedsites.md) and [photo extractor configuration](https://github.com/mikf/gallery-dl/blob/master/docs/configuration.rst#extractortiktokphotos)
+
 `yt-dlp` focuses on video/audio streams and does not natively download static Instagram image carousels or TikTok Photo Mode slideshows. Third-party tools such as `gallery-dl` exist for image galleries but frequently require authenticated cookies for Instagram and add an external dependency.
 
 To support image carousels and slideshows safely without cookies or new dependencies, AKB provides an ordered user-supplied image attachment workflow:
@@ -60,6 +62,8 @@ Each file is validated for supported image extensions and PNG/JPEG/WEBP magic by
 - **Residual limitations**: Pre-request DNS checks do not eliminate OS/network-level DNS rebinding, and validating the initial URL does not constrain every downstream CDN hop performed inside external `yt-dlp`.
 
 ## Permissions and shared entry points
+
+Community integrations can submit the documented capture file format or invoke the local CLI or permission-controlled MCP tools. Source adapter contributors implement `SourceAdapter` and return `NormalizedSource` with a stable ID, canonical URL and original evidence. Pass the adapter explicitly to `detect_url` in contract tests. Built-in adapters are reviewed and registered before the generic Web adapter. See the [capture contract](capture.md) and [MCP tools](mcp.md).
 
 - `sources.register` (offline URL registration only, `akb_register_source` in MCP) and `sources.acquire` (network-gated, direct-CLI-only) are excluded from `disabled`, `read-only`, and `knowledge-editor` profiles.
 - Shared ingestion functions in `akb.ingestion` (`register_url`, `import_tiktok`, `resolve_source`, `acquire_source`, `attach_source_images`) provide stable offline/network-separated entry points for the inbox and later capture integrations, without writing directly to SQLite.

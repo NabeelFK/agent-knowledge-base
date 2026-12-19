@@ -2,13 +2,15 @@
 
 This guide covers everything after a source is stored: importing your own material, tracking resources, correcting decisions, keeping useful frames and freeing disk space. None of these commands needs a model, an API key or the network, except `akb extract`.
 
-Changes to the vault are opt-in. Add `--write-note` to update the affected notes and the two resource pages, or run `akb sync --write-note` once at the end.
+Changes to the vault are opt-in. Add `--write-note` where available, or run `akb sync --write-note` to update notes and generated indexes.
 
 ## Collections
 
-The direct CLI remains the owner's local workflow. A future agent interface can use the permission-checked collection and reassessment services, with separate permissions for membership editing, deletion, planning, and local inference. [Agent authorization](permissions.md)
+Use `akb collections import-instagram` to map previously imported Instagram saved folders into knowledge collections. Run it again after another export to add memberships. Mapping keeps the AKB collection ID after a rename. Rerunning the command restores exported memberships that you manually removed. `akb sync --write-note` refreshes **Knowledge collections** in the vault. It links available source notes and shows the state of pending and removed records.
 
-Collections group existing knowledge sources and registered resources for projects or subjects such as Mobile App Development, Marketing, or Photography. Categories and tags describe individual entries. Knowledge interests guide relevance decisions. Instagram's saved folders remain part of the imported source metadata and do not create AKB collections.
+The local MCP agent interface uses separate permissions for collection editing, membership, reassessment planning and local inference. Use the direct CLI to delete a collection. [Agent authorization](permissions.md)
+
+Collections group existing knowledge sources and registered resources for projects or subjects such as Mobile App Development, Marketing, or Photography. Categories and tags describe individual entries. Knowledge interests guide relevance decisions. Imported Instagram folder evidence stays with its source.
 
 ```text
 akb collections create "Photography" --description "Lighting and portrait references"
@@ -24,9 +26,11 @@ akb collections delete "Portrait practice" --yes
 
 Use the stable collection ID or its current name. Names are unique after trimming, Unicode normalization and case folding. A source or resource can appear in several collections, and repeated adds and removes leave one association or none. Repeat `--source` or `--resource` to edit up to 200 memberships together. Use `collections list`, `show` and `item` with `--limit`, `--offset` and `--json` as needed. Use `--description=` to clear a description.
 
-Source members include pending and incomplete imports. Lists show their stored status separately from the completed-knowledge count. After authorized cleanup, a membership can still point to an original source with a removed record. A registry entry that temporarily disappears can likewise remain linked by ID. Deleting a collection removes its metadata and links. Collections work without Obsidian. A generated Obsidian collection view is planned separately, while collection changes leave note paths and contents in place.
+Source members include pending and incomplete imports. Lists show their stored status separately from the completed-knowledge count. After authorized cleanup, a membership can still point to an original source with a removed record. A registry entry that temporarily disappears can likewise remain linked by ID. Deleting a collection removes its metadata and links. Collections work without Obsidian. The vault collection view links to the existing notes.
 
 ## Reassess imported sources
+
+Use `akb config topics replace "Vegetable gardening" "Photography"` to change the scope for future processing. Set `intelligence.categories` to your own labels for future extraction. To apply the new scope to existing imports, run `akb reassess plan --stale-scope`, then `akb reassess run --stale-scope --limit 20` if you want to proceed. Both routes preserve original source data and manual decisions.
 
 ```text
 akb config topics add "Photography" "Education"
@@ -46,6 +50,8 @@ Reassessment uses the same topic classifier as extraction. It checks captions fi
 The history records the scope, model, evidence references, previous and new decisions and worklist outcomes. Earlier decisions without a recorded fingerprint show an unknown scope. A committed outcome is kept if you interrupt a run. Resume processes pending items and reports sources changed since selection. Resume requires the same scope and classifier settings. After a failure, resume any pending items and start a new targeted run for sources whose classification already failed. Inspect `status` or its JSON totals for partial failures and pending sources.
 
 ## Import your own material
+
+`akb add --file` also accepts UTF-8 reStructuredText (`.rst`), Org (`.org`) and CSV (`.csv`) as text evidence. AKB stores the original bytes and indexes the text without interpreting directives, formulas or embedded instructions.
 
 ```text
 akb add --file review-prompt.md --type prompt --tag review

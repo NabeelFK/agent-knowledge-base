@@ -14,6 +14,7 @@ from akb.intelligence.candidates import (
 from akb.intelligence.evidence import (
     KNOWLEDGE_SCHEMA,
     OFF_TOPIC,
+    UNCLEAR_TOPIC,
     Evidence,
     deduplicate,
     ground,
@@ -61,7 +62,9 @@ class QualityTests(unittest.TestCase):
         route, timings = self.classify(text, topic, reply, scope=("restaurants",))
         self.assertEqual(route["decision"], "sufficient")
         schema = timings.request.call_args_list[0].args[4]
-        self.assertEqual(schema["properties"]["topic"]["enum"], ["restaurants", OFF_TOPIC])
+        self.assertEqual(
+            schema["properties"]["topic"]["enum"], ["restaurants", OFF_TOPIC, UNCLEAR_TOPIC]
+        )
 
     def test_caption_structure_decides_only_after_relevance(self):
         glossary = (

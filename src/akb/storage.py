@@ -35,7 +35,7 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 11
+VERSION = 12
 KNOWLEDGE_VERSION = 2
 ORGANIZATION_VERSION = 4
 QUEUE_VERSION = 5
@@ -570,6 +570,32 @@ COMMIT;
 """
 TELEGRAM_ENCRYPTED_TABLES = {"telegram_vault", "telegram_link", "telegram_captures"}
 
+AGENT_EXECUTION_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS agent_execution_grants (
+    job_id TEXT PRIMARY KEY REFERENCES processing_jobs(id) ON DELETE CASCADE,
+    id TEXT NOT NULL UNIQUE,
+    source_id TEXT NOT NULL,
+    authority TEXT NOT NULL,
+    policy_revision TEXT NOT NULL,
+    config_digest TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    download_digest TEXT NOT NULL DEFAULT '',
+    download_used INTEGER NOT NULL DEFAULT 0 CHECK (download_used IN (0, 1)),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'finished')),
+    attempt_id TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_agent_execution
+    ON agent_execution_grants ((1)) WHERE state IN ('pending', 'running');
+PRAGMA user_version = 12;
+COMMIT;
+"""
+
+
+def agent_execution_enabled(connection: sqlite3.Connection | None) -> bool:
+    return connection is not None and connection.execute("PRAGMA user_version").fetchone()[0] >= 12
+
 
 def telegram_encrypted(connection: sqlite3.Connection | None) -> bool:
     return connection is not None and connection.execute("PRAGMA user_version").fetchone()[0] >= 11
@@ -683,6 +709,7 @@ def database(
                 + TELEGRAM_SCHEMA
                 + TELEGRAM_LIFECYCLE_SCHEMA
                 + TELEGRAM_ENCRYPTED_SCHEMA
+                + AGENT_EXECUTION_SCHEMA
             )
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
@@ -697,6 +724,7 @@ def database(
             or (version >= 9 and not TELEGRAM_TABLES.issubset(tables))
             or (version >= 10 and not TELEGRAM_LIFECYCLE_TABLES.issubset(tables))
             or (version >= 11 and not TELEGRAM_ENCRYPTED_TABLES.issubset(tables))
+            or (version >= 12 and "agent_execution_grants" not in tables)
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
@@ -710,7 +738,8 @@ def database(
                 + (REMOTE_SCHEMA if version < 8 else "")
                 + (TELEGRAM_SCHEMA if version < 9 else "")
                 + (TELEGRAM_LIFECYCLE_SCHEMA if version < 10 else "")
-                + TELEGRAM_ENCRYPTED_SCHEMA
+                + (TELEGRAM_ENCRYPTED_SCHEMA if version < 11 else "")
+                + AGENT_EXECUTION_SCHEMA
             )
         yield connection
     finally:

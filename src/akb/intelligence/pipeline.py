@@ -31,6 +31,7 @@ from akb.intelligence.evidence import (
     ROUTE_SCHEMA,
     SYNTHESIS_SCHEMA,
     TOPIC_PROMPT,
+    UNCLEAR_TOPIC,
     VISION_PROMPT,
     VISION_SCHEMA,
     Evidence,
@@ -214,6 +215,7 @@ def obtain_media(
     offline: bool,
     progress: Callable[[str], None] = lambda _: None,
     acquiring: Callable[[], AbstractContextManager] = nullcontext,
+    refresh_metadata: bool = True,
 ) -> Path | None:
     original = published(config.workspace, post["id"])
     cached = managed_child(job, "media")
@@ -221,7 +223,7 @@ def obtain_media(
         if directory.exists() and completed_artifact(directory, post["id"]):
             mode = read_record(managed_child(directory, "source.json"))["extraction"]["mode"]
             if mode != "captions-only":
-                if not offline:
+                if not offline and refresh_metadata:
                     refresh_published(config, post, directory, conn)
                 return directory
     if offline:
@@ -503,6 +505,8 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
     except AKBError:
         return {**uncertain, "backend_failed": True}
     relevance = {"subject": topic["subject"], "topic": topic["topic"]} if topic else {}
+    if topic and topic["topic"] == UNCLEAR_TOPIC:
+        return {**uncertain, **relevance, "rule": "scope_evidence_unclear"}
     if topic and topic["topic"] == OFF_TOPIC:
         # A terse caption can hide its subject, so leave that decision to the reader.
         if topic_decision(topic, captions) == "review":
@@ -589,6 +593,8 @@ def classify_caption(config, client, timings, metadata, captions, *, confirmed=F
 
 
 def topic_decision(topic: dict, captions: dict[str, str]) -> str:
+    if topic["topic"] == UNCLEAR_TOPIC:
+        return "review"
     if topic["topic"] != OFF_TOPIC:
         return "relevant"
     words = re.findall(r"(?<![#@\w])[^\W\d_]{2,}", " ".join(captions.values()))
@@ -670,6 +676,7 @@ def collect_media(
     offline,
     acquiring=nullcontext,
     for_evidence=False,
+    refresh_metadata=True,
 ):
     """Obtain the media of a video. for_evidence asks for it before relevance is known."""
     job = timings.job
@@ -700,6 +707,7 @@ def collect_media(
             offline=offline or not need_media,
             progress=timings.progress,
             acquiring=acquiring,
+            refresh_metadata=refresh_metadata,
         )
 
     try:
@@ -746,7 +754,8 @@ def classify_media(config, client, timings, metadata, evidence):
     except AKBError:
         return {**undecided, "backend_failed": True}
     relevance = {"subject": topic["subject"], "topic": topic["topic"]}
-    if topic["topic"] != OFF_TOPIC:
+    outcome = topic_decision(topic, found)
+    if outcome == "relevant":
         # Everything this source teaches is in its media, which is already at hand.
         return {
             "decision": "insufficient",
@@ -756,7 +765,7 @@ def classify_media(config, client, timings, metadata, evidence):
             "rule": "media_evidence_relevant",
             **relevance,
         }
-    if topic_decision(topic, found) == "review":
+    if outcome == "review":
         return {**undecided, **relevance}
     return {
         "decision": "irrelevant",
@@ -857,7 +866,7 @@ def picture_changes(config, frames, index) -> dict[str, float] | None:
     return None if scores is None else {item["id"]: s for item, s in zip(index, scores)}
 
 
-def observe_frames(config, client, timings, frames, index, ocr, flags):
+def observe_frames(config, client, timings, frames, index, ocr, flags, *, changes=None):
     model = (
         client.model_for("vision", vision=True)
         if isinstance(client, ProviderRouter)
@@ -875,7 +884,7 @@ def observe_frames(config, client, timings, frames, index, ocr, flags):
             frames,
             (ocr or {}).get("frames", []),
             config.intelligence.vision_frames,
-            picture_changes(config, frames, index),
+            changes,
         ),
     )
     for frame in chosen:
@@ -962,6 +971,16 @@ def preserve_raw(job, post, evidence, transcript, media_relative, index, ocr):
 
 def synthesis(config, client, timings, metadata, evidence, flags):
     settings = config.intelligence
+    categories_allowed = list(dict.fromkeys([*settings.categories, "other"]))
+    category = {"type": "string", "enum": categories_allowed}
+    schema = {
+        **SYNTHESIS_SCHEMA,
+        "properties": {**SYNTHESIS_SCHEMA["properties"], "category": category},
+    }
+    grounded_schema = {
+        **KNOWLEDGE_SCHEMA,
+        "properties": {**KNOWLEDGE_SCHEMA["properties"], "category": category},
+    }
     available = max(256, (config.ollama.context - config.ollama.output_tokens) * 2)
     chunks = synthesis_chunks(
         evidence, min(settings.evidence_chars, available * 3), min(settings.chunk_chars, available)
@@ -986,10 +1005,10 @@ def synthesis(config, client, timings, metadata, evidence, flags):
                 client,
                 EXTRACT_PROMPT,
                 {"metadata": metadata, "text_evidence": chunk},
-                SYNTHESIS_SCHEMA,
+                schema,
                 operation="synthesis",
             )
-            validate(response, SYNTHESIS_SCHEMA)
+            validate(response, schema)
             return response
 
         try:
@@ -1004,7 +1023,7 @@ def synthesis(config, client, timings, metadata, evidence, flags):
                 return [
                     SCHEMA_VERSION,
                     EXTRACT_PROMPT,
-                    SYNTHESIS_SCHEMA,
+                    schema,
                     metadata,
                     chunk,
                     settings,
@@ -1020,7 +1039,7 @@ def synthesis(config, client, timings, metadata, evidence, flags):
             )
             title = result["title"]
             result = {key: value for key, value in result.items() if key != "title"}
-            grounded, rejected = ground(result, chunk, original, spans)
+            grounded, rejected = ground(result, chunk, original, spans, schema=grounded_schema)
         except AKBError:
             flags.add("synthesis_retry_required")
             break
@@ -1246,6 +1265,7 @@ def run_source(
     fresh: bool = False,
     fence: Callable[[], None] | None = None,
     acquiring: Callable[[], AbstractContextManager] = nullcontext,
+    scoped_download: bool = False,
 ) -> dict:
     key = post["id"]
     if not SOURCE_ID.fullmatch(key) or expected_key(post) != key:
@@ -1286,6 +1306,7 @@ def run_source(
             reassessed=reassessed,
             fence=fence,
             acquiring=acquiring,
+            scoped_download=scoped_download,
         )
     finally:
         timings.save()
@@ -1304,6 +1325,7 @@ def extract_source(
     reassessed=None,
     fence: Callable[[], None] | None = None,
     acquiring: Callable[[], AbstractContextManager] = nullcontext,
+    scoped_download: bool = False,
 ):
     manual = post.get("platform") == "manual"
     confirmed = override is not None and override["decision"] == "relevant"
@@ -1383,7 +1405,8 @@ def extract_source(
             flags,
             offline=offline,
             acquiring=acquiring,
-            for_evidence=evidence_missing,
+            for_evidence=evidence_missing or scoped_download,
+            refresh_metadata=not scoped_download,
         )
     if media is not None:
         apply_published(conn, post, media, evidence, flags)
@@ -1424,12 +1447,19 @@ def extract_source(
     decision = route["decision"]
     observations = []
     visuals = []
+    changes = None
     knowledge = {key: [] for key in KNOWLEDGE_SCHEMA["properties"] if key != "category"}
     knowledge["category"] = "other"
     status = "irrelevant" if decision == "irrelevant" else "needs_review"
     if decision not in {"uncertain", "irrelevant"}:
         if fence is not None:
             fence()
+        if (
+            not manual
+            and len(frames) > 1
+            and (config.intelligence.vision or config.visual_references)
+        ):
+            changes = picture_changes(config, frames, index)
         if (
             config.intelligence.vision
             and frames
@@ -1439,7 +1469,9 @@ def extract_source(
                 or visual_added_value((ocr or {}).get("frames", []), post["captions"])
             )
         ):
-            observations = observe_frames(config, client, timings, frames, index, ocr, flags)
+            observations = observe_frames(
+                config, client, timings, frames, index, ocr, flags, changes=changes
+            )
         if index and not frames and prior is not None:
             # Cleaned frames cannot be inspected again, so earlier observations still apply.
             observations = prior.get("visual_observations", [])
@@ -1469,7 +1501,9 @@ def extract_source(
             if frames and not manual:
                 visuals = timings.measure(
                     "visual reference selection",
-                    lambda: keep_visuals(config, post, frames, index, ocr, evidence, observations),
+                    lambda: keep_visuals(
+                        config, post, frames, index, ocr, evidence, observations, changes=changes
+                    ),
                 )
         else:
             flags.add("no_sufficient_grounded_knowledge")
@@ -1540,17 +1574,26 @@ IMPORTED_ROUTE = {
 }
 
 
-def keep_visuals(config, post, frames, index, ocr, evidence, observations):
+def keep_visuals(config, post, frames, index, ocr, evidence, observations, *, changes=None):
     recognized = (ocr or {}).get("frames", [])
     text = " ".join(
         entry.normalized for entry in evidence if entry.kind in {"caption", "transcript"}
     )
+    similar = {}
+    if changes:
+        timestamp = {frame["id"]: frame["seconds"] for frame in index}
+        for previous, frame in zip(index, index[1:]):
+            left, right = previous["id"], frame["id"]
+            representative = similar.get(left, left)
+            if changes.get(right, 1) <= 0.01 and frame["seconds"] - timestamp[representative] <= 4:
+                similar[right] = representative
     chosen = choose(
         frames,
         recognized,
         text,
         {item["frame_id"] for item in observations},
         config.visual_references,
+        similar=similar,
     )
     return retain(config.workspace, post["id"], chosen, index, recognized)
 

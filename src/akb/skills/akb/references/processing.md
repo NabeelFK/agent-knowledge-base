@@ -1,7 +1,12 @@
 # Queue and processing management
 
-These tools inspect and manage waiting jobs. No tool runs a job, starts a monitor, or authorizes an
-external provider. Change one job at a time, and only when the user asks for that change.
+These tools inspect and manage waiting jobs and can start a scoped request. Change one job at a
+time, and only when the user asks for that change.
+
+- `akb_start_processing` requires `job_id`, `processing.execute` and `intelligence.local`.
+- `akb_start_media_acquisition` also requires `queue.download` and `external.fetch` and scopes
+  one download attempt to the job's resolved public video URL. Use it only when the user asks for
+  acquisition. Check `agent_execution` with `akb_get_job` for status.
 
 ## Inspect
 

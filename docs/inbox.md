@@ -89,7 +89,7 @@ Canceling a running job asks the worker to stop at the next safe point. Knowledg
 | --- | --- | --- |
 | Runs | A limited batch, then exits | Until you stop it or a limit is reached |
 | New submissions | Not waited for | Picked up at the next poll |
-| External providers | Only with `--authorize-external` for that run | Never |
+| External providers | With invocation-scoped `--authorize-external` or exact route grants | Never |
 | Media downloads | Allowed unless you pass `--no-download` | With `--allow-download`, or when `media.automatic_download` is on and the session has no `--no-download` |
 | Resource thresholds and processing window | Not applied | Applied |
 
@@ -175,14 +175,16 @@ AKB records each external request before sending it. If the process ends before 
 
 ## Agent access
 
-An agent with the matching permissions can submit material, inspect the queue and change waiting jobs through MCP. It cannot run a job.
+An agent with the matching permissions can submit material, inspect the queue, change waiting jobs and start a scoped job through MCP.
 
 1. Grant what you want to delegate: `akb permissions grant inbox.submit --yes`.
 2. Ask the agent to add something to AKB. It receives a submission ID and a job ID.
-3. Run `akb queue watch`. The monitor processes new submissions with local inference.
+3. To let the agent start a specific job, grant `processing.execute` and `intelligence.local` and ask it to call `akb_start_processing` with that job ID. To allow one download for a resolved video, also grant `queue.download` and `external.fetch` and ask for `akb_start_media_acquisition`. The local MCP host uses the same worker and resource checks as the monitor.
 4. Ask the agent for the job's state, or search the finished knowledge.
 
 Submissions from an agent carry the `agent` channel, which the CLI never records. Files from the [capture folder](capture.md) carry `capture`. `akb inbox get` shows it as `runtime_channel`.
+
+For owner-operated processing, use `akb queue watch` or `akb queue run --job <job-id>`. The regular monitor skips jobs reserved for scoped requests. Naming a waiting job explicitly lets the owner take it over. After uncertainty, use reconciliation first. [Scoped tool behavior](mcp.md#inbox-and-queue-tools)
 
 These steps stay with you:
 

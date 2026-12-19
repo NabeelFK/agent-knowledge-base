@@ -15,7 +15,10 @@ from akb.errors import RequestError
 from akb.intelligence.providers import (
     PROVIDER_SPECS,
     WorkloadAuthorization,
+    WorkloadRoute,
     detect_installed_version,
+    intelligence_mode,
+    model_for_provider,
 )
 from akb.queries import add_json, emit
 from akb.storage import database, processor_lock
@@ -156,6 +159,16 @@ def add_inbox_parsers(commands) -> None:
         type=int,
         help="Required with --authorize-external: maximum external provider requests for this invocation (1-100)",
     )
+    for flag in ("route", "fallback"):
+        q_run.add_argument(
+            f"--authorize-{flag}",
+            action="append",
+            default=[],
+            nargs=3,
+            metavar=("OPERATION", "PROVIDER", "MODEL"),
+            help=f"Authorize an exact external {flag} for this run. Repeat for other operations.",
+        )
+    q_run.add_argument("--max-failures", type=int, default=1, help="External failure limit (1-10)")
     q_run.add_argument(
         "--auth-ttl-seconds",
         type=int,
@@ -395,6 +408,56 @@ def watch_command(config: Config, args: argparse.Namespace) -> int:
     return 130 if result["stop_reason"] == "interrupted" or request.cancel.is_set() else 0
 
 
+def route_acknowledgement(provider: str) -> str:
+    spec = PROVIDER_SPECS.get(provider)
+    if spec is None or spec.locality != "external":
+        raise RequestError(f"'{provider}' is not a supported external intelligence provider.")
+    if spec.support_tier == "experimental_cli":
+        version = detect_installed_version(provider)
+        if version:
+            return spec.acknowledgement_token(installed_version=version, mode="supervised")
+    return ""
+
+
+def workload_routes(config: Config, args) -> tuple[WorkloadRoute, ...]:
+    routes = []
+    if (args.authorize_route or args.authorize_fallback) and (
+        args.authorize_external or args.auth_model
+    ):
+        raise RequestError("Use exact route authorizations or the single-provider options per run.")
+    operations = intelligence_mode(config)["operations"]
+    for fallback, entries in ((False, args.authorize_route), (True, args.authorize_fallback)):
+        seen = set()
+        for operation, provider, model in entries:
+            if not operations.get(operation) or operation in seen:
+                raise RequestError("Specify one primary and at most one fallback per operation.")
+            vision = operation == "vision"
+            if vision and not args.allow_images:
+                raise RequestError("An external vision route requires --allow-images.")
+            if fallback:
+                if (
+                    config.providers.fallback != "explicit_external"
+                    or operations[operation] == provider
+                ):
+                    raise RequestError(
+                        "External fallback requires explicit_external and a different provider."
+                    )
+            elif operations[operation] != provider:
+                raise RequestError(
+                    f"Provider for {operation} must match the configured primary route."
+                )
+            expected = model_for_provider(config, provider, operation=operation, vision=vision)
+            if (expected or "(client-default)") != model:
+                raise RequestError(
+                    f"Model for {operation} must match the configured model for {provider}."
+                )
+            routes.append(
+                WorkloadRoute(provider, model, operation, route_acknowledgement(provider), fallback)
+            )
+            seen.add(operation)
+    return tuple(routes)
+
+
 def queue_command(config: Config, args: argparse.Namespace) -> int:
     action = args.queue_action
     if action == "monitor-status":
@@ -438,32 +501,27 @@ def queue_command(config: Config, args: argparse.Namespace) -> int:
     if action == "run":
         cfg_file = config_path(getattr(args, "config", None))
         workload_auth: WorkloadAuthorization | None = None
-        if args.authorize_external:
-            prov = args.authorize_external.strip()
-            spec = PROVIDER_SPECS.get(prov)
-            if spec is None or spec.locality != "external":
-                raise RequestError(
-                    f"'{prov}' is not a supported external intelligence provider.",
-                    "invalid_request",
-                )
+        routes = workload_routes(config, args)
+        if args.authorize_external or routes:
+            prov = (args.authorize_external or "").strip()
             if (
                 args.max_requests is None
                 or isinstance(args.max_requests, bool)
                 or not 1 <= args.max_requests <= 100
             ):
                 raise RequestError(
-                    "--authorize-external requires --max-requests between 1 and 100.",
+                    "External authorization requires --max-requests between 1 and 100.",
                     "invalid_request",
                 )
             if not 10 <= args.auth_ttl_seconds <= 3600:
                 raise RequestError(
                     "--auth-ttl-seconds must be between 10 and 3600.", "invalid_request"
                 )
-            ack_token = ""
-            if spec.support_tier == "experimental_cli":
-                ver = detect_installed_version(prov)
-                if ver:
-                    ack_token = spec.acknowledgement_token(installed_version=ver, mode="supervised")
+            if not 1 <= args.max_failures <= min(10, args.max_requests):
+                raise RequestError(
+                    "Use a failure limit between 1 and 10 within the request budget."
+                )
+            ack_token = route_acknowledgement(prov) if prov else ""
             expires_at = (
                 datetime.now(timezone.utc) + timedelta(seconds=args.auth_ttl_seconds)
             ).isoformat(timespec="seconds")
@@ -486,6 +544,8 @@ def queue_command(config: Config, args: argparse.Namespace) -> int:
                 acknowledgement_token=ack_token,
                 allow_images=bool(args.allow_images),
                 supervised=True,
+                max_failures=args.max_failures,
+                routes=routes,
             )
 
         def _progress(event: dict) -> None:
