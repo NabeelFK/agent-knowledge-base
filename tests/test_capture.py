@@ -1270,6 +1270,23 @@ class SocialMediaTests(Case):
         self.assertTrue(sources[0].startswith("tiktok-"))
         self.assertEqual(moved, set(sources))
 
+    def test_allowed_downloads_resolve_an_instagram_share_link(self):
+        self.redirect = lambda url, *, allowed_hosts, found: (REEL, [url, REEL])
+        key = self.fresh("https://www.instagram.com/share/reel/BAsynthetic/")
+        self.assertTrue(key.startswith("instagram-share-"))
+        self.assertEqual(self.watch(downloads=True), (1, ["knowledge_extracted"]))
+        self.assertEqual({row["source_id"] for row in self.rows()}, {self.downloads[0]})
+
+    def test_an_instagram_share_link_that_needs_a_login_is_reported(self):
+        def login(url, *, allowed_hosts, found):
+            return "https://www.instagram.com/accounts/login/", [url]
+
+        self.redirect = login
+        key = self.fresh("https://www.instagram.com/share/reel/BAsynthetic/")
+        self.assertEqual(self.watch(downloads=True), (0, ["needs_review"]))
+        flags = records.current_record(records.job_path(self.cfg, key))["review_flags"]
+        self.assertIn("source_identity_unresolved", flags)
+
     def test_a_short_link_that_cannot_be_resolved_is_reported_and_not_downloaded(self):
         def refuse(url, *, allowed_hosts):
             raise RequestError("Redirect left the allowed hosts.", "unsupported_url")

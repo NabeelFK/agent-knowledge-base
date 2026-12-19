@@ -123,7 +123,7 @@ class InstagramAdapter(SourceAdapter):
         capabilities=AdapterCapabilities(
             url_registration=True,
             export_import=True,
-            short_url_resolution=False,
+            short_url_resolution=True,
             public_metadata_acquisition=False,
             public_media_acquisition=True,
             supports_video=True,
@@ -138,15 +138,21 @@ class InstagramAdapter(SourceAdapter):
             validated = validate_public_url(url, allowed_hosts=INSTAGRAM_HOSTS)
         except RequestError:
             return False
-        return bool(IG_POST_PATH.fullmatch(validated.path) or IG_SHARE_PATH.match(validated.path))
+        return bool(IG_POST_PATH.fullmatch(validated.path) or validated.path.startswith("/share/"))
 
     def parse_url(self, url: str) -> NormalizedSource:
         validated = validate_public_url(url, allowed_hosts=INSTAGRAM_HOSTS)
-        if IG_SHARE_PATH.match(validated.path):
-            # The code in a share link is not the post's code, and finding the post needs a request.
-            raise RequestError(
-                "Instagram share links are not supported. Use the post's own link.",
-                "instagram_share_link",
+        if share := IG_SHARE_PATH.fullmatch(validated.path):
+            canonical = f"https://www.instagram.com/share/{share[1]}/"
+            return NormalizedSource(
+                source_id=hashed_source_key("instagram-share", canonical),
+                platform="instagram",
+                adapter="instagram",
+                kind="short_unresolved",
+                platform_id=None,
+                original_url=validated.original,
+                canonical_url=canonical,
+                identity_resolved=False,
             )
         match = IG_POST_PATH.fullmatch(validated.path)
         if not match:

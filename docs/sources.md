@@ -6,7 +6,7 @@ AKB uses a shared, stdlib-only source adapter and unified ingestion layer that s
 
 | Adapter | Platform | URL Registration | Export Import | Short URL Resolve | Public Metadata | Public Video (`yt-dlp`) | Static Images / Slideshows |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `instagram` | `instagram` | Yes (`/reel/`, `/reels/`, `/p/`, `/tv/`, `m.instagram.com`, `instagr.am`) | Yes (`saved_posts.json`, `saved_collections.json`) | No | No | Yes (public Reels, `--use-extractors Instagram`) | Registration / caption / user-supplied `attach-images` |
+| `instagram` | `instagram` | Yes (`/reel/`, `/reels/`, `/p/`, `/tv/`, `/share/<code>`, `m.instagram.com`, `instagr.am`) | Yes (`saved_posts.json`, `saved_collections.json`) | Yes (network-gated, `/share/` only) | No | Yes (public Reels, `--use-extractors Instagram`) | Registration / caption / user-supplied `attach-images` |
 | `tiktok` | `tiktok` | Yes (`/@user/video/<id>`, `/@user/photo/<id>`, `/v/<id>`, `/t/<code>`, `vm.tiktok.com`, `vt.tiktok.com`) | Yes (JSON, TXT, safe ZIP) | Yes (network-gated) | No | Yes (public videos, `--use-extractors TikTok`; live-verified) | Not downloaded by `yt-dlp`; use `attach-images` |
 | `github` | `github` | Yes (`owner/repo`, `/blob/`, `/tree/`, `/issues/`, `/pull/`) | No | No | Yes (public GitHub API; live-verified) | No | No |
 | `web` | `web` | Yes (public `http`/`https`, tracking params stripped) | No | No | No | No | No |
@@ -18,7 +18,7 @@ akb sources adapters --json
 akb sources detect "https://www.tiktok.com/@creator/video/7106594312292453675" --json
 akb sources add "https://github.com/octocat/Hello-World" --dry-run --json
 akb sources add "https://github.com/octocat/Hello-World" --json
-akb sources resolve <tiktok-short-source-id> --dry-run --json
+akb sources resolve <short-link-source-id> --dry-run --json
 akb sources acquire <github-source-id> --json
 akb sources attach-images <source-id> --file slide1.png --file slide2.jpg --json
 akb import tiktok --file user_data_tiktok.json --dry-run --json
@@ -51,7 +51,7 @@ Each file is validated for supported image extensions and PNG/JPEG/WEBP magic by
 
 - Exact canonical/platform IDs (`instagram-<hex>`, `tiktok-<id>`, `github-<hash>`, `web-<hash>`) reconcile idempotently, preserving original URLs, provenance, captions, collections, and manual decisions.
 - Distinct GitHub branches, files, issues, and pull requests produce distinct canonical IDs. Meaningful query parameters are preserved while tracking parameters (`utm_*`, `fbclid`, `igshid`, `igsh`, `is_from_webapp`, etc.) are stripped from canonical identities while retained in `original_urls`.
-- Unresolved TikTok short URLs (`tiktok-short-<hash>`) remain separate offline and transactionally reconcile into canonical `tiktok-<id>` records upon explicit `akb sources resolve`, migrating collection memberships and non-conflicting manual decisions. If the unresolved source already has any derived `records`, `resource_references`, `visuals`, `reassessment_items`, or workspace artifact directories (`extractions/`, `artifacts/`, `sources/`), or if both sources have conflicting manual relevance decisions, AKB conservatively refuses automatic reconciliation (`reconciliation_conflict`) and preserves both records for owner review.
+- Unresolved TikTok short URLs (`tiktok-short-<hash>`) and Instagram share links (`instagram-share-<hash>`) remain separate offline and transactionally reconcile into canonical `tiktok-<id>` and `instagram-<hex>` records upon explicit `akb sources resolve`, migrating collection memberships and non-conflicting manual decisions. If the unresolved source already has any derived `records`, `resource_references`, `visuals`, `reassessment_items`, or workspace artifact directories (`extractions/`, `artifacts/`, `sources/`), or if both sources have conflicting manual relevance decisions, AKB conservatively refuses automatic reconciliation (`reconciliation_conflict`) and preserves both records for owner review.
 
 ## Network acquisition security and limitations
 

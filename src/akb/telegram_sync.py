@@ -413,8 +413,6 @@ FAILURE_NOTICES = {
     "stored. Revoke that token through BotFather.",
     "attachment_too_large": "The file is too large.",
     "invalid_content": "The text is too long.",
-    "instagram_share_link": "Instagram share links that start with instagram.com/share are not "
-    "supported. In Instagram, tap Share, then Copy link, and send the link of the post itself.",
     "invalid_url": "The link is not one AKB can use. Send a public http or https link.",
 }
 

@@ -25,6 +25,7 @@ Telegram capture stores held content only in encrypted form and needs the option
 | `akb telegram list` | Inspect capture status, expiry and part IDs without decrypting. Use `--before` with the returned cursor to see older entries. |
 | `akb telegram show <submission-id>` | Decrypt one held part to standard output for owner inspection. `--output <new file>` writes the bytes to a file instead. Use it for images in Windows PowerShell 5.1, whose redirection damages binary output. The file holds decrypted content: delete it when done. |
 | `akb telegram delete <capture-key> --yes` | Erase a capture and every local part of that Telegram message. |
+| `akb telegram remove` | Show, then remove after you confirm, [everything that came from Telegram](#remove-everything-that-came-from-telegram). `--dry-run` only shows it and `--yes` skips the prompt. |
 | `akb telegram expire` | Apply the seven-day hold limit and retry interrupted file cleanup, including while disconnected. |
 | `akb telegram disconnect` | Withdraw consent and remove the stored token. The encryption key and held captures stay, so captures remain readable and deletable. |
 | `akb telegram purge` | Withdraw consent, clear the pairing, delete all local held captures, remove the stored token, and erase this workspace's encryption key. It shows the [purge warning](telegram-privacy.md#purge-and-key-erasure) and asks for confirmation. `--yes` skips the prompt for noninteractive use. Copies of the workspace share the key, and erasing the last recoverable key is irreversible. |
@@ -39,9 +40,22 @@ The receiver records update work before acknowledging it to Telegram. The same T
 
 ## Links and held content
 
-A link you send becomes an ordinary source through the same path as local capture. AKB registers its URL in plain text, queues a processing job, and deduplicates it against sources you already have. With `media.automatic_download` on, the queue monitor fetches supported videos from their original publisher. The publisher copy then goes through the normal pipeline, including relevance decisions and synthesis by your configured intelligence providers, and becomes part of search and your notes. External providers still need their own authorization. The source records that it came from Telegram, but no Telegram account, bot or message identifiers. Telegram retention, `akb telegram delete` and `akb telegram purge` do not remove sources registered from links. Remove them like any other source.
+A link you send becomes an ordinary source through the same path as local capture. AKB registers its URL in plain text, queues a processing job, and deduplicates it against sources you already have. With `media.automatic_download` on, the queue monitor fetches supported videos from their original publisher. The publisher copy then goes through the normal pipeline, including relevance decisions and synthesis by your configured intelligence providers, and becomes part of search and your notes. External providers still need their own authorization. The source records that it came from Telegram, but no Telegram account, bot or message identifiers. Telegram retention, `akb telegram delete` and `akb telegram purge` do not remove sources registered from links. [Remove everything that came from Telegram](#remove-everything-that-came-from-telegram) does.
 
 Text, captions and files that you send directly stay under a compliance hold. Each held part is encrypted before it is written to `inbox/telegram-held`, and its delivery record is encrypted in the workspace database. Use `akb telegram show <submission-id>` to read a held part. Redirecting that output to a file creates an unencrypted copy outside the hold. Held parts are omitted from agent inbox tools and cannot be submitted by their held paths through standard import commands. AKB creates no source record, processing job, search entry, inference request, or vault note from held content. Keep held files in place and out of local capture folders. Copying held content elsewhere to import or process it bypasses the hold and is unsupported. Video attachments are not supported; send a link instead.
 
-Instagram post and Reel links are recognized with or without the account name in the path. Instagram's `instagram.com/share/` links are refused with a reply, because finding the post behind one needs a request to Instagram; send the post's own link. A link that Telegram recognizes without `https://` is completed. A message that contains only links holds no separate text. [Capture from your phone](mobile.md)
+Instagram post and Reel links are recognized with or without the account name in the path. For an `instagram.com/share/` link, AKB asks Instagram which post it leads to before the first job, when the monitor may download. It sends one request without an account. If Instagram asks for a login, the job records `source_identity_unresolved` and downloads nothing; send the post's own link. A link that Telegram recognizes without `https://` is completed. A message that contains only links holds no separate text. [Capture from your phone](mobile.md)
 
+## Remove everything that came from Telegram
+
+`akb telegram remove` deletes the held messages and every source that only Telegram added. It lists them first and asks you to type `remove`. Use `--dry-run` to see the list without being asked. This cannot be undone.
+
+For each source it deletes the registered link, its jobs, relevance decisions and collection memberships, the downloaded media, the extracted knowledge, its search entries and its note. Some things stay:
+
+- **Notes you edited.** Any change counts, including text you added below the generated part or changed properties. The note and its images stay in the vault. Everything else about the source goes.
+- **Sources you also added in another way**, such as with the browser button, `akb inbox` or an Instagram or TikTok export.
+- **Resources you corrected, verified or attached something to.** They stay in the registry without the source.
+- **Images that another note or canvas shows.**
+- **Sources whose last job has an uncertain outcome.** Settle the job with the command that is shown, then repeat.
+
+If a file is in use, its source stays listed and the command returns a nonzero exit code. Close the file and repeat the command. It works while Telegram capture is off. It keeps the bot token, your consent and the encryption key; use `akb telegram purge` for those. Copies at Telegram and in your backups are not removed.

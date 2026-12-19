@@ -54,7 +54,7 @@ The reply names one of three actions:
 
 ### One source, one identity
 
-The same file content, text or canonical URL always maps to the same source. A short link such as `vm.tiktok.com/...` starts with its own identity, because AKB does not contact the network when you add it. `akb sources resolve <source-id>` looks up the real address. The jobs, attempts, checkpoints, submissions, collections and relevance decisions of the short link then move to the canonical source. Adding the same short link later finds that source.
+The same file content, text or canonical URL always maps to the same source. A short link such as `vm.tiktok.com/...` or `instagram.com/share/...` starts with its own identity, because AKB does not contact the network when you add it. `akb sources resolve <source-id>` looks up the real address. The jobs, attempts, checkpoints, submissions, collections and relevance decisions of the short link then move to the canonical source. Adding the same short link later finds that source.
 
 AKB refuses to combine two sources if the result would be ambiguous: both have an active job of the same kind, their relevance decisions conflict, the short link already has knowledge, or one of them has an uncertain outcome. [Resolve an identity conflict](recovery.md#a-short-link-cannot-be-resolved)
 

@@ -10,7 +10,7 @@ from typing import Any
 from akb.adapters import NormalizedSource, detect_url, get_adapter
 from akb.config import Config
 from akb.errors import AKBError, RequestError
-from akb.importers.tiktok import TIKTOK_HOSTS, parse_tiktok_export
+from akb.importers.tiktok import parse_tiktok_export
 from akb.library import IMAGE_SUFFIXES, read_file
 from akb.network_safety import safe_fetch_public_bytes, safe_resolve_redirect
 from akb.paths import SOURCE_ID, managed_child
@@ -65,6 +65,9 @@ def _merge_source_payload(existing: dict[str, Any], incoming: dict[str, Any]) ->
         merged["url"] = incoming.get("url", merged.get("url"))
         merged["platform_id"] = incoming.get("platform_id", merged.get("platform_id"))
         merged["kind"] = incoming.get("kind", merged.get("kind"))
+        for key in ("shortcode", "urls", "creators"):
+            if key in incoming:
+                merged.setdefault(key, incoming[key])
     return merged
 
 
@@ -361,7 +364,7 @@ def resolve_source(
             "network_accessed": False,
         }
     platform = data.get("platform")
-    if platform != "tiktok":
+    if platform not in {"tiktok", "instagram"}:
         raise RequestError(
             f"Short URL resolution is not supported for platform '{platform}'.",
             "unsupported_capability",
@@ -375,13 +378,26 @@ def resolve_source(
             "original_url": data.get("url"),
             "network_accessed": False,
         }
-    final_url, hops = safe_resolve_redirect(data["url"], allowed_hosts=TIKTOK_HOSTS)
-    adapter = get_adapter("tiktok")
-    normalized: NormalizedSource = adapter.parse_url(final_url)
-    if not normalized.identity_resolved:
-        raise RequestError(
-            "Redirect did not resolve to a canonical TikTok URL.", "source_unavailable"
+    adapter = get_adapter(platform)
+
+    def resolved(url: str) -> bool:
+        try:
+            return adapter.parse_url(url).identity_resolved
+        except RequestError:
+            return False
+
+    if platform == "instagram":
+        # The post's own page can ask for a login, so its address is enough.
+        final_url, hops = safe_resolve_redirect(
+            data["url"], allowed_hosts=adapter.spec.hosts, found=resolved
         )
+    else:
+        final_url, hops = safe_resolve_redirect(data["url"], allowed_hosts=adapter.spec.hosts)
+    if not resolved(final_url):
+        raise RequestError(
+            f"The link did not lead to a {adapter.spec.display_name} post.", "source_unavailable"
+        )
+    normalized: NormalizedSource = adapter.parse_url(final_url)
     resolved_payload = normalized.to_payload(origin="url_resolution", imported_at=now())
     resolved_payload["provenance"][0].update(redirect_hops=hops, resolved_from=source_id)
     new_id, action = _reconcile_id_migration(conn, source_id, resolved_payload, workspace=workspace)

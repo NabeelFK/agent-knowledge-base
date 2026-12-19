@@ -101,6 +101,23 @@ def updated(existing: str, meta: dict, body: str) -> str | None:
     )
 
 
+def unedited(path: Path) -> bool:
+    """Report whether a note still is exactly what AKB wrote, with nothing added around it."""
+    try:
+        text = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    except (OSError, UnicodeDecodeError):
+        return False
+    head, found, rest = text.partition(f"\n{BEGIN}\n")
+    endings = list(END.finditer(rest))
+    return bool(
+        found
+        and endings
+        and digest(head) == endings[-1]["properties"]
+        and digest(rest[: endings[-1].start()]) == endings[-1]["content"]
+        and not rest[endings[-1].end() :].strip()
+    )
+
+
 def publish(path: Path, meta: dict, body: str) -> str:
     """Create or refresh one generated file and report what happened."""
     if path.exists():
@@ -394,7 +411,9 @@ def refresh_indexes(conn: sqlite3.Connection, config: Config) -> dict[str, str]:
             body.extend(["", f"## {heading}", ""])
             for item in group:
                 body.extend(resource_line(item, links))
-                quote = item["references"][0]["evidence"][0].get("quote", "")
+                # A resource can outlive the source that mentioned it.
+                evidence = item["references"][0]["evidence"] if item["references"] else []
+                quote = evidence[0].get("quote", "") if evidence else ""
                 if quote.strip():
                     body.append(f"    - Source wording: {markdown(display_text(quote)[:300])}")
     others = [

@@ -2,9 +2,10 @@
 
 import ipaddress
 import socket
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from akb.errors import RequestError
@@ -172,8 +173,12 @@ def safe_resolve_redirect(
     allowed_hosts: frozenset[str],
     timeout: int = 15,
     max_hops: int = MAX_REDIRECT_HOPS,
+    found: Callable[[str], bool] = lambda url: False,
 ) -> tuple[str, list[str]]:
-    """Resolve HTTP redirects one hop at a time, validating every destination host and IP."""
+    """Resolve HTTP redirects one hop at a time, validating every destination host and IP.
+
+    An address that satisfies found is returned without requesting it.
+    """
     current = validate_public_url(url, allowed_hosts=allowed_hosts).original
     hops = [current]
     opener = build_opener(ProxyHandler({}), NoRedirect())
@@ -195,9 +200,12 @@ def safe_resolve_redirect(
                     raise RequestError(
                         "Redirect response lacked Location header.", "invalid_response"
                     ) from None
+                location = urljoin(current, location)
                 validate_public_url(location, allowed_hosts=allowed_hosts)
                 current = location
                 hops.append(current)
+                if found(current):
+                    return current, hops
                 continue
             if err.code == 405:
                 # Some shorteners reject HEAD; try bounded GET without reading body
@@ -216,9 +224,12 @@ def safe_resolve_redirect(
                             raise RequestError(
                                 "Redirect lacked Location header.", "invalid_response"
                             ) from None
+                        location = urljoin(current, location)
                         validate_public_url(location, allowed_hosts=allowed_hosts)
                         current = location
                         hops.append(current)
+                        if found(current):
+                            return current, hops
                         continue
                     raise RequestError(
                         f"Remote host returned HTTP {gerr.code}.", "source_unavailable"

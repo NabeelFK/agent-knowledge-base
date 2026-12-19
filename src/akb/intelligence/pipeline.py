@@ -67,7 +67,7 @@ from akb.media import (
     transcribe_audio,
 )
 from akb.models import SMALL_EN, configured_model, configured_model_path
-from akb.paths import SOURCE_ID, managed_child, managed_file, source_key
+from akb.paths import SOURCE_ID, expected_key, managed_child, managed_file
 from akb.process_control import cancellation_check
 from akb.processing import (
     RATE_LIMIT_PAUSE,
@@ -684,7 +684,7 @@ def collect_media(
         if need_media:
             flags.add(
                 "source_identity_unresolved"
-                if post.get("platform") == "tiktok" and not post.get("identity_resolved", True)
+                if not post.get("identity_resolved", True)
                 else "media_type_unsupported"
             )
         return None
@@ -1248,10 +1248,7 @@ def run_source(
     acquiring: Callable[[], AbstractContextManager] = nullcontext,
 ) -> dict:
     key = post["id"]
-    platform = post.get("platform", "instagram")
-    if not SOURCE_ID.fullmatch(key) or (
-        platform == "instagram" and source_key(post["shortcode"]) != key
-    ):
+    if not SOURCE_ID.fullmatch(key) or expected_key(post) != key:
         raise AKBError("An imported source has an inconsistent ID.")
     decision = decision_for(conn, key)
     if decision and decision["decision"] == "irrelevant":

@@ -48,7 +48,7 @@ def disclosure():
         "retention": "Held records expire seven days after sending, within the following hour. "
         "Run 'akb telegram expire' when the receiver is stopped. Short-lived keyed deletion "
         "fingerprints prevent replay. Sources registered from links are independent of Telegram "
-        "retention and deletion; remove them like any other source.",
+        "retention and deletion. 'akb telegram remove' shows and removes them.",
         "updates": "Telegram keeps unconsumed updates for up to 24 hours. A receipt says whether "
         "each part was queued or held, never that processing finished. Resend as a new message "
         "if you did not receive a receipt.",

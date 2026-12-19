@@ -9,10 +9,10 @@ import warnings
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from akb import credentials, telegram_api, telegram_privacy, telegram_sync
+from akb import credentials, telegram_api, telegram_privacy, telegram_removal, telegram_sync
 from akb.errors import RequestError
 from akb.paths import LockBusy, file_lock, managed_child
-from akb.storage import database
+from akb.storage import database, processor_lock
 
 # Each pass long-polls Telegram for up to telegram_api.POLL_TIMEOUT seconds, so receipts follow
 # a message within seconds. Telegram errors keep their own cooldown in telegram_sync.
@@ -35,6 +35,7 @@ def add_telegram_parser(commands):
         ("delete", "Delete one Telegram capture and all of its parts"),
         ("expire", "Apply local retention and retry pending cleanup"),
         ("purge", "Disconnect, delete local Telegram captures and erase the encryption key"),
+        ("remove", "Show, then remove after confirmation, everything that came from Telegram"),
         ("sync", "Run one bounded capture pass"),
         ("disconnect", "Withdraw consent and remove the stored Telegram token"),
     ):
@@ -67,6 +68,12 @@ def add_telegram_parser(commands):
             command.add_argument("capture_key")
         if action == "delete":
             command.add_argument("--yes", action="store_true", required=True)
+        if action == "remove":
+            choice = command.add_mutually_exclusive_group()
+            choice.add_argument("--dry-run", action="store_true", help="Only show what would go")
+            choice.add_argument(
+                "--yes", action="store_true", help="Confirm without a prompt, for scripts"
+            )
         if action == "purge":
             command.add_argument(
                 "--yes",
@@ -281,6 +288,32 @@ def _maintain(config, action, args):
     return result
 
 
+def _remove(config, args):
+    with database(config.database, readonly=True) as conn:
+        selected = telegram_removal.plan(conn, config)
+    if args.dry_run or not (selected["held_captures"] or selected["remove"]):
+        return selected
+    if not args.yes:
+        sys.stderr.write(telegram_removal.describe(selected) + "\n")
+        if not sys.stdin.isatty():
+            raise RequestError(
+                "Removal needs confirmation. Read the list, then rerun with --yes.",
+                "telegram_remove_unconfirmed",
+            )
+        sys.stderr.write("This cannot be undone. Type 'remove' to continue: ")
+        sys.stderr.flush()
+        if sys.stdin.readline(64).strip().lower() != "remove":
+            raise RequestError(
+                "Removal was not confirmed. Nothing changed.", "telegram_remove_unconfirmed"
+            )
+    with (
+        _lock(config),
+        processor_lock(config.workspace),
+        database(config.database) as conn,
+    ):
+        return telegram_removal.apply(conn, config, selected, time.time())
+
+
 def _passphrase(from_stdin, confirm):
     if from_stdin:
         return sys.stdin.readline(1024).rstrip("\r\n")
@@ -376,6 +409,8 @@ def telegram_command(config, args):
             result = {"written": True}
         case "delete" | "expire" | "purge":
             result = _maintain(config, args.telegram_action, args)
+        case "remove":
+            result = _remove(config, args)
         case "setup":
             result = _setup(config, args.token_stdin)
         case "identify":
@@ -390,5 +425,6 @@ def telegram_command(config, args):
             result.get("pending_file_cleanup")
             or result.get("pending_directory_scan")
             or result.get("pending_key_erasure")
+            or result.get("failed_sources")
         )
     )

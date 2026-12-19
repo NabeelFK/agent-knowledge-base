@@ -13,7 +13,7 @@ from akb.importers.instagram import normalize_url
 from akb.importers.tiktok import normalize_tiktok_url
 from akb.media import PUBLISHED, check_tool, download, extract_path, published_metadata
 from akb.models import configured_model
-from akb.paths import SOURCE_ID, managed_child, source_key
+from akb.paths import SOURCE_ID, expected_key, managed_child
 from akb.queue_service import held_sources
 from akb.storage import candidates, processor_lock, write_json
 
@@ -129,12 +129,9 @@ def process_one(
     destination: Path | None = None,
 ) -> Path:
     platform = post.get("platform", "instagram")
-    if platform == "instagram":
-        key = source_key(post["shortcode"])
-    else:
-        key = post.get("id", "")
-        if not SOURCE_ID.fullmatch(key):
-            raise ProcessingError("invalid_source_url")
+    key = expected_key(post)
+    if not SOURCE_ID.fullmatch(key):
+        raise ProcessingError("invalid_source_url")
     path = destination if destination is not None else published(config.workspace, key)
     if path.exists():
         if completed_artifact(path, key):
@@ -219,9 +216,7 @@ def run_batch(
     for row in rows:
         post = json.loads(row["payload"])
         key = row["id"]
-        # Only Instagram IDs are derived from a shortcode.
-        instagram = post.get("platform", "instagram") == "instagram"
-        if key != (source_key(post["shortcode"]) if instagram else post.get("id")):
+        if key != expected_key(post):
             raise AKBError("Stored source identifier is invalid.")
         mode = extraction_mode(post, captions_only, no_transcript)
         if mode != "captions-only" and not published(config.workspace, key).exists():

@@ -125,7 +125,7 @@ def recover(config: Config, *, permitted: bool) -> dict:
 
 
 def resolve_link(config: Config, source_id: str) -> str:
-    """Resolve the TikTok short link of a queued source before its first job runs.
+    """Resolve the short or share link of a queued source before its first job runs.
 
     Returns not_needed, resolved, wait (pacing, lock or database), or the error code of a
     resolution that failed. The request keeps the pacing that media downloads use.
@@ -139,7 +139,7 @@ def resolve_link(config: Config, source_id: str) -> str:
             if row is None:
                 return "not_needed"
             post = json.loads(row["payload"])
-            if post.get("platform") != "tiktok" or post.get("identity_resolved", True):
+            if post.get("identity_resolved", True):
                 return "not_needed"
             if next_request(conn) > time.time():
                 return "wait"

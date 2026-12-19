@@ -1,5 +1,6 @@
 """Deterministic tests for Phase 7 source adapters, unified ingestion, safety, and permissions."""
 
+import contextlib
 import io
 import json
 import stat
@@ -9,16 +10,18 @@ import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from akb import adapters, cli, collections, ingestion, permissions
 from akb.authorization import open_agent
 from akb.config import load_config
 from akb.config_service import ConfigurationService
 from akb.errors import RequestError
-from akb.importers.instagram import normalize_url, parse_export
+from akb.importers.instagram import ImportResult, normalize_url, parse_export, parse_post
 from akb.importers.tiktok import parse_tiktok_export
 from akb.network_safety import validate_public_url, verify_public_dns
+from akb.paths import SOURCE_ID, expected_key
 from akb.permissions import PolicyStore
 from akb.processing import extraction_mode
 from akb.records import decide
@@ -75,9 +78,14 @@ class AdapterAndNormalizationTests(unittest.TestCase):
         # A link copied from a profile names the account first.
         ig4 = adapters.detect_url("https://www.instagram.com/synthetic.maker/reel/AbC_123/")[1]
         self.assertEqual((ig4.adapter, ig4.canonical_url), ("instagram", ig3.canonical_url))
-        with self.assertRaises(RequestError) as share:
-            adapters.detect_url("https://www.instagram.com/share/reel/BAsynthetic/")
-        self.assertEqual(share.exception.code, "instagram_share_link")
+        # The code in a share link is not the post's code, so the post stays unknown offline.
+        share = adapters.detect_url("https://instagram.com/share/reel/BAsynthetic/?igsh=x")[1]
+        self.assertRegex(share.source_id, r"^instagram-share-[a-f0-9]{24}$")
+        self.assertRegex(share.source_id, SOURCE_ID)
+        self.assertFalse(share.identity_resolved)
+        self.assertEqual(share.canonical_url, "https://www.instagram.com/share/reel/BAsynthetic/")
+        with self.assertRaises(RequestError):
+            adapters.detect_url("https://www.instagram.com/share/a/b/c/")
         with self.assertRaises(ValueError):
             normalize_url("https://www.instagram.com/share/reel/BAsynthetic/")
         # Other Instagram pages stay ordinary web references.
@@ -294,6 +302,73 @@ class IngestionReconciliationAndPermissionTests(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 1)
                 members = collections.members(conn, col)
                 self.assertEqual(members["members"][0]["id"], canon["source_id"])
+
+    def test_instagram_share_link_becomes_the_post_it_leads_to(self):
+        share = "https://www.instagram.com/share/reel/BAsynthetic/"
+        post = "https://www.instagram.com/reel/AbC_123/?igsh=synthetic"
+        requested = []
+
+        class Opener:
+            def __init__(self, location):
+                self.location = location
+
+            def open(self, request, timeout):
+                requested.append((request.get_method(), request.full_url))
+                if self.location is None:
+                    return contextlib.nullcontext(Mock(geturl=lambda: request.full_url))
+                raise HTTPError(request.full_url, 302, "", {"Location": self.location}, None)
+
+        def resolve(conn, location):
+            requested.clear()
+            key = ingestion.register_url(conn, share)["source_id"]
+            with (
+                patch("akb.network_safety.verify_public_dns"),
+                patch("akb.network_safety.build_opener", return_value=Opener(location)),
+            ):
+                return ingestion.resolve_source(conn, key)
+
+        with tempfile.TemporaryDirectory() as td, database(Path(td) / "state.sqlite3") as conn:
+            # A login page, another site or no redirect at all leaves the link as it was.
+            for location in ("/accounts/login/", "https://example.com/reel/AbC_123/", None):
+                with self.subTest(location=location), self.assertRaises(RequestError):
+                    resolve(conn, location)
+                (row,) = conn.execute("SELECT id FROM sources").fetchall()
+                self.assertTrue(row["id"].startswith("instagram-share-"))
+            for location in (post, "/reel/AbC_123/"):
+                with self.subTest(location=location):
+                    conn.execute("DELETE FROM sources")
+                    result = resolve(conn, location)
+                    # One request finds the address. The post's own page is never requested.
+                    self.assertEqual(requested, [("HEAD", share)])
+                    (row,) = conn.execute("SELECT id, payload FROM sources").fetchall()
+                    stored = json.loads(row["payload"])
+                    self.assertEqual(result["source_id"], row["id"])
+                    self.assertEqual(expected_key(stored), row["id"])
+                    self.assertEqual((stored["kind"], stored["shortcode"]), ("reel", "AbC_123"))
+                    self.assertIn(share, stored["original_urls"])
+            # The same share link is recognized offline from now on.
+            self.assertEqual(ingestion.register_url(conn, share)["source_id"], row["id"])
+
+    def test_an_export_adds_to_a_reel_that_was_first_captured_as_a_link(self):
+        link = "https://www.instagram.com/reel/SyNTh01/"
+        post = parse_post(
+            {
+                "timestamp": 1700000000,
+                "label_values": [
+                    {"label": "URL", "value": link, "href": link},
+                    {"label": "Caption", "value": "Synthetic caption"},
+                ],
+            }
+        )
+        with tempfile.TemporaryDirectory() as td, database(Path(td) / "state.sqlite3") as conn:
+            ingestion.register_url(conn, link)
+            for _ in range(2):
+                self.assertEqual(save_import(conn, ImportResult([post], [])), (0, 1))
+            stored = json.loads(conn.execute("SELECT payload FROM sources").fetchone()[0])
+        self.assertEqual(stored["captions"], ["Synthetic caption"])
+        self.assertEqual(len(stored["original_entries"]), 1)
+        self.assertEqual(stored["saved_at"], post["saved_at"])
+        self.assertTrue(stored["provenance"])
 
     def test_github_public_metadata_acquisition_and_private_rejection(self):
         with tempfile.TemporaryDirectory() as td:

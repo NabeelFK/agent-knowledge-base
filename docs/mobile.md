@@ -42,7 +42,7 @@ If an app offers **Copy link** instead, paste the link into the bot's conversati
 | An Instagram post or Reel link, including links that start with the account name | Queues it as an Instagram source |
 | A TikTok link, including short `vm.tiktok.com` and `tiktok.com/t/` links | Queues it as a TikTok source and finds the full link before processing |
 | Any other public web link | Registers it as a web reference. AKB does not fetch web pages by itself |
-| An Instagram link that starts with `instagram.com/share/` | Replies that it is not supported. Share the post again with **Copy link**, or open the post and share its own link |
+| An Instagram link that starts with `instagram.com/share/` | Queues it and asks Instagram which post it leads to before processing. If Instagram asks for a login instead, the source needs review: open the post and send its own link |
 | Words, a caption or a file that you send directly | Saves it encrypted and on hold, without processing it |
 | A video or voice message | Replies that it was not saved. Send the link to the video instead |
 

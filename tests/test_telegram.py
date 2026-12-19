@@ -15,21 +15,29 @@ from test_queue_worker import _cfg
 from akb import (
     capture,
     cli,
+    collections,
     credentials,
     inbox,
+    notes,
     queue_watch,
+    records,
+    retrieval,
+    search,
     storage,
     telegram_api,
     telegram_cli,
     telegram_crypto,
     telegram_privacy,
+    telegram_removal,
 )
 from akb import telegram_sync as sync
 from akb.agent_operations import scoped_config
 from akb.config import CaptureConfig
 from akb.errors import RequestError
+from akb.importers.instagram import ImportResult, parse_post
 from akb.paths import LockBusy
 from akb.queue_service import redact
+from akb.vault import initialize
 
 BOT, OWNER = 12345, 67890
 TOKEN = str(BOT) + ":" + "synthetic_" * 4
@@ -47,6 +55,54 @@ def message(update, message_id, **fields):
             "from": {"id": OWNER, "is_bot": False},
             **fields,
         },
+    }
+
+
+def finished_record(key, picture):
+    """Synthetic finished knowledge that shows one retained frame."""
+    quote = {
+        "display": "Synthetic summary",
+        "quote": "Synthetic summary",
+        "evidence_id": "caption-1",
+        "offset": 0,
+        "length": 17,
+        "scope": "source",
+    }
+    names = ("concepts", "claims", "recommendations", "technical_list", "prompts", "code")
+    knowledge = {name: [] for name in (*names, "screen_text", "resources", "missing")}
+    knowledge.update(summary=[quote], title=f"Synthetic {key[-4:]}", category="design")
+    return {
+        "schema_version": 1,
+        "source_id": key,
+        "platform": "web",
+        "source_url": URL,
+        "creator": {},
+        "tags": [],
+        "title": knowledge["title"],
+        "evidence": "evidence.json",
+        "extraction": "inference",
+        "routing": {"decision": "sufficient", "topic": "UI design", "anchors": []},
+        "status": "complete",
+        "review_status": "clear",
+        "knowledge": knowledge,
+        "candidates": [],
+        "visual_observations": [],
+        "visual_references": [
+            {
+                "id": picture[:-4],
+                "file": f"visuals/{key}/{picture}",
+                "sha256": "0" * 64,
+                "seconds": 0.0,
+                "frame_id": "frame-0",
+                "also_at": [],
+                "evidence_ids": [],
+                "reasons": ["interface text"],
+                "sequence": None,
+                "selection": "automatic",
+            }
+        ],
+        "spelling_conflicts": [],
+        "review_flags": [],
     }
 
 
@@ -399,7 +455,7 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(self.bot.calls.count("file"), 1)
         self.assertEqual(len(self.bot.receipts), 2)
 
-    def test_shared_instagram_links_become_reels_and_share_links_are_explained(self):
+    def test_shared_instagram_links_become_sources_and_share_links_wait_for_their_post(self):
         profile = "https://www.instagram.com/synthetic.maker/reel/AbC_123/?igsh=synthetic"
         shared = "https://www.instagram.com/share/reel/BAsynthetic/"
         text = f"{profile}\n{shared}"
@@ -410,15 +466,14 @@ class TelegramTests(EncryptedCase):
         self.bot.updates = [message(1, 1, text=text, entities=links)]
         self.run_pass()
         self.run_pass()
-        (source,) = self.rows("sources")
-        payload = json.loads(source["payload"])
-        self.assertEqual((payload["platform"], payload["kind"]), ("instagram", "reel"))
-        self.assertEqual(payload["url"], "https://www.instagram.com/reel/AbC_123/")
+        reel, share = (json.loads(row["payload"]) for row in self.rows("sources"))
+        self.assertEqual((reel["platform"], reel["kind"]), ("instagram", "reel"))
+        self.assertEqual(reel["url"], "https://www.instagram.com/reel/AbC_123/")
+        self.assertEqual((share["url"], share["identity_resolved"]), (shared, False))
         (notice,) = self.bot.receipts
-        self.assertTrue(notice["text"].startswith("Partly saved: 1 of 2 parts"))
-        self.assertIn("instagram.com/share are not supported", notice["text"])
+        self.assertIn("2 links", notice["text"])
         # Nothing was held for the text, because the message held only links.
-        self.assertEqual(len(self.rows("inbox_submissions")), 1)
+        self.assertEqual(len(self.rows("inbox_submissions")), 2)
 
     def test_partial_failure_keeps_accepted_caption_and_explains_the_rest(self):
         self.bot.updates = [
@@ -802,6 +857,148 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(code, 0)
         self.assertEqual((len(self.rows("sources")), len(self.rows("processing_jobs"))), (1, 1))
         self.assertEqual(len(self.rows("inbox_submissions")), 1)
+
+    def captured(self, *links):
+        """Send links and one held text through the bot, then process every source."""
+        self.cfg = replace(self.cfg, vault=self.root / "vault")
+        if not self.cfg.vault.exists():
+            initialize(self.cfg.vault)
+        self.bot.updates = [message(n, n, text=link) for n, link in enumerate(links, 1)]
+        self.bot.updates.append(message(50, 50, text="synthetic held words"))
+        self.run_pass()
+        self.run_pass()
+        return [row["id"] for row in self.rows("sources")]
+
+    def knowledge(self, key):
+        """Store synthetic finished knowledge with a frame, a resource and a note."""
+        picture = f"visual-{key[-24:]}.png"
+        record = finished_record(key, picture)
+        job = self.cfg.workspace / "extractions" / key
+        job.mkdir(parents=True)
+        (job / "knowledge.json").write_text(json.dumps(record), encoding="utf-8")
+        for name in ("artifacts", "visuals"):
+            folder = self.cfg.workspace / name / key
+            folder.mkdir(parents=True)
+            (folder / picture).write_bytes(PNG)
+        with storage.database(self.cfg.database) as conn:
+            notes.refresh(conn, self.cfg, key, vault=True)
+            search.update(conn, self.cfg)
+            path = notes.note_paths(self.cfg.vault)[key]
+        image = self.cfg.vault.joinpath(*notes.ATTACHMENTS, picture)
+        self.assertTrue(image.is_file())
+        return path, image
+
+    def found(self, word):
+        with storage.database(self.cfg.database, readonly=True) as conn:
+            return len(retrieval.search(conn, self.cfg, word)["results"])
+
+    def test_remove_takes_only_what_telegram_alone_added(self):
+        links = [f"https://example.com/synthetic-{n}" for n in range(4)]
+        gone, edited, again, queued = self.captured(*links)
+        paths = {key: self.knowledge(key) for key in (gone, edited, again)}
+        # The owner edits one note, shows its image in another note and adds a source again.
+        note, image = paths[edited]
+        note.write_text(note.read_text(encoding="utf-8") + "\nMy words\n", encoding="utf-8")
+        with storage.database(self.cfg.database) as conn:
+            inbox.submit_url(conn, self.cfg, links[2])
+            collection = collections.create(conn, "Synthetic")["id"]
+            collections.change_members(conn, collection, [("source", gone)], add=True)
+            records.decide(conn, gone, "relevant", "synthetic")
+            search.update(conn, self.cfg)
+        self.assertEqual(self.found("synthetic"), 3)
+
+        def files():
+            return sorted(
+                p for p in self.root.rglob("*") if p.is_file() and ".sqlite" not in p.name
+            )
+
+        before = files()
+        code, preview = self.lifecycle("remove", "--dry-run")
+        self.assertEqual((code, files()), (0, before))
+        self.assertEqual([i["source_id"] for i in preview["remove"]], [gone, edited, queued])
+        self.assertEqual([i["source_id"] for i in preview["keep"]], [again])
+        actions = [item["note"] and item["note"]["action"] for item in preview["remove"]]
+        self.assertEqual(actions, ["remove", "keep, you edited it", None])
+        # Without a terminal and without --yes it lists the removal and changes nothing.
+        with redirect_stderr(io.StringIO()) as shown, self.assertRaises(RequestError) as error:
+            self.lifecycle("remove")
+        self.assertEqual(error.exception.code, "telegram_remove_unconfirmed")
+        self.assertIn(gone, shown.getvalue())
+        self.assertEqual(files(), before)
+
+        with patch.object(telegram_cli.time, "time", return_value=self.now):
+            code, result = self.lifecycle("remove", "--yes")
+        self.assertEqual((code, result["removed_sources"]), (0, [gone, edited, queued]))
+        self.assertEqual(result["deleted_captures"], 5)
+        self.assertEqual([i["source_id"] for i in result["kept_sources"]], [again])
+        self.assertEqual([row["id"] for row in self.rows("sources")], [again])
+        for table in ("records", "processing_jobs", "inbox_submissions", "visuals"):
+            self.assertEqual({row["source_id"] for row in self.rows(table)}, {again}, table)
+        for table in ("decisions", "collection_members", "telegram_captures", "search_pending"):
+            self.assertEqual(self.rows(table), [], table)
+        self.assertEqual(self.found("synthetic"), 1)
+        left = {p.name for p in (self.cfg.workspace / "extractions").iterdir()}
+        self.assertEqual(left, {again})
+        self.assertFalse(paths[gone][0].exists() or paths[gone][1].exists())
+        self.assertTrue(note.read_text(encoding="utf-8").endswith("My words\n"))
+        self.assertTrue(image.exists() and paths[again][0].exists() and paths[again][1].exists())
+        # Nothing is left to remove, and Telegram cannot deliver the same messages again.
+        self.assertEqual(self.lifecycle("remove", "--yes")[1]["remove"], [])
+        self.bot.updates = [message(60, 1, text=links[0])]
+        self.run_pass()
+        self.assertEqual(len(self.rows("sources")), 1)
+
+    def test_remove_keeps_exported_sources_and_attached_resources(self):
+        link = "https://www.instagram.com/reel/SyNTh01/"
+        first, second = self.captured(link, "https://example.com/synthetic-tool")
+        with storage.database(self.cfg.database) as conn:
+            row = {"timestamp": 1, "label_values": [{"label": "URL", "value": link, "href": link}]}
+            storage.save_import(conn, ImportResult([parse_post(row)], []))
+            stamp = storage.now()
+            for key, verified in (("res-mine", "verified"), ("res-found", "unverified")):
+                conn.execute(
+                    "INSERT INTO resources(id, type, name, availability, verification, created_at, "
+                    "updated_at) VALUES (?, 'tool', ?, 'missing', ?, ?, ?)",
+                    (key, key, verified, stamp, stamp),
+                )
+                conn.execute(
+                    "INSERT INTO resource_references(resource_id, source_id, access, evidence, "
+                    "created_at) VALUES (?, ?, 'comment-dm', '[]', ?)",
+                    (key, second, stamp),
+                )
+            conn.commit()
+        code, result = self.lifecycle("remove", "--yes")
+        self.assertEqual((code, result["removed_sources"]), (0, [second]))
+        self.assertEqual([row["id"] for row in self.rows("sources")], [first])
+        self.assertEqual([row["id"] for row in self.rows("resources")], ["res-mine"])
+        self.assertEqual(self.rows("resource_references"), [])
+
+    def test_remove_leaves_unsettled_and_blocked_sources_for_a_later_run(self):
+        blocked, running = self.captured(URL, URL + "-2")
+        path, _ = self.knowledge(blocked)
+        with storage.database(self.cfg.database) as conn:
+            conn.execute(
+                "UPDATE processing_jobs SET state = 'running' WHERE source_id = ?", (running,)
+            )
+            conn.commit()
+        with patch.object(telegram_removal.shutil, "rmtree", side_effect=PermissionError):
+            code, result = self.lifecycle("remove", "--yes")
+        self.assertEqual((code, result["removed_sources"]), (1, []))
+        self.assertEqual({i["source_id"] for i in result["failed_sources"]}, {blocked, running})
+        self.assertEqual(len(self.rows("sources")), 2)
+        # The next run finishes the one whose files were in use. The uncertain job still waits.
+        code, result = self.lifecycle("remove", "--yes")
+        self.assertEqual((code, result["removed_sources"]), (1, [blocked]))
+        self.assertIn("akb queue reconcile", result["failed_sources"][0]["reason"])
+        self.assertFalse(path.exists())
+
+    def test_remove_refuses_without_the_configured_vault(self):
+        self.captured(URL)
+        self.cfg = replace(self.cfg, vault=self.root / "unplugged")
+        with self.assertRaises(RequestError) as error:
+            self.lifecycle("remove", "--yes")
+        self.assertEqual(error.exception.code, "vault_unavailable")
+        self.assertEqual(len(self.rows("sources")), 1)
 
     def test_lifecycle_cli_entry_points_work_offline_and_refuse_unknown_keys(self):
         self.bot.updates = [message(1, 1, text="synthetic lifecycle fixture")]

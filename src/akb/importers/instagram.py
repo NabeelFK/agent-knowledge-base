@@ -16,7 +16,8 @@ from akb.paths import source_key
 POST_PATH = re.compile(
     r"/(?:(?!share/)[A-Za-z0-9._]{1,30}/)?(reel|reels|p|tv)/([A-Za-z0-9_-]{1,64})/?"
 )
-SHARE_PATH = re.compile(r"/share/")
+# The code in a share link is not the post's code. Finding the post needs one request.
+SHARE_PATH = re.compile(r"/share/((?:(?:reel|p|tv)/)?[A-Za-z0-9_-]{1,64})/?")
 HOSTS = {"instagram.com", "www.instagram.com", "m.instagram.com"}
 TAG = re.compile(r"(?<![\w#])#(\w+)")
 DM_GATE = re.compile(
@@ -186,13 +187,17 @@ def parse_post(row: dict) -> dict | None:
 
 
 def merge_post(old: dict, new: dict) -> None:
+    # A source that was captured as a link has none of the fields that only an export provides.
     for key in ("original_urls", "captions_original", "captions", "hashtags", "follow_up"):
-        old[key] = distinct(old[key] + new[key])
-    for key in old["creator"]:
-        old["creator"][key] = distinct(old["creator"][key] + new["creator"][key])
+        old[key] = distinct((old.get(key) or []) + new[key])
+    creator = old.get("creator") or {}
+    old["creator"] = creator | {
+        key: distinct(creator.get(key, []) + values) for key, values in new["creator"].items()
+    }
     for key in ("original_entries", "collections"):
-        old[key].extend(item for item in new[key] if item not in old[key])
-    if old["saved_at"] is None:
+        kept = old.setdefault(key, [])
+        kept.extend(item for item in new[key] if item not in kept)
+    if old.get("saved_at") is None:
         old["saved_at"] = new["saved_at"]
     if new["kind"] == "reel":
         old["url"], old["kind"] = new["url"], new["kind"]

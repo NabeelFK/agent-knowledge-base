@@ -185,13 +185,14 @@ LINK_ATTEMPTS = 3
 
 
 def _prepare_link(config: Config, source_id: str, failures: dict[str, int]) -> tuple[str, bool]:
-    """Resolve a queued TikTok short link before its job runs. Return a code and whether to hold.
+    """Resolve a queued short or share link before its job runs. Return a code and whether to hold.
 
     A job that runs without the address records it as unresolved, and AKB never rekeys a
     source that has results. So the job waits for pacing and for a brief network outage.
     """
-    # Only an unresolved TikTok short link has this ID. Others need no lock or lookup.
-    if not source_id.startswith("tiktok-short-") or failures.get(source_id, 0) >= LINK_ATTEMPTS:
+    # Only an unresolved link has one of these IDs. Others need no lock or lookup.
+    unresolved = source_id.startswith(("tiktok-short-", "instagram-share-"))
+    if not unresolved or failures.get(source_id, 0) >= LINK_ATTEMPTS:
         return "", False
     result = acquisition.resolve_link(config, source_id)
     if result == "not_needed":

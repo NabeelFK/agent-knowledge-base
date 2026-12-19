@@ -113,7 +113,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `capture.py`, `capture_cli.py` | Capture format, folder scans and repeatable delivery into the inbox |
 | `credentials.py` | Telegram bot token and encryption key in the store of the operating system |
 | `telegram_api.py`, `telegram_sync.py`, `telegram_cli.py` | Gated Telegram client, durable update ledger and inbox holds, owner commands |
-| `telegram_crypto.py`, `telegram_privacy.py` | Encryption at rest, consent, deletion, expiry and purge |
+| `telegram_crypto.py`, `telegram_privacy.py`, `telegram_removal.py` | Encryption at rest, consent, deletion, expiry, purge and removal of what came from Telegram |
 | `discord_cli.py` | Offline legacy maintenance for the retired Discord capture |
 | `scheduler.py`, `queue_worker.py` | Job selection, cooldowns, execution, stage records and recovery |
 | `queue_watch.py`, `watch_resources.py`, `process_control.py` | Foreground monitor, resource checks and owned child processes |
