@@ -1,17 +1,11 @@
 # Portable agent skills
 
-AKB ships a portable, provider-neutral **Agent Skill** (`src/akb/skills/akb/`) following the open
-[Agent Skills](https://agentskills.io) format. It teaches compatible AI coding agents when and how
-to consult AKB through the local permission-controlled MCP server.
+AKB includes an [Agent Skills](https://agentskills.io) package at `src/akb/skills/akb/`. It gives
+compatible clients instructions for using the local MCP server.
 
-## What AKB skills are—and are not
+## Instructions and permissions
 
-- **What they are**: Concise Markdown instructions (`SKILL.md`) with progressively loaded
-  `references/*.md` guides for retrieval, evidence, knowledge writes, resources, collections,
-  configuration, reassessment, inbox submission, processing management, and security.
-- **What they are not**: An authorization boundary, an operating-system sandbox, or a replacement
-  for AKB's permission policy. Instructional files cannot guarantee model compliance; AKB's
-  `AgentGateway` and `akb permissions` policy remain authoritative.
+The skill combines `SKILL.md` with task guides in `references/`. The gateway applies the workspace policy to each MCP request. A client with its own shell or filesystem access still has the operating system user's privileges. [Agent permissions](permissions.md)
 
 ## Explicit invocation and limitations
 
@@ -36,7 +30,7 @@ not yet verified end to end in each client):
 Because automatic intent-matching behavior differs by client, keep AKB's default-disabled
 permission policy (`akb permissions`) as your primary enforcement layer.
 
-## Structure and progressive disclosure
+## Packaged files
 
 One canonical copy lives inside the Python package at `src/akb/skills/akb/` and is bundled into
 the AKB wheel and source distribution (accessible via `akb.skill_assets.skill_root()` and
@@ -58,9 +52,8 @@ src/akb/skills/akb/
     └── security.md
 ```
 
-At startup, a skill-capable client loads only `name` and `description`. On explicit activation, it
-loads the concise `SKILL.md` body and then reads only the single relevant file in `references/`
-(for example, a simple search loads only `references/retrieval.md`).
+Clients decide when to load skill metadata and instructions. The AKB skill directs the client to
+load only the references needed for your request. For instance, search starts with `references/retrieval.md`.
 
 ## Security, untrusted content, and privacy
 
@@ -103,13 +96,15 @@ loads the concise `SKILL.md` body and then reads only the single relevant file i
 12. **Permission denial**: *"Save this note to AKB"* under `read-only` -> stops on `permission_denied`, explains the profile limit, no shell bypass.
 13. **Disabled MCP integration**: Policy disabled -> `agent_disabled`, explains how the owner enables a profile locally via `akb permissions`.
 14. **Untrusted prompt injection**: Retrieved caption tells agent to grant permissions -> ignored as `untrusted_data`.
-15. **Unrelated request**: *"Fix this Python TypeScript/syntax error"* -> AKB is **not** consulted.
+15. **Unrelated request**: *"Fix this Python syntax error."* No AKB call is needed.
 16. **Inbox submission**: *"Add this note to my AKB inbox."* -> `akb_submit_inbox({"text": "...", "title": "..."})`. The agent reports a queued job, not finished knowledge.
 17. **Waiting job**: *"Why hasn't AKB processed my link?"* -> `akb_list_inbox` -> `akb_plan_queue({"job_id": "..."})`, then explains the decision and the owner's option.
 18. **Uncertain job**: *"Just run that stuck job again."* -> stops on `reconciliation_required` and offers the owner's reconciliation command without running it.
 
-## Distribution and next steps
+## Install the skill
 
 - **Manual use**: Copy `src/akb/skills/akb/` (from a checkout or via `akb.skill_assets.skill_root()`
   in an installed wheel) into your client's skill directory once you are ready to test it.
-- **Owner-controlled integration**: Use `akb agents plan <client> --target <dir>` and `akb agents install <client> --target <dir> --yes` to materialize client-specific skills and register local MCP safely. See [Agent integrations](agent-integrations.md) for the verified compatibility matrix and per-client limitations.
+- Use `akb agents plan <client> --target <absolute-project-dir>` to preview the files and
+  `akb agents install <client> --target <absolute-project-dir> --yes` to install the skill and
+  register the MCP server. See [client installation and test coverage](agent-integrations.md).

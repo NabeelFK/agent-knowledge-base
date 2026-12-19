@@ -9,7 +9,7 @@ Preserve provenance and distinguish raw evidence from extracted summaries or you
 - `akb_list_visuals` (`source_id`, optional `limit`, `offset`)
 - `akb_get_visual` (`visual_id`, optional `image` boolean)
 
-## Evidence-backed answers
+## Cite the evidence
 
 Distinguish clearly between:
 

@@ -40,7 +40,7 @@ A cut JSON object cannot be parsed, and an attachment carries its checksum. AKB 
 
 Files were chosen over a network receiver, because a folder needs no open port, pairing or firewall rule, and files wait there while AKB is not running. The format does not depend on the folder, so another transport can deliver the same object.
 
-The folder is meant for local programs. Capture from a phone or another computer works through a Telegram bot that the user creates and controls. It is optional, experimental and off by default. [Format, security and plans](capture.md)
+Local programs write to the capture folder. Capture from a phone or another computer uses a Telegram bot that the user creates and controls. Telegram capture is experimental and starts disabled. [Capture format and access controls](capture.md)
 
 The owner-only `telegram.enabled` setting gates every token read and Telegram request, and the transport tests use simulated responses. `telegram_sync.py` records each page of updates and the next offset in one transaction before acknowledging it, and checks the private sender and chat. It submits links through `capture.submit`, like local capture, and puts other accepted parts on an encrypted compliance hold in the inbox. `telegram_crypto.py` encrypts held content and delivery records. `telegram_privacy.py` handles consent, deletion, expiry and purge. The monitor runs at most one Telegram pass at a time alongside local queue work. [Telegram capture](telegram.md)
 
@@ -153,8 +153,8 @@ Reassessment planning, collection inspection, collection edits, deletion, and re
 
 ## Design rules
 
-- Every published excerpt is an exact span of the stored evidence. Prompts, code and URLs are never generated.
-- Relevance is decided before any media retrieval. Uncertain sources never trigger a download.
+- Supporting excerpts are exact spans of stored evidence. Generated summaries are stored separately with their evidence references. Prompt, code and URL artifacts come from the source material.
+- AKB checks available caption evidence before acquiring media. A supported video with no caption can be acquired under explicit download permission to obtain evidence for relevance.
 - On-screen text and visual observations stay separate and marked for review.
 - Originals, user-written text and user decisions are never overwritten or deleted. Replaced records are archived.
 - Availability, acquisition and verification are separate. Only the user can mark a resource as verified.
@@ -162,10 +162,10 @@ Reassessment planning, collection inspection, collection edits, deletion, and re
 
 ## Agent authorization
 
-Trusted host setup holds a workspace-bound policy and gives the optional local stdio MCP server (`akb mcp` / `akb-mcp`) only `AgentGateway`. Each call checks the operation inventory, policy, argument allowlist, resource limits and applicable approval before service dispatch. The separate in-process approval issuer and administrative commands stay outside MCP tool dispatch, and approval-dependent operations remain omitted until a trusted client approval workflow is verified.
+The local stdio MCP server (`akb mcp` or `akb-mcp`) receives only `AgentGateway`. Each call checks the workspace policy, operation inventory, allowed arguments, resource limits and approval requirements before dispatch. Administration and the approval issuer stay outside MCP. Approval-dependent operations remain unavailable until a trusted client approval workflow is verified.
 
 Schema 12 stores scoped agent requests in `agent_execution_grants`. The gateway records one job, expiry and originating policy/configuration binding. The MCP host wakes the existing local queue worker after the policy lock is released. Claim and attempt completion update the request atomically with the job. The lease fence rechecks the grant at execution boundaries. A download consumes its separate URL-bound allowance before the worker records dispatch intent. Uncertain dispatches follow the existing owner reconciliation path. The regular monitor skips reserved jobs. The owner can take over a waiting job by naming it explicitly.
 
-Inbox and queue operations are defined once in `queue_contracts.py`. That definition produces the operation inventory entry, the MCP tool and the argument validation that the gateway applies to every caller. The adapters use the same services as the CLI. Conditions that an agent cannot override run as a guard inside the transaction that makes the change. Running jobs is deliberately not among these operations, because a synchronous tool call would hold the policy lock for the whole run.
+Inbox and queue operations share their definitions in `queue_contracts.py`. These definitions supply the operation inventory, MCP tool and gateway argument checks. The adapters use the same services as the CLI. Conditions that an agent cannot override are checked in the transaction that changes the job. Scoped execution records an asynchronous request so the worker can run after the policy lock is released.
 
 [Permissions and verification boundaries](permissions.md) | [Local MCP server](mcp.md) | [Portable agent skills](agent-skills.md) | [Agent integrations](agent-integrations.md)

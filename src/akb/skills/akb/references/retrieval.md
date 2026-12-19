@@ -7,7 +7,7 @@ Retrieve the minimum necessary context and stop once you have enough grounded ma
 ## Available MCP tools
 
 - `akb_search` (`query`, `collection`, `kind`, `relevance`, `category`, `tag`, `visuals`,
-  `mode`, `limit`, `offset`)
+  `mode`, `scope`, `limit`, `offset`)
 - `akb_find_related` (`id`, `kind`, `collection`, `limit`, `offset`)
 - `akb_get_knowledge` (`source_id`)
 - `akb_list_sources` (`status`, `relevance`, `platform`, `eligible`, `limit`, `offset`)
@@ -45,11 +45,14 @@ Retrieve the minimum necessary context and stop once you have enough grounded ma
 
 ## Relevance scope
 
-- Default search returns completed knowledge matching current effective relevance.
+- By default, `effective` follows the current relevance decision. The owner can set
+  `search.scope` to `completed` to include completed records marked irrelevant or sent to review.
+  For an individual search, use the `scope` argument when the user requests a different scope.
+  Collection and explicit relevance filters still apply. Incomplete records are excluded from
+  `completed` scope.
 - Distinguish completed relevant knowledge, completed irrelevant knowledge, unassessed/unknown
   sources, incomplete sources, manual relevance overrides, and automated decisions.
 - Use explicit `relevance` filters only when appropriate to the user's request.
 - Do not change relevance decisions (`akb_set_relevance`) or run reassessment merely to get more
   search hits.
-- Do not claim a persistent all-completed-knowledge search preference exists yet.
 - If no relevant knowledge is found, report that clearly rather than inventing AKB citations.

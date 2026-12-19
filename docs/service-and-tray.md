@@ -1,8 +1,8 @@
-# Startup Service and Lightweight System Tray Utility
+# Login startup and system tray
 
-AKB always remains **CLI-first, MCP-ready, and fully usable headless**. Neither login startup nor the system tray / menu bar utility is required. Both are optional, lightweight layers over AKB's existing Phase 8.4 queue monitor.
+Run the queue yourself, start the monitor when you need it, or register it to start when you sign in. The tray and menu bar show status and controls for the same monitor.
 
-## Optional execution at user login (`akb service`)
+## Run the monitor at login
 
 Ordinary installation (`scripts/setup.ps1`, `scripts/setup.sh`, `pip install`) never registers a login service. You choose one of three operating modes:
 
@@ -14,8 +14,8 @@ Ordinary installation (`scripts/setup.ps1`, `scripts/setup.sh`, `pip install`) n
 
 - **User-level only:** Uses no administrator privileges or elevation (`LeastPrivilege` on Windows, `~/Library/LaunchAgents` on macOS, `~/.config/systemd/user` on Linux). Starts only after you sign in on a running computer.
 - **Workspace-bound & single-monitor safe:** Every registration is scoped to one resolved `--config` and `--workspace` (`akb-monitor-<12-hex>`) and enforces the existing `watch.lock` single-monitor lock.
-- **Bounded restarts & graceful stop:** Automatic restarts on failure are bounded (at most 3 attempts with backoff), and `akb service stop` signals a cooperative drain (`watch.stop`) so in-progress checkpoints are preserved cleanly.
-- **Local-first with optional bounded external opt-in:** Reuses `akb queue watch` (`unattended=True`). By default, background monitoring runs local-only inference and never makes external calls. Cloud (`fully_external`) and `hybrid` users may explicitly opt in via owner-only `providers.allow_unattended_external = true` (with configurable `providers.unattended_max_requests_per_day`, recommended default `50`, and hourly failure circuit breaker `providers.unattended_max_failures_per_hour`, default `3`). Experimental CLI providers (`codex-cli`, `antigravity-cli`) remain permanently excluded from unattended execution, external images remain separately gated (`providers.allow_external_images`), and you can revoke unattended external authorization at any time with `akb config set providers.allow_unattended_external false`. **Note:** The daily request allowance bounds dispatch count only and is not a guaranteed monetary spending limit. Media downloads remain off unless you explicitly enable `media.automatic_download`.
+- **Restart and stop.** Restart limits depend on the platform. `akb service stop` puts a stop request in `watch.stop` so the monitor can preserve work already checkpointed.
+- **Inference and downloads.** The monitor uses local inference by default. To permit unattended inference on approved external routes, set `providers.allow_unattended_external = true`. The daily dispatch limit defaults to 50 and the hourly failure threshold to 3. External images need separate consent and experimental CLI providers require a supervised run. To revoke unattended inference, set `providers.allow_unattended_external` to `false`. Dispatch limits count requests and cannot cap a bill. Login startup media downloads use the separate `media.automatic_download` setting. [Provider settings](providers.md)
 - **Privacy-safe rotating logs:** Status events (timestamps, monitor state, aggregate counts, reason codes) are written to `<workspace>/logs/monitor.log` with bounded rotation (`service.log_max_bytes`, `service.log_backups`). Tokens, message plaintext, source content, and URLs are never logged.
 - **Owner-only control:** All `service.*` operations are direct CLI only (`agent=False`); AI agents cannot install, uninstall, start, stop, or alter login services through MCP.
 - **Safe uninstall:** `akb service uninstall` removes only the OS registration and leaves your database, knowledge records, config file, and Obsidian vault completely untouched.
@@ -51,9 +51,9 @@ akb --config config.toml service uninstall
 
 | OS | Mechanism | Status | Manual alternative |
 | --- | --- | --- | --- |
-| Windows | User-level Task Scheduler logon task (`\AKB\akb-monitor-<id>`) | Implemented; live task verification scheduled for Phase 13 | Run `akb --config config.toml queue watch` in a terminal or create a user logon task invoking `akb service run` |
-| macOS | LaunchAgent (`~/Library/LaunchAgents/io.akb.akb-monitor-<id>.plist`) | Implemented; live macOS verification scheduled for Phase 13 | Run `akb --config config.toml queue watch` or load the generated plist manually with `launchctl bootstrap` |
-| Linux | systemd user unit (`~/.config/systemd/user/akb-monitor-<id>.service`) | Implemented; live systemd verification scheduled for Phase 13 | Run `akb --config config.toml queue watch` or enable the unit manually with `systemctl --user enable --now` |
+| Windows | User-level Task Scheduler logon task (`\AKB\akb-monitor-<id>`) | Live task verification pending | Run `akb --config config.toml queue watch` in a terminal or create a user logon task invoking `akb service run` |
+| macOS | LaunchAgent (`~/Library/LaunchAgents/io.akb.akb-monitor-<id>.plist`) | Live LaunchAgent verification pending | Run `akb --config config.toml queue watch` or load the generated plist manually with `launchctl bootstrap` |
+| Linux | systemd user unit (`~/.config/systemd/user/akb-monitor-<id>.service`) | Live systemd verification pending | Run `akb --config config.toml queue watch` or enable the unit manually with `systemctl --user enable --now` |
 
 Configure optional vault note writing and log rotation in `config.toml`:
 
@@ -64,27 +64,27 @@ log_max_bytes = 1048576
 log_backups = 3
 ```
 
-## Lightweight system tray / menu bar utility (`akb tray` / `akb-tray`)
+## System tray and menu bar
 
-The tray utility is a minimal status indicator and control menu — never a full desktop application or heavy GUI framework.
+The AKB icon in the tray or menu bar opens a status and control menu.
 
 ### Capabilities
 
-- **Running status:** Running, paused, or stopped (plus active processing stage when busy), reflected by a simple green / amber / gray status indicator.
+- The dot on the AKB icon is green while running, amber when paused or attention is needed, and gray when stopped. The menu also shows the active processing stage when busy.
 - **Telegram connection status:** Disabled, not configured, consent required, not paired, paired (idle), connected (polling), cooldown, or issue — read without touching OS credentials.
 - **External AI authorization & request allowance:** Shows whether unattended external processing is active and the remaining daily request allowance (`remaining/limit reqs left`), or `Local-only monitor (manual external)` when off. Turns amber and notifies (if notifications are enabled) if the daily request allowance or hourly failure limit is reached.
 - **Queue activity:** Live aggregate counts (queued, running, blocked, completed).
 - **Pause / resume processing:** Toggles `watch.pause` cleanly so a running monitor stops claiming new jobs without killing work in progress.
 - **Start / stop monitor:** Starts a detached local monitor or requests a graceful stop.
-- **Optional desktop notifications:** Off by default (`tray.notifications = false`). When toggled on, shows privacy-safe aggregate alerts (jobs completed, items needing owner attention, Telegram cooldown/error, monitor paused/stopped) without displaying source content, titles, or tokens.
+- **Desktop notifications.** When enabled with `tray.notifications`, alerts show counts and states for jobs, Telegram and the monitor. They omit source content, titles and tokens. Notifications start disabled.
 - **Startup at login toggle:** Installs or uninstalls the user-level login service for the current workspace.
 
-### Platform backends and zero-dependency core
+### Platform requirements
 
 - **Windows:** Uses a built-in Python standard-library Win32 `ctypes` tray backend with **zero extra dependencies**.
-- **macOS menu bar & Linux system tray:** Lazy-imports the optional `[tray]` extra (`pystray` + `Pillow`):
+- **macOS and Linux:** Install the `tray` extra, which supplies pystray and Pillow. From the repository checkout, in AKB's Python environment:
   ```text
-  pip install "agent-knowledge-base[tray]"
+  python -m pip install ".[tray]"
   ```
 - **Headless / CLI status (all OSes, zero GUI dependencies):**
   ```text

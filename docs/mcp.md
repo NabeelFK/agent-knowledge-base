@@ -1,21 +1,13 @@
 # Local MCP server
 
-AKB provides an optional, local, permission-controlled Model Context Protocol (MCP) server over stdio. It lets compatible AI coding agents consult and manage your knowledge base only when permitted by your local authorization policy.
+Use AKB's local MCP server to let a compatible client read or manage a workspace within its permission policy. The core CLI works without MCP.
 
-Core AKB requires no runtime dependencies and works without MCP.
+## Install MCP support
 
-## Optional installation
-
-Install the optional `[mcp]` extra into your Python 3.11+ environment:
+From the repository checkout, install the `mcp` extra in AKB's Python 3.11+ environment:
 
 ```text
-pip install "agent-knowledge-base[mcp]"
-```
-
-From a local checkout:
-
-```text
-pip install -e ".[mcp]"
+python -m pip install ".[mcp]"
 ```
 
 Ordinary CLI commands never import the MCP SDK. If you run `akb mcp` or `akb-mcp` without the extra installed, AKB prints an installation message to standard error and exits non-zero without writing to standard output.
@@ -97,7 +89,7 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 - If a permission is revoked during a running session, a client with a stale tool list is still denied immediately (`permission_denied`).
 - Because policy changes happen out-of-band via `akb permissions`, the server does not watch the filesystem or emit `notifications/tools/list_changed`. Clients may need to refresh tools or reconnect to discover newly granted capabilities.
 
-### Exposed MCP tools (59 tools across 58 agent operations)
+### MCP tools by task
 
 | Category | MCP tools |
 | --- | --- |
@@ -155,7 +147,7 @@ Error categories separate the next step: `owner_action` (for example `reconcilia
 ## Approval-dependent and direct-CLI-only operations
 
 - **Collection deletion (`collections.delete`) is unavailable through MCP.** Although AKB has in-process `TrustedApprovals` primitives, MCP elicitation and client confirmation dialogs do not independently prove trusted human authorization across clients. `TrustedApprovals.approve()` is never exposed as an MCP tool, and agent-supplied flags such as `approved: true` are rejected.
-- **Direct-CLI-only operations (35 operations)** include bulk export ingestion, network source resolution and acquisition, index rebuild and sync, cleanup, job execution and reconciliation, monitor control, sensitive configuration, credential and model administration, and Telegram administration. Telegram compliance holds are omitted from agent inbox results. Use `akb permissions list` for the complete catalog.
+- Owner commands include bulk import, short-link resolution, public metadata fetches, index rebuild and sync, cleanup, batch or external job execution, reconciliation, monitor control, sensitive configuration, credential and model administration, and Telegram administration. Scoped local processing and one-job video acquisition use the separate grants above. Telegram holds are omitted from agent inbox results. Use `akb permissions list` for the current catalog.
 
 ## Security, privacy, and explicit invocation limitations
 
@@ -166,7 +158,7 @@ Error categories separate the next step: `owner_action` (for example `reconcilia
 
 ## Troubleshooting
 
-- **`Optional MCP support is not installed`**: Install `agent-knowledge-base[mcp]` in the Python environment launching the server.
+- **`Optional MCP support is not installed`**: Install the `mcp` extra in the Python environment launching the server as shown above.
 - **`agent_disabled` or empty tool list**: Run `akb --config <file> permissions show --json` and enable a profile (`read-only`, `knowledge-editor`, or `custom`).
 - **`invalid_policy` or `resource_outside_scope`**: Run `akb --config <file> permissions validate --json`. If the workspace directory moved, run `permissions reset --yes` and re-apply your profile and approved import paths.
 - **Protocol parse errors in a client**: Ensure the client invokes `akb-mcp` or `akb mcp` directly without shell wrappers that print banners to stdout.

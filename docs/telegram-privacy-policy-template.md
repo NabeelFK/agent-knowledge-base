@@ -18,7 +18,7 @@ Last updated: [date]
 
 This bot is run by [your name], the operator. It is a private capture bot that saves
 links, notes and files into my personal knowledge base. It uses Agent Knowledge Base
-(AKB), open-source software that I run on my own computer. The AKB developers do not
+(AKB), which I run on my own computer. The AKB developers do not
 operate this bot and receive no data from it.
 
 Privacy contact: [an email address or other contact that works without this bot].
@@ -51,7 +51,7 @@ After withdrawal, no new messages are saved.
 
 ## Where it is stored and who can access it
 
-Captures are stored on [my personal computer] in [country]. Their content is encrypted
+Held captures are stored on [my personal computer] in [country]. Their content is encrypted
 at rest with AES-256-GCM. The encryption key is kept separately in [Windows Credential
 Manager / the macOS Keychain / the Linux Secret Service], apart from the bot token.
 Some operational information stays unencrypted: the authorized account ID, the consent
@@ -63,18 +63,19 @@ also stores the messages under its own privacy policy: https://telegram.org/priv
 
 ## AI and other processing
 
-Links sent to this bot are saved as sources in my knowledge base. My software may
+Links sent to this bot are saved in plain text as sources in my knowledge base. My software may
 download the linked content directly from its original publisher and process that copy,
 including AI relevance decisions and summaries, search indexing and notes. Text and files
 sent directly to the bot are kept on hold. They are not processed by AI, indexed,
-published or used to train models. If this changes, I will update this policy and ask
+published or used to train models. Publisher content is processed [on my computer only / by the listed external providers, with the selected text or images sent to them]. If this changes, I will update this policy and ask
 for consent again first.
 
 ## Retention
 
-Captures are deleted automatically seven days after the message was sent, within the
+Held captures expire seven days after the message was sent, within the
 following hour once the software next runs. Short-lived deletion fingerprints, which
 prevent a deleted message from being saved again, are kept for up to 48 hours.
+Released links and any resulting source records follow [retention period and deletion procedure].
 Backups: [the workspace is excluded from backups / backups are kept for [period] and
 then deleted].
 

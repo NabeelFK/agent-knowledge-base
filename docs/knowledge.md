@@ -1,6 +1,6 @@
 # Managing knowledge
 
-This guide covers everything after a source is stored: importing your own material, tracking resources, correcting decisions, keeping useful frames and freeing disk space. None of these commands needs a model, an API key or the network, except `akb extract`.
+Use these commands to add your own material, organize sources, track resources, correct decisions and free disk space. Imports, collection edits and reassessment previews work offline. Extraction and reassessment runs need a configured model.
 
 Changes to the vault are opt-in. Add `--write-note` where available, or run `akb sync --write-note` to update notes and generated indexes.
 
@@ -62,7 +62,7 @@ akb add --url https://github.com/owner/project --type repository
 
 | Input | Accepted |
 | --- | --- |
-| `--file` | `.md`, `.markdown`, `.txt`, `.prompt` as UTF-8 up to 512 KiB, and `.png`, `.jpg`, `.jpeg`, `.webp` up to 32 MiB |
+| `--file` | UTF-8 `.md`, `.markdown`, `.txt`, `.prompt`, `.rst`, `.org`, and `.csv` up to 512 KiB. PNG, JPEG and WebP images up to 32 MiB |
 | `--text` | UTF-8 text up to 512 KiB |
 | `--url` | `http` or `https` without embedded credentials |
 
@@ -180,9 +180,9 @@ Generated content sits between `%% akb:begin %%` and `%% akb:end … %%`. Obsidi
 - If you edit the properties, AKB keeps yours and still updates the body.
 - A new note is named after its title, such as `Fast menu animations.md`. If that name is taken, AKB adds a number. The `source_id` property identifies the note.
 - Move or rename a note freely. AKB finds it by its source ID. Existing notes keep their names.
-- Notes created before these markers existed are never modified. To get a current version, move the old note out of the vault and run `akb sync --write-note`.
+- Automatic updates leave notes created before these markers existed in place. Preview the guided migration with `akb setup migrate-notes --dry-run`. [Migrating older notes](setup-wizard.md#guided-migration-for-legacy-pre-marker-obsidian-notes)
 
-AKB never deletes a note.
+Routine note updates and workspace cleanup leave notes in place. The separately confirmed [Telegram removal command](telegram.md#remove-everything-that-came-from-telegram) can remove untouched generated notes for sources added only through Telegram.
 
 ## Free disk space
 

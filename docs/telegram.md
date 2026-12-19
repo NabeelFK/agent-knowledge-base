@@ -10,7 +10,7 @@ The Telegram app does not show the numeric ID. Send your bot a message, then run
 
 Before connecting, read `akb telegram notice` and the bot operator's privacy policy. If you agree, record your consent with `akb telegram consent --accept-policy telegram-v3`. The receiver requires consent for the configured account and current notice. New consent only covers newly sent messages. Earlier pairings require explicit consent before reconnecting.
 
-Telegram capture stores held content only in encrypted form and needs the optional encryption library: `pip install "agent-knowledge-base[telegram]"`. Core AKB works without it. Create the workspace encryption key with `akb telegram key init`, then make a passphrase-protected recovery export with `akb telegram key export --file <path outside the workspace>`. Setup and sync refuse to run without the library, without a matching key, or while unencrypted Telegram data from an earlier version remains. There is no plaintext fallback. See [encryption and key recovery](telegram-privacy.md#at-rest-encryption).
+Telegram capture requires the `telegram` extra for encrypted local storage. From the checkout, run `python -m pip install ".[telegram]"` in AKB's Python environment. Create the workspace encryption key with `akb telegram key init`, then make a passphrase-protected recovery export with `akb telegram key export --file <path outside the workspace>`. Setup and sync require the library and a matching key. They also refuse to run while unencrypted Telegram data from an earlier version remains. See [encryption and key recovery](telegram-privacy.md#at-rest-encryption).
 
 | Command | Purpose |
 | --- | --- |

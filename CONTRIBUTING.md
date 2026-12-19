@@ -1,15 +1,17 @@
 # Contributing
 
-Use `scripts/setup.ps1 -Dev` or `sh scripts/setup.sh --dev` to provision the local developer environment. Run the checks from that environment.
+From the checkout, run `.\scripts\setup.ps1 -Dev` in PowerShell or `sh scripts/setup.sh --dev` in a POSIX shell. Use Python 3.13 for local development. Activate the resulting environment before running these commands, or use its Python executable directly.
 
 ```sh
 python -m ruff check .
-python -m ruff format .
+python -m ruff format --check .
 python -m unittest discover -s tests -v
 akb doctor
 ```
 
 The standard-library unit tests use synthetic JSON, temporary databases, and mocks for external commands and network. CI checks formatting, lint, and the unit suite on Ubuntu and Windows without media tools.
+
+For a focused change, run the tests for the affected behavior. Use the full local suite for substantial implementation changes. For documentation changes, check links and verify changed commands against the CLI. See [engineering and validation instructions](AGENTS.md).
 
 The generated-media integration suite is opt-in and works offline. It tests FFmpeg and FFprobe on a generated video. An optional path to a previously verified English Whisper model enables the transcription case.
 

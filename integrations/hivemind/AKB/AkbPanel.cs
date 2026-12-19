@@ -69,12 +69,12 @@ public sealed class AkbPanel : UserControl, IDisposable
     private Button _loadMoreBtn = null!;
     private TextBlock _searchMetaText = null!;
     private StackPanel _searchResultsPanel = null!;
-    private StackPanel _detailPanel = null!;
+    private Expander? _expandedNote;
+    private CancellationTokenSource? _noteRequest;
+    private CancellationTokenSource? _searchRequest;
     private readonly List<AkbSearchHit> _loadedNotes = [];
     private int? _nextKnowledgeOffset;
     private int _totalKnowledgeCount;
-    private string _activeQuery = string.Empty;
-    private string _activeCollection = string.Empty;
     private int _knowledgeRequestSeq;
 
     // Collections & Resources controls
@@ -140,7 +140,7 @@ public sealed class AkbPanel : UserControl, IDisposable
             CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
             Margin = new Thickness(0, 0, 12, 0),
-            Child = AkbTheme.CreateIcon(AkbIcons.Book, 18, AkbTheme.Accent),
+            Child = AkbTheme.CreateIcon(AkbIcons.Brand, 18, AkbTheme.Accent, filled: true),
         };
         brandBadge.SetResourceReference(Border.BackgroundProperty, AkbTheme.Selected);
         brandBadge.SetResourceReference(Border.BorderBrushProperty, AkbTheme.Accent);
@@ -231,6 +231,12 @@ public sealed class AkbPanel : UserControl, IDisposable
     private void SelectTab(string tabKey, bool triggerLoad = true)
     {
         if (!_views.TryGetValue(tabKey, out var view)) return;
+        if (_activeTab == "knowledge" && tabKey != "knowledge")
+        {
+            ++_knowledgeRequestSeq;
+            _searchRequest?.Cancel();
+            CollapseKnowledgeNote();
+        }
         _activeTab = tabKey;
         _viewHost.Content = view;
         HideToast();
@@ -968,14 +974,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                 _ = LoadKnowledgeAsync(reset: true);
             }
         };
-        _searchBox.TextChanged += (_, _) =>
-        {
-            UpdateClearButtonState();
-            if (string.IsNullOrWhiteSpace(_searchBox.Text) && !string.IsNullOrEmpty(_activeQuery))
-            {
-                _ = LoadKnowledgeAsync(reset: true);
-            }
-        };
+        _searchBox.TextChanged += (_, _) => ScheduleKnowledgeSearch();
         searchRow.Children.Add(searchInput);
         searchBody.Children.Add(searchRow);
 
@@ -992,10 +991,7 @@ public sealed class AkbPanel : UserControl, IDisposable
             mode =>
             {
                 _searchMode = mode;
-                if (!string.IsNullOrWhiteSpace(_searchBox.Text))
-                {
-                    _ = LoadKnowledgeAsync(reset: true);
-                }
+                _ = LoadKnowledgeAsync(reset: true);
             },
             out _setSearchModeUi);
         modeBar.Margin = new Thickness(0, 4, 0, 0);
@@ -1014,14 +1010,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                 _ = LoadKnowledgeAsync(reset: true);
             }
         };
-        _searchCollectionBox.TextChanged += (_, _) =>
-        {
-            UpdateClearButtonState();
-            if (string.IsNullOrWhiteSpace(_searchCollectionBox.Text) && !string.IsNullOrEmpty(_activeCollection))
-            {
-                _ = LoadKnowledgeAsync(reset: true);
-            }
-        };
+        _searchCollectionBox.TextChanged += (_, _) => ScheduleKnowledgeSearch();
         colGroup.Children.Add(colInput);
 
         filterRow.Children.Add(modeGroup);
@@ -1047,14 +1036,6 @@ public sealed class AkbPanel : UserControl, IDisposable
         resultsStack.Children.Add(_loadMoreBtn);
         stack.Children.Add(resultsStack);
 
-        _detailPanel = new StackPanel();
-        var detailCard = AkbTheme.CreateCard(_detailPanel);
-        _detailPanel.Children.Add(AkbTheme.CreateEmptyState(
-            AkbIcons.Book,
-            "Select a note",
-            "Pick a note above to read its summary and quotes."));
-        stack.Children.Add(detailCard);
-
         return stack;
     }
 
@@ -1067,58 +1048,67 @@ public sealed class AkbPanel : UserControl, IDisposable
 
     private void ClearKnowledgeFilters()
     {
-        _activeQuery = string.Empty;
-        _activeCollection = string.Empty;
         _searchBox.Text = string.Empty;
         _searchCollectionBox.Text = string.Empty;
         UpdateClearButtonState();
         _ = LoadKnowledgeAsync(reset: true);
     }
 
+    private void ScheduleKnowledgeSearch()
+    {
+        UpdateClearButtonState();
+        if (_activeTab == "knowledge")
+        {
+            _ = LoadKnowledgeAsync(reset: true, debounce: true);
+        }
+    }
+
     private Task RefreshKnowledgeOnOpenAsync() => LoadKnowledgeAsync(reset: true);
 
-    private async Task LoadKnowledgeAsync(bool reset)
+    private async Task LoadKnowledgeAsync(bool reset, bool debounce = false)
     {
-        if (_disposed) return;
-
-        var seq = ++_knowledgeRequestSeq;
-        var query = (_searchBox.Text ?? string.Empty).Trim();
-        var collection = (_searchCollectionBox.Text ?? string.Empty).Trim();
-        var mode = _searchMode;
-        var offset = reset ? 0 : (_nextKnowledgeOffset ?? 0);
-
-        if (!reset && _nextKnowledgeOffset is null)
+        if (_disposed || (!reset && (_searchRequest is not null || _nextKnowledgeOffset is null)))
         {
             return;
         }
 
-        await Dispatcher.InvokeAsync(() =>
+        var seq = ++_knowledgeRequestSeq;
+        _searchRequest?.Cancel();
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _searchRequest = request;
+
+        var query = _searchBox.Text.Trim();
+        var collection = _searchCollectionBox.Text.Trim();
+        var mode = _searchMode;
+        var offset = reset ? 0 : _nextKnowledgeOffset!.Value;
+
+        if (reset)
         {
-            if (_disposed || seq != _knowledgeRequestSeq) return;
-            _activeQuery = query;
-            _activeCollection = collection;
-            UpdateClearButtonState();
-            if (reset)
-            {
-                _loadMoreBtn.Visibility = Visibility.Collapsed;
-                _searchMetaText.Text = string.IsNullOrEmpty(query) ? "Loading notes..." : "Searching...";
-            }
-            else
-            {
-                _loadMoreBtn.IsEnabled = false;
-                _loadMoreBtn.Content = "Loading...";
-            }
-        });
+            _nextKnowledgeOffset = null;
+            _loadMoreBtn.Visibility = Visibility.Collapsed;
+            _searchMetaText.Text = query.Length == 0 ? "Loading notes..." : "Searching...";
+        }
+        else
+        {
+            _loadMoreBtn.IsEnabled = false;
+            _loadMoreBtn.Content = "Loading...";
+        }
 
         try
         {
+            if (debounce)
+            {
+                var delay = query.Length == 0 || mode == "keyword" ? 200 : 500;
+                await Task.Delay(delay, request.Token);
+            }
+
             var res = await _client.SearchAsync(
                 query,
                 mode,
                 collection,
                 KnowledgePageSize,
                 offset,
-                _lifetimeCts.Token).ConfigureAwait(false);
+                request.Token);
 
             await Dispatcher.InvokeAsync(() =>
             {
@@ -1130,6 +1120,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                 {
                     if (reset)
                     {
+                        CollapseKnowledgeNote();
                         _loadedNotes.Clear();
                         _nextKnowledgeOffset = null;
                         _totalKnowledgeCount = 0;
@@ -1161,6 +1152,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                 var page = AkbJsonParsers.ParseSearchPage(res.Stdout);
                 if (reset)
                 {
+                    CollapseKnowledgeNote();
                     _loadedNotes.Clear();
                     _searchResultsPanel.Children.Clear();
                 }
@@ -1218,22 +1210,21 @@ public sealed class AkbPanel : UserControl, IDisposable
                     : Visibility.Collapsed;
             });
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
-            // Clean shutdown.
+        }
+        finally
+        {
+            if (ReferenceEquals(_searchRequest, request))
+            {
+                _searchRequest = null;
+            }
         }
     }
 
     private Border BuildKnowledgeResultCard(AkbSearchHit hit)
     {
-        var cardBody = new StackPanel();
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
-        var sid = hit.SourceId;
-        var openBtn = AkbTheme.CreateButton("Open note", (_, _) => _ = LoadKnowledgeDetailAsync(sid), primary: false);
-        openBtn.Margin = new Thickness(8, 0, 0, 0);
-        DockPanel.SetDock(openBtn, Dock.Right);
-        header.Children.Add(openBtn);
-
+        var header = new StackPanel();
         var title = new TextBlock
         {
             Text = hit.Title,
@@ -1244,46 +1235,79 @@ public sealed class AkbPanel : UserControl, IDisposable
         };
         title.SetResourceReference(TextBlock.ForegroundProperty, AkbTheme.Ink);
         header.Children.Add(title);
-        cardBody.Children.Add(header);
 
-        var metaBadges = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
+        var metaBadges = new WrapPanel { Margin = new Thickness(0, 5, 0, 5) };
         metaBadges.Children.Add(AkbTheme.CreateChip(hit.Category, AkbTheme.Accent));
         metaBadges.Children.Add(AkbTheme.CreateChip(hit.Platform));
         if (!string.IsNullOrWhiteSpace(hit.SavedOn))
         {
             metaBadges.Children.Add(AkbTheme.CreateChip(hit.SavedOn));
         }
-        cardBody.Children.Add(metaBadges);
+        header.Children.Add(metaBadges);
 
         if (!string.IsNullOrWhiteSpace(hit.Snippet))
         {
-            cardBody.Children.Add(AkbTheme.CreateBody(hit.Snippet, muted: true, size: 12));
+            header.Children.Add(AkbTheme.CreateBody(hit.Snippet, muted: true, size: 12));
         }
 
-        var card = AkbTheme.CreateCard(cardBody, new Thickness(16, 12, 16, 12), AkbTheme.Surface, radius: 14);
+        var detailPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var expander = new Expander
+        {
+            Header = header,
+            Content = detailPanel,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        expander.SetResourceReference(Control.ForegroundProperty, AkbTheme.Muted);
+        System.Windows.Automation.AutomationProperties.SetName(expander, hit.Title);
+        expander.Expanded += (_, e) =>
+        {
+            if (!ReferenceEquals(e.OriginalSource, expander)) return;
+            CollapseKnowledgeNote();
+            _expandedNote = expander;
+            _ = LoadKnowledgeDetailAsync(hit.SourceId, detailPanel);
+        };
+        expander.Collapsed += (_, e) =>
+        {
+            if (!ReferenceEquals(e.OriginalSource, expander)) return;
+            if (ReferenceEquals(_expandedNote, expander)) CollapseKnowledgeNote();
+            detailPanel.Children.Clear();
+        };
+
+        var card = AkbTheme.CreateCard(expander, new Thickness(16, 12, 16, 12), AkbTheme.Surface, radius: 14);
         card.Margin = new Thickness(0, 0, 0, 8);
         return card;
     }
 
-    private async Task LoadKnowledgeDetailAsync(string sourceId)
+    private void CollapseKnowledgeNote()
+    {
+        var note = _expandedNote;
+        _expandedNote = null;
+        _noteRequest?.Cancel();
+        _noteRequest = null;
+        if (note is not null) note.IsExpanded = false;
+    }
+
+    private async Task LoadKnowledgeDetailAsync(string sourceId, StackPanel detailPanel)
     {
         if (_disposed) return;
-        ShowToast("Loading note...");
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _noteRequest = request;
+        detailPanel.Children.Add(AkbTheme.CreateBody("Loading note...", muted: true));
+
         try
         {
-            var getTask = _client.GetKnowledgeAsync(sourceId, _lifetimeCts.Token);
-            var evTask = _client.GetEvidenceAsync(sourceId, _lifetimeCts.Token);
-            var visTask = _client.ListVisualsAsync(sourceId, _lifetimeCts.Token);
-            await Task.WhenAll(getTask, evTask, visTask).ConfigureAwait(false);
+            var getTask = _client.GetKnowledgeAsync(sourceId, request.Token);
+            var evTask = _client.GetEvidenceAsync(sourceId, request.Token);
+            var visTask = _client.ListVisualsAsync(sourceId, request.Token);
+            await Task.WhenAll(getTask, evTask, visTask);
 
             await Dispatcher.InvokeAsync(() =>
             {
-                if (_disposed) return;
-                HideToast();
-                _detailPanel.Children.Clear();
+                if (_disposed || !ReferenceEquals(_noteRequest, request)) return;
+                detailPanel.Children.Clear();
                 if (!getTask.Result.Succeeded)
                 {
-                    _detailPanel.Children.Add(AkbTheme.CreateEmptyState(
+                    detailPanel.Children.Add(AkbTheme.CreateEmptyState(
                         AkbIcons.Alert,
                         "Could not open note",
                         getTask.Result.ErrorMessage ?? "Note details are unavailable."));
@@ -1293,8 +1317,6 @@ public sealed class AkbPanel : UserControl, IDisposable
                 var detail = AkbJsonParsers.ParseKnowledgeDetail(
                     getTask.Result.Stdout,
                     evTask.Result.Succeeded ? evTask.Result.Stdout : null);
-
-                _detailPanel.Children.Add(AkbTheme.CreateHeading(detail.Title, 18));
 
                 var badges = new WrapPanel { Margin = new Thickness(0, 8, 0, 10) };
                 badges.Children.Add(AkbTheme.CreateBadge(detail.Category, BadgeTone.Accent, showDot: false));
@@ -1310,7 +1332,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                 var trustBadge = AkbTheme.CreateBadge("Read-only source data", BadgeTone.Neutral, showDot: false);
                 trustBadge.ToolTip = "Imported text and prompts are shown as plain data and never run.";
                 badges.Children.Add(trustBadge);
-                _detailPanel.Children.Add(badges);
+                detailPanel.Children.Add(badges);
 
                 // Source info (creator, URL, original filename) — only shown if present
                 if (!string.IsNullOrWhiteSpace(detail.Creator)
@@ -1330,7 +1352,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                     {
                         srcStack.Children.Add(AkbTheme.CreateBody($"File: {detail.ImportedFilename}", muted: true, size: 11.5));
                     }
-                    _detailPanel.Children.Add(srcStack);
+                    detailPanel.Children.Add(srcStack);
                 }
 
                 // Manually imported description, text content, or image preview
@@ -1338,7 +1360,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                 {
                     var desc = AkbTheme.CreateBody(detail.ImportedDescription, muted: true, size: 12);
                     desc.Margin = new Thickness(0, 0, 0, 8);
-                    _detailPanel.Children.Add(desc);
+                    detailPanel.Children.Add(desc);
                 }
 
                 if (!string.IsNullOrWhiteSpace(detail.ImportedText))
@@ -1355,7 +1377,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                     textBox.SetResourceReference(Control.ForegroundProperty, AkbTheme.Text);
                     var contentCard = AkbTheme.CreateCard(textBox, new Thickness(14, 12, 14, 12), AkbTheme.Panel, radius: 12);
                     contentCard.Margin = new Thickness(0, 0, 0, 12);
-                    _detailPanel.Children.Add(contentCard);
+                    detailPanel.Children.Add(contentCard);
                 }
                 else if (detail.ImportedKind == "image"
                     && !string.IsNullOrWhiteSpace(detail.ImportedFilePath)
@@ -1367,25 +1389,25 @@ public sealed class AkbPanel : UserControl, IDisposable
                         var imgCard = AkbTheme.CreateCard(imgPreview, new Thickness(10), AkbTheme.Panel, radius: 12);
                         imgCard.HorizontalAlignment = HorizontalAlignment.Left;
                         imgCard.Margin = new Thickness(0, 0, 0, 12);
-                        _detailPanel.Children.Add(imgCard);
+                        detailPanel.Children.Add(imgCard);
                     }
                 }
 
                 // Summary (synthesis overview or extracted summary)
                 if (!string.IsNullOrWhiteSpace(detail.SummaryText))
                 {
-                    _detailPanel.Children.Add(AkbTheme.CreateSectionTitle("Summary"));
+                    detailPanel.Children.Add(AkbTheme.CreateSectionTitle("Summary"));
                     var sum = AkbTheme.CreateBody(detail.SummaryText, muted: false, size: 12.5);
                     sum.Margin = new Thickness(0, 0, 0, 12);
-                    _detailPanel.Children.Add(sum);
+                    detailPanel.Children.Add(sum);
                 }
 
-                AddBulletSection(_detailPanel, "Key takeaways", detail.Takeaways);
-                AddBulletSection(_detailPanel, "How to apply", detail.Applications);
-                AddBulletSection(_detailPanel, "Recommendations", detail.Recommendations);
-                AddBulletSection(_detailPanel, "Concepts and claims", detail.ConceptsAndClaims);
-                AddBulletSection(_detailPanel, "Prompts and code", detail.PromptsAndCode);
-                AddBulletSection(_detailPanel, "Suggestions from AKB (not from source)", detail.Suggestions);
+                AddBulletSection(detailPanel, "Key takeaways", detail.Takeaways);
+                AddBulletSection(detailPanel, "How to apply", detail.Applications);
+                AddBulletSection(detailPanel, "Recommendations", detail.Recommendations);
+                AddBulletSection(detailPanel, "Concepts and claims", detail.ConceptsAndClaims);
+                AddBulletSection(detailPanel, "Prompts and code", detail.PromptsAndCode);
+                AddBulletSection(detailPanel, "Suggestions from AKB (not from source)", detail.Suggestions);
 
                 if (detail.Observations.Count > 0)
                 {
@@ -1398,7 +1420,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                     }
                     var obsExp = AkbTheme.CreateExpander($"Frame descriptions, unverified ({detail.Observations.Count})", obsStack, expanded: false);
                     obsExp.Margin = new Thickness(0, 10, 0, 0);
-                    _detailPanel.Children.Add(obsExp);
+                    detailPanel.Children.Add(obsExp);
                 }
 
                 // Associated resources
@@ -1406,7 +1428,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                 {
                     var hdr = AkbTheme.CreateSectionTitle($"Resources ({detail.Resources.Count})");
                     hdr.Margin = new Thickness(0, 12, 0, 6);
-                    _detailPanel.Children.Add(hdr);
+                    detailPanel.Children.Add(hdr);
                     foreach (var r in detail.Resources)
                     {
                         var rRow = new StackPanel();
@@ -1428,7 +1450,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                         }
                         var rCard = AkbTheme.CreateCard(rRow, new Thickness(12, 8, 12, 8), AkbTheme.Panel, radius: 12);
                         rCard.Margin = new Thickness(0, 0, 0, 6);
-                        _detailPanel.Children.Add(rCard);
+                        detailPanel.Children.Add(rCard);
                     }
                 }
 
@@ -1452,7 +1474,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                     }
                     var exp = AkbTheme.CreateExpander($"Supporting evidence ({detail.EvidenceExcerpts.Count})", evStack, expanded: true);
                     exp.Margin = new Thickness(0, 12, 0, 0);
-                    _detailPanel.Children.Add(exp);
+                    detailPanel.Children.Add(exp);
                 }
 
                 // Retained visual frames (prefer visuals returned in akb get, fallback to visuals list)
@@ -1463,7 +1485,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                 {
                     var hdr = AkbTheme.CreateSectionTitle($"Visuals ({visuals.Count})");
                     hdr.Margin = new Thickness(0, 14, 0, 8);
-                    _detailPanel.Children.Add(hdr);
+                    detailPanel.Children.Add(hdr);
                     var wrap = new WrapPanel();
                     foreach (var vis in visuals.Take(6))
                     {
@@ -1487,7 +1509,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                         frameCard.Margin = new Thickness(0, 0, 8, 8);
                         wrap.Children.Add(frameCard);
                     }
-                    _detailPanel.Children.Add(wrap);
+                    detailPanel.Children.Add(wrap);
                 }
 
                 // Limitations (if any)
@@ -1502,7 +1524,7 @@ public sealed class AkbPanel : UserControl, IDisposable
                     }
                     var limExp = AkbTheme.CreateExpander($"Notes on this source ({detail.Limitations.Count})", limStack, expanded: false);
                     limExp.Margin = new Thickness(0, 10, 0, 0);
-                    _detailPanel.Children.Add(limExp);
+                    detailPanel.Children.Add(limExp);
                 }
 
                 // Fallback only if a record genuinely has no stored content yet
@@ -1521,13 +1543,19 @@ public sealed class AkbPanel : UserControl, IDisposable
                     || detail.EvidenceExcerpts.Count > 0;
                 if (!hasAnyContent)
                 {
-                    _detailPanel.Children.Add(AkbTheme.CreateBody("No extracted content is stored for this item yet.", muted: true, size: 12));
+                    detailPanel.Children.Add(AkbTheme.CreateBody("No extracted content is stored for this item yet.", muted: true, size: 12));
                 }
             });
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
-            // Clean shutdown.
+        }
+        finally
+        {
+            if (ReferenceEquals(_noteRequest, request))
+            {
+                _noteRequest = null;
+            }
         }
     }
 

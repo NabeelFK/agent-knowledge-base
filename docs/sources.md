@@ -1,6 +1,6 @@
-# Source Adapters and Unified Ingestion
+# Supported sources and imports
 
-AKB uses a shared, stdlib-only source adapter and unified ingestion layer that separates **offline source registration** from **explicitly authorized network acquisition** and **intelligence processing**.
+AKB can register supported source links offline. Fetching media or metadata from those links and processing the evidence are separate steps. [Import from Instagram](instagram.md) · [Import from TikTok](tiktok.md)
 
 ## Supported source adapters
 
@@ -30,10 +30,7 @@ akb import tiktok --file user_data_tiktok.json --json
 
 ## TikTok export formats and captionless sources
 
-- **Officially documented capability**: TikTok's "Download your data" feature (<https://support.tiktok.com/en/account-and-privacy/personalized-ads-and-data/requesting-your-data>) exports account data as JSON or plain text (commonly inside a ZIP archive).
-- **Publicly observed JSON/TXT structure**: Community-documented TikTok JSON export layouts (for example, the `Activity -> Favorite Videos` / `FavoriteVideoList` and `Like List` / `ItemFavoriteList` schemas described across public TikTok data-export parsers and user guides) store saved bookmarks with `date`/`Date` (UTC) and `link`/`Link`. Liked videos appear separately under `Like List` and are **not** imported unless `--include-liked` is explicitly passed (tagged `tiktok_liked_export`).
-- **Verification boundary**: Official TikTok help documentation establishes export availability and formats (JSON/TXT), not a formal versioned JSON schema; exact field names are based on publicly observed exports and verified with synthetic fixtures. Actual regional/account-specific export compatibility remains unverified until inspected against a real export sample.
-- **Captionless sources**: Standard TikTok Favorite Videos exports omit captions and collection folders. AKB stores captionless sources with `availability="registered"` and `evidence_state="insufficient_evidence"` (never marking them irrelevant) so they remain eligible for later local media/transcription/OCR processing (`akb process`).
+The [TikTok import guide](tiktok.md) describes the recognized JSON, text and ZIP layouts and how to handle a missing Favorites section. AKB registers these links with `availability="registered"` and `evidence_state="insufficient_evidence"`. The absence of a caption does not make a source irrelevant. A later media run can add a transcript and, when configured, OCR.
 
 ## Static images, carousels, and slideshows
 

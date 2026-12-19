@@ -117,7 +117,7 @@ Each result says why it is related: the same resource, the same tags, the same w
 
 ## Search by meaning
 
-This is optional and off by default. It finds entries that say the same thing in other words, such as "animation" for "motion". Full-text search stays the basis and keeps working without it.
+Semantic search starts disabled. It can find entries with a similar meaning, such as “animation” for “motion”. Keyword search works without a model.
 
 You need [Ollama](https://ollama.com/) and an embedding model. AKB never downloads one. `qwen3-embedding:0.6b` (639 MB, Apache 2.0), `embeddinggemma` (622 MB, Gemma terms) and `nomic-embed-text` (274 MB, Apache 2.0) have built-in prompt wording. Other local embedding models receive plain text.
 
@@ -160,7 +160,7 @@ akb visuals get <visual-id>
 
 `akb evidence` shows the original material and labels its origin: original text, transcribed speech, text recognized in a frame, or material you supplied. Transcripts have no times, so AKB shows none. It also lists the quotes behind each statement and checks them against the stored evidence. `--ref` accepts an evidence ID or a frame ID. Text is displayed in readable form, and JSON output also has the unmodified `raw` value.
 
-`akb visuals get` gives the location of a retained frame and checks that the file exists and is unchanged. Frame descriptions come from a local model and are marked as not verified.
+`akb visuals get` gives the location of a retained frame and checks that the file exists and is unchanged. Frame descriptions come from your configured vision route and remain unverified until you review them.
 
 If material is absent, the state tells you why: `missing` means a file should be there, `removed` means that you removed it, `damaged` means that a file changed, and `none` means that AKB never had it.
 

@@ -4,7 +4,7 @@ Telegram capture is experimental and off until the owner sets `telegram.enabled`
 
 ## Who is responsible
 
-AKB is free, open-source, self-hosted software. Each installation is independent. Whoever installs it runs their own knowledge base, creates and controls their own Telegram bot, keeps captured data in their own workspace, and holds their own bot token and encryption key.
+Each installation runs independently. The person who runs the bot controls its workspace, captured data, token and encryption key.
 
 The AKB maintainers publish the software and its documentation. They operate no capture service and host no databases. They receive no captured content, tokens, keys or usage data, and they manage no bots. They cannot see, recover or delete anything in your installation. AKB sends no telemetry and has no user accounts.
 
@@ -12,7 +12,7 @@ Telegram's Bot Developer Terms place their obligations on the developer who runs
 
 | Area | AKB maintainers | Bot operator |
 | --- | --- | --- |
-| Role | Publish the open-source software and documentation | Create the bot, run AKB, choose what it collects and keep the data |
+| Role | Maintain AKB and its documentation | Create the bot, run AKB, choose what it collects and keep the data |
 | Captured data | Never receive it | Hold it in their own workspace and answer for it |
 | Credentials and keys | Never receive them | Protect the bot token, the encryption key and any recovery export |
 | Privacy policy | Provide this guide and a template | Publish an accurate policy for their bot and keep it current |
@@ -27,7 +27,7 @@ Report a vulnerability in AKB itself privately, as described in [Security](../SE
 
 AKB accepts URLs, text, captions and supported files that the configured personal account deliberately sends to your bot in a private chat. It checks the numeric sender and chat IDs before saving anything and discards other updates without storing their content. To accept captures, recover from interruptions, prevent duplicates and send receipts, it uses bot, account and message identifiers, timestamps, update offsets, limited file retrieval metadata, integrity hashes and delivery states.
 
-Telegram operates the chat and file service and keeps its own copies under its own policy. AKB keeps an encrypted copy in the workspace you choose. The bot token and the encryption key are separate entries in the operating system's credential store. Nothing is sent to the AKB maintainers or any other service.
+Telegram operates the chat and file service and keeps its own copies under its policy. AKB encrypts held content in the workspace you choose. It stores the bot token and encryption key separately in the operating system's credential store. AKB sends no capture data to its maintainers.
 
 Links you send are released from the hold and become ordinary sources; see [links and held content](telegram.md#links-and-held-content). Held captures, meaning text, captions and files you send directly, create no sources, processing jobs, search entries, AI requests or vault notes. Use `akb telegram list` to inspect status and part IDs, and `akb telegram show <submission-id>` to read one held part. Keep held evidence out of local imports, indexing and shared folders. Copying held content elsewhere to import, index or process it bypasses the hold and is unsupported. AKB recognizes held files by location and provenance, not by checksum, so it cannot detect such copies.
 
@@ -60,7 +60,7 @@ These choices are AKB's own. Telegram has not reviewed or approved them, and the
 
 ### Limits
 
-Decrypted content exists briefly in process memory, which the operating system can page to disk or include in crash dumps. Protect the system volume with device encryption and prevent unapproved dumps and diagnostic uploads. `akb telegram show` writes plaintext to its output, and redirecting it creates an unprotected copy. Encryption does not protect against malware or another user who can act as the signed-in account, because the credential store releases the key to that session. Plaintext Telegram data stored by an earlier AKB version, and old copies in SQLite free pages, journals, backups, snapshots or filesystem residue, are outside this protection. AKB writes no log files of its own. Redirected monitor output and terminal history are outside its control. AKB has no key rotation.
+Decrypted content can appear in process memory, which the operating system may page to disk or include in crash dumps. Protect the system volume with device encryption and control diagnostic uploads. `akb telegram show` writes decrypted content to its output, so redirecting it creates an unprotected copy. A process running as the signed-in account may be able to access the credential store. Encryption also leaves earlier plaintext data and copies in journals, backups, snapshots or disk residue outside this protection. The [login service](service-and-tray.md) writes operational status logs without message content or secrets. Protect redirected output and shell history separately. AKB has no key rotation.
 
 ## Retention and deletion
 

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="AKB. Agent Knowledge Base. A personal knowledge base for AI agents.">
+  <rect width="1280" height="640" fill="#111827"/>
+  <g transform="translate(245 197) scale(3.75)">
+    <path fill="#F9FAFB" d="M32 8 L56 44 H46 L32 23 L18 44 H8 Z"/>
+    <rect x="8" y="48" width="48" height="8" fill="#60A5FA"/>
+  </g>
+  <text x="520" y="295" fill="#F9FAFB" font-family="Segoe UI, system-ui, sans-serif" font-size="112" font-weight="700">AKB</text>
+  <text x="523" y="352" fill="#9CA3AF" font-family="Segoe UI, system-ui, sans-serif" font-size="36" font-weight="500">Agent Knowledge Base</text>
+  <text x="523" y="410" fill="#E5E7EB" font-family="Segoe UI, system-ui, sans-serif" font-size="30" font-weight="400">A personal knowledge base for AI agents.</text>
+</svg>

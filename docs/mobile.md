@@ -56,9 +56,9 @@ Telegram's sent indicator means Telegram has the message. AKB's reply is the rec
 
 When your computer is off or AKB is not running, Telegram keeps the message for up to 24 hours, and the receipt arrives after AKB collects it. If AKB was not running for longer than that, the message is lost and you get no receipt. Send it again. [Delivery and receipts](telegram.md#delivery-and-receipts)
 
-## Optional: an iPhone Shortcut
+## iPhone Shortcut
 
-You don't need a Shortcut to use AKB. Native sharing is the main way to capture. The Shortcut only adds a **Send to AKB** entry to the share sheet that opens your bot's conversation with the link already typed, so you tap **Send**.
+After pairing your Telegram bot with AKB, you can add **Send to AKB** to the iPhone share sheet. The Shortcut opens your bot’s conversation with the link filled in. Tap **Send** in Telegram to finish sharing.
 
 The Shortcut holds your bot's username, which anyone can see in Telegram. It never holds the bot token, and it does not send anything on its own: Telegram sends the message when you tap **Send**.
 

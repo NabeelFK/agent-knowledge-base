@@ -1,16 +1,28 @@
 # Backup and migration
 
-Stop import, process, and cleanup commands before taking a backup. Copy the vault with its original exports, the AKB workspace with its SQLite database and published artifacts, and the machine-local configuration. Protect this backup like your vault. Include any model files that would be costly to re-download.
+## Back up a workspace
+
+Stop the monitor and other commands that write to the workspace before making a backup. Copy the workspace with its SQLite database and published artifacts, the configuration file, and your vault and source exports if you use them. Keep the backup private. Include model files that would be costly to download again.
 
 Back up the database and the rest of the workspace together. `akb sync` can rebuild the index and the detected resources from the JSON records. Your relevance decisions, collections and membership links, automated reassessment history, attachments, corrections, verifications and frame reviews are stored in `state.sqlite3`. Attached and imported files are in `library/`.
 
 Process staging can be cleared with `akb clean` before the backup.
 
-The optional agent policy is stored beside the selected TOML file, separately from SQLite. Back it up with your local configuration if you use it. After moving a workspace, reset any copied policy, select a profile or restore your custom grants through local administration, and reapprove the import paths needed on the new system. Policy and import boundaries are tied to local paths and filesystem identities. [Policy administration](permissions.md)
+If you use agents, back up the policy file beside the selected TOML file. After a move, reset the copied policy, select a profile or restore your custom grants, and approve the import paths on the new machine. Those approvals depend on paths and filesystem identities. [Policy administration](permissions.md)
+
+## Restore and check the workspace
 
 On the new computer, install the package and restore the vault and workspace to user-controlled paths. Update absolute paths and tool locations in the local configuration. Relative artifact locations inside SQLite remain valid when the workspace moves as a unit.
 
-Run `akb init --vault <path>`, `akb doctor`, `akb status`, and `akb process --dry-run` before doing a bounded write run. The initializer adds missing scaffold entries. Keep a versioned backup before a software upgrade. AKB uses SQLite schema version 11 and upgrades an earlier file on the first writable open. Version 4 adds tables, indexes and triggers for collections and reassessment. Versions 5 to 7 add the inbox, queue, checkpoints and provider cooldowns. Version 8 adds state for the Discord capture, which was never released and is now retired. Its tables and any recorded rows are kept, and `akb discord status` reports them without changing anything. Version 9 adds separate Telegram receiver and delivery state, even when remote capture is disabled. Version 10 adds Telegram consent, replay protection after deletion, and durable cleanup records. Version 11 adds encrypted Telegram delivery state and the workspace encryption key record. Existing Telegram captures and pairings are preserved but stay unencrypted, and AKB does not convert or delete them. While they remain, Telegram setup and sync stop with `telegram_plaintext_present` and `akb telegram status` reports `plaintext_legacy`. The owner's inbox commands still show the earlier parts for review. Remove them with `akb telegram purge --yes` before creating a key and capturing again. Consent must be given explicitly before reconnecting. The upgrade preserves existing rows, including Discord state, and leaves unknown historical scopes unknown. Each version is one transaction, so an interrupted upgrade leaves a complete earlier version that the next attempt continues from. Reading commands and dry runs never upgrade. An earlier AKB version cannot open the file afterwards. To go back, restore the whole workspace from the backup.
+Run `akb doctor`, `akb status` and `akb process --dry-run` against the restored configuration before processing a batch. If you use a vault, `akb init --vault <path>` adds any missing scaffold entries. For Telegram holds, follow [Backups and recovery](telegram-privacy.md#backups-and-recovery) to restore the workspace encryption key.
+
+## Upgrade an older database
+
+AKB uses SQLite schema version 12. The first writable open upgrades older databases. Read-only commands and dry runs leave the schema alone. Each migration uses one transaction, so an interrupted upgrade can resume from the prior complete version. Before upgrading, keep a versioned backup. To return to an older AKB version, restore the entire workspace from that backup.
+
+Version 4 adds collections and reassessment. Versions 5–7 add the inbox, jobs, checkpoints and provider cooldowns. Version 8 keeps the earlier Discord capture state for [legacy maintenance](capture.md#retired-discord). Versions 9–11 add Telegram delivery, consent, replay protection and encrypted holds. Version 12 adds scoped agent execution requests. The upgrade preserves existing rows and leaves unknown historical scopes unknown.
+
+Earlier unencrypted Telegram captures and pairings remain as they were. While those captures remain, setup and sync stop with `telegram_plaintext_present`; Telegram status shows `plaintext_legacy`. Review the earlier parts with the owner's inbox commands. After reviewing the [purge warning](telegram-privacy.md#purge-and-key-erasure), use `akb telegram purge` to remove the old captures before creating a new workspace key and consenting again. Purge cannot be undone.
 
 After upgrading, run `akb sync` once. It builds the search index, and for schema version 1 also the resource registry, from your existing records. Until then, `akb search` explains what is missing and other reading commands keep working. The search index needs SQLite with FTS5. [Search messages](search.md#keep-the-index-current)
 

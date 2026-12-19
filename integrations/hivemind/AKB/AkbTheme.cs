@@ -19,6 +19,8 @@ internal enum BadgeTone
 /// </summary>
 internal static class AkbIcons
 {
+    // Grounded Monogram on the host's 24-unit grid.
+    public const string Brand = "M12 3 L21 16.5 H17.25 L12 8.625 L6.75 16.5 H3 Z M3 18 H21 V21 H3 Z";
     public const string Book = "M4.5,6.5 A2,2 0 0 1 6.5,4.5 H11.5 V19.5 H6.5 A2,2 0 0 1 4.5,17.5 Z M19.5,6.5 A2,2 0 0 0 17.5,4.5 H12.5 V19.5 H17.5 A2,2 0 0 0 19.5,17.5 Z";
     public const string Home = "M4,11 L12,4 L20,11 M6.5,9.5 V19 H17.5 V9.5";
     public const string Inbox = "M4,7 H20 V17 H4 Z M4,13 H8 A2,2 0 0 0 16,13 H20";
@@ -57,7 +59,7 @@ internal static class AkbTheme
     public const string Selected = "ShellSelectedBrush";
     public const string Danger = "TDangerBrush";
 
-    public static UIElement CreateIcon(string pathData, double size = 15, string brushKey = Muted)
+    public static UIElement CreateIcon(string pathData, double size = 15, string brushKey = Muted, bool filled = false)
     {
         var path = new System.Windows.Shapes.Path
         {
@@ -72,7 +74,7 @@ internal static class AkbTheme
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
         };
-        path.SetResourceReference(Shape.StrokeProperty, brushKey);
+        path.SetResourceReference(filled ? Shape.FillProperty : Shape.StrokeProperty, brushKey);
 
         var box = new Viewbox
         {

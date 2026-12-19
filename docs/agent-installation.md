@@ -1,12 +1,10 @@
-# Agent-Assisted Installation Guide
+# Agent-assisted installation
 
 You can clone the AKB repository, open a supported AI coding agent (such as Claude Code, OpenAI Codex, Antigravity, or Gemini CLI), and ask:
 
 > *"Set up Agent Knowledge Base on my computer. Detect my hardware, help me configure my knowledge interests, recommend an installation profile and verify everything works."*
 
-This guide defines the safe, auditable workflow an AI coding agent should follow.
-
-## Safety and approval rules for installing agents
+## Owner decisions and approvals
 
 Before changing anything on the user's computer, the agent **must** follow these rules:
 
@@ -18,27 +16,29 @@ Before changing anything on the user's computer, the agent **must** follow these
    - Enabling external cloud AI providers, experimental CLI providers, automatic media downloads (`media.automatic_download`), Telegram capture, or login startup (`akb service install`)
    - Modifying user-level agent config files (`~/.claude.json`, `~/.codex/config.toml`, etc.)
 3. **Never bypass safeguards:** Do not use browser cookies, do not store tokens in `config.toml`, do not enable experimental providers without the user's explicit risk acknowledgement, and do not silently overwrite existing vault notes or configuration settings.
-4. **Distinguish tested vs. unverified configurations clearly:** Report whether the user's OS/GPU setup is verified (Windows 11 Python 3.12/3.13, Ubuntu Linux core/MCP) or unverified (macOS, Linux GPU OCR, non-cu126 CUDA).
-5. **Respect first-class AI provider choices:** Offer local AI (`fully_local`, default), cloud AI (`fully_external`, no Ollama required), and hybrid AI (`hybrid`) equally clearly. Never force a cloud-only user to install Ollama or local LLMs.
+4. Use the [installation guide's platform table](installation.md#tested-vs-unverified-configurations) to distinguish tested configurations from those still awaiting a live check.
+5. Ask whether the owner wants local AI (`fully_local`, the default route), cloud AI (`fully_external`, which can run without Ollama), hybrid AI (`hybrid`), or only import and search.
 
-## Step-by-step agent installation workflow
+## Installation steps
 
-### 1. Bootstrap the isolated virtual environment (with user approval)
+### 1. Install in a virtual environment
 
 - **Windows PowerShell:**
   ```powershell
   .\scripts\setup.ps1
-  # Optional extras after approval (e.g. mcp, telegram, tray):
+  # Use this instead if the owner chose MCP:
   .\scripts\setup.ps1 -Extra mcp
   ```
 - **macOS / Linux:**
   ```sh
   sh scripts/setup.sh
-  # Optional extras after approval:
+  # Use this instead if the owner chose MCP:
   sh scripts/setup.sh --extra mcp
   ```
 
-### 2. Detect hardware, tools, providers, and agent clients (read-only)
+Use `.\.venv\Scripts\akb.exe` on Windows PowerShell or `.venv/bin/akb` on macOS and Linux, or activate the environment before using the shorter `akb` commands below.
+
+### 2. Detect local tools and hardware
 
 ```text
 akb setup detect --json
@@ -49,37 +49,34 @@ Review `hardware`, `environment`, `recommendation.recommended_profile`, `recomme
 
 ### 3. Confirm preferences with the user
 
-Ask the user to confirm:
-- Knowledge base workspace location (and optional Obsidian vault path)
+Ask the user to confirm these choices.
+
+- Knowledge base workspace location and an Obsidian vault path if they use one
 - Installation profile (`core`, `local-cpu`, `nvidia-gpu`, or `custom`)
 - Knowledge domains and custom topics (AKB supports arbitrary user-defined domains)
 - Intelligence mode: local Ollama (default), cloud provider (`fully_external`), or `hybrid`
-- Whether to configure optional continuous capture, local capture folder, automatic video downloads (off by default), Telegram capture (experimental, off by default), login startup (off by default), or lightweight tray utility
+- Whether to set up a capture folder, Telegram, automatic video downloads, login startup or tray notifications. Telegram is experimental. Telegram, automatic downloads and login startup begin disabled
 - Desired local MCP permission level (`disabled`, `read-only`, `inbox-capture`, or `knowledge-editor`)
 
-### 4. Preview, then apply configuration noninteractively
+### 4. Preview and apply setup
 
-Always preview with `--dry-run` first, show the diff to the user, and apply after confirmation:
+Preview the requested options, show the result, and apply after approval. This example writes a configuration for import and search. Run it from the directory where you want the config file. Replace the workspace path with an absolute path.
 
 ```text
-akb --config config.toml setup --non-interactive \
-  --profile <chosen-profile> \
-  --intelligence-mode <fully_local|hybrid|fully_external> \
-  --topic "<Topic 1>" --topic "<Topic 2>" \
-  --dry-run --json
+akb --config config.toml --workspace "/path/to/akb-workspace" setup --non-interactive --profile core --topic "Product design" --dry-run --json
 ```
 
-Then run the same command without `--dry-run` (adding `--vault <path> --init-vault` or `--agent-profile <preset>` if requested).
+Include any requested model route, vault or permission profile in the preview. For cloud or hybrid mode, choose an external provider with `--external-provider`. The preview covers configuration edits. Vault initialization and permission profile selection happen when you apply. Run the same command without `--dry-run` after approval. [Setup examples](setup-wizard.md#noninteractive-setup-for-automation-and-coding-agents)
 
-### 5. Optional agent integration and verification
+### 5. Connect an agent client
 
 If the user wants MCP + skill integration for their coding agent:
 
 ```text
-akb agents detect --json
-akb agents plan <client> --scope project --target <dir> --json
+akb --config config.toml agents detect --json
+akb --config config.toml agents plan <client> --scope project --target <absolute-project-dir> --json
 # After user approval:
-akb agents install <client> --scope project --target <dir> --yes --json
+akb --config config.toml agents install <client> --scope project --target <absolute-project-dir> --yes --json
 ```
 
 ### 6. Final diagnostics

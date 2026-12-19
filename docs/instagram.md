@@ -1,14 +1,32 @@
-# Instagram import
+# Import saved Instagram posts and Reels
 
-In Instagram or Meta Accounts Center, open **Your information and permissions** and choose **Export your information** or **Download your information**. Select the Instagram profile, export to the device, choose the Saved category if offered, and request JSON. Set the desired date range, then extract the archive locally. Interface labels and archive layout can vary across account and app versions. [Instagram Help Center](https://help.instagram.com/181231772500920)
+AKB reads saved-post and saved-collection JSON files from an Instagram export. The import runs offline. It registers links and keeps any captions and metadata supplied in the export.
 
-Locate `saved_posts.json` and, when provided, `saved_collections.json`. Keep the archive and extracted files in private storage. Give AKB both paths to retain collection memberships. If a vault path is configured, omitting `--posts` searches `99 - System/Imports/Instagram` for the two standard filenames.
+## Request your export
+
+1. In Instagram settings, open **Accounts Center** or **Meta Account**, then **Your information and permissions → Export your information**.
+2. Create an export for your Instagram profile and choose **Export to device**. Choose the **Saved** category if it appears, select the date range, and request **JSON**.
+3. Download and extract the archive when it is ready. Keep both copies in private storage. Labels and folder layouts can vary across accounts and app versions. [Instagram Help Center](https://help.instagram.com/181231772500920)
+
+## Import and inspect your sources
+
+Locate `saved_posts.json` and, when provided, `saved_collections.json`. Give AKB both paths to retain collection memberships. Omit `--collections` if there is no collections file. If you configured a vault, omitting `--posts` uses the two standard filenames under the vault's `99 - System/Imports/Instagram` directory.
 
 ```text
-akb import instagram --posts /private/saved_posts.json --collections /private/saved_collections.json --dry-run
-akb import instagram --posts /private/saved_posts.json --collections /private/saved_collections.json --since 2025-01-01 --until 2026-01-01
+akb import instagram --posts "saved_posts.json" --collections "saved_collections.json" --dry-run
+akb import instagram --posts "saved_posts.json" --collections "saved_collections.json"
+akb sources list --platform instagram
+akb status
 ```
 
-`--since` includes midnight UTC on the specified date. `--until` excludes midnight UTC on the specified date. Entries without usable timestamps are included in unfiltered imports and omitted when a date bound is active. Post IDs are deduplicated across URL variants, reimports, and collection entries. Collection-only links can become source records. Invalid entries are counted and skipped. An unreadable or invalid JSON document fails the import before writing state.
+Use `--since 2025-01-01` or `--until 2026-01-01` to filter by saved date. `--since` includes midnight UTC on that date and `--until` excludes it. A date filter skips entries with no usable timestamp. AKB deduplicates post IDs across URL variants, reimports and collections. Collection-only links can become source records. The import counts and skips invalid entries. An unreadable or invalid JSON document stops the import before AKB writes changes.
 
-AKB retains the original export entries locally alongside normalized caption, creator, hashtag, and membership fields. Text repair requires strict decoding and a reduction in common mojibake markers. Correctly decoded Unicode is retained, and normalized text uses NFC.
+AKB retains the original entries alongside normalized captions, creator information, hashtags and memberships. If a caption needed text repair, the original is still available.
+
+## Process a Reel or capture a new one
+
+Bulk import adds sources, while the inbox queue processes jobs. To queue one imported source, submit its ID with `akb inbox add --source-id <source-id>`. Then inspect the job in `akb queue list`. Media acquisition requires an accessible public Reel, your permission and the relevant tools. For captions and cached evidence, pass `--no-download` when running the job. If the post requires you to sign in or was deleted, AKB keeps the source record and reports the access failure. [Processing and download controls](inbox.md#manual-runs-and-continuous-monitoring) · [Media tools](installation.md#media-tools-and-model-verification)
+
+For new videos, send the post's link through the [browser extension](desktop.md), [from your phone](mobile.md), or with `akb inbox add <reel-url>`. If a short Instagram share link leads to a login prompt, use the individual Reel URL when you have it. [Short-link recovery](recovery.md#a-short-link-cannot-be-resolved)
+
+See also [Import saved TikTok videos](tiktok.md).

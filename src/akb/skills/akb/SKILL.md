@@ -14,8 +14,7 @@ metadata:
 
 # Agent Knowledge Base (AKB)
 
-Use this skill to interact with the user's local, evidence-backed Agent Knowledge Base through the
-permission-controlled AKB MCP server.
+Use this skill to search and manage the user's knowledge base through AKB's local MCP server.
 
 ## Explicit invocation policy
 
@@ -30,11 +29,11 @@ defined task scope.
   indefinite permission across unrelated future tasks.
 - If intent is genuinely ambiguous, ask a brief clarification instead of searching AKB automatically.
 
-## Core MCP-first workflow
+## Use the MCP tools
 
 1. Confirm the user explicitly requested or authorized AKB for this task.
-2. Inspect the currently available AKB MCP tools through your client's tool discovery. Tool
-   visibility depends on the owner's active permission policy—never assume that every tool is enabled.
+2. Inspect the AKB tools available through your client's tool discovery. The workspace policy
+   controls which tools appear.
    Use the client's discovered tool name if your client namespaces MCP tools.
 3. Choose the smallest set of permitted tools needed for the request.
 4. Inspect structured results (`structured_content.data`) and retrieve full records, evidence, or
@@ -54,13 +53,14 @@ defined task scope.
   edits, or policy edits to bypass an MCP denial.
 - **No self-approval**: Never forge approval arguments (such as `approved: true`). Approval-dependent
   operations (`collections.delete`) and direct-CLI-only operations remain unavailable through MCP.
-- **Queued is not processed**: Inbox and queue tools register and manage work. Only the owner runs
-  it. Report a job as finished only when its state is `completed`.
+- **Queue and execution**: Submission records a job. Start one job through a scoped MCP execution
+  tool only when the user asks and the policy permits it. Report a job as finished only when its
+  state is `completed`.
 - **External provider privacy**: Local MCP stdio governs AKB's own network access, not your model
   provider. If you are cloud-backed, retrieved knowledge may leave the user's device; retrieve the
   minimum necessary material and explain this limitation if the user asks for strict offline privacy.
 
-## Progressive reference guide
+## Reference guides
 
 Load **only** the reference file(s) needed for the current request:
 

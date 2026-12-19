@@ -1,10 +1,10 @@
-# Interactive Onboarding and Configuration Wizard
+# Setup wizard
 
-`akb setup` provides a lightweight, approachable terminal onboarding experience built on the Python standard library. You do not need to hand-edit TOML, understand CUDA environments, or memorize internal storage layout to get started.
+`akb setup` guides you through choosing a workspace, setting topics and configuring the features you want to use.
 
-## Three unified configuration workflows
+## Ways to configure AKB
 
-AKB supports three equally valid configuration workflows that all share the same underlying schema (`config_schema.py`), validation rules, and atomic writer (`ConfigurationService`):
+The wizard, CLI and MCP configuration tools use the same schema and validation rules.
 
 1. **Interactive terminal wizard:** `akb setup` (or `akb setup --only <section>` to revisit one area).
 2. **Direct configuration editing / CLI:** Edit `config.toml` directly or run `akb config set`, `akb config topics`, and `akb config validate`.
@@ -30,15 +30,15 @@ The full wizard walks through:
 4. Knowledge domains and interests (multi-domain examples beyond software development)
 5. Custom knowledge topics and optional extraction categories
 6. Relevance filtering, default search scope (`effective` vs. `completed`), and whether scope changes apply only to future imports or also plan reassessment of earlier imports
-7. First-class intelligence mode selection (`fully_local` default, `fully_external` cloud with no Ollama required, or `hybrid`), provider tiers, warnings, model discovery/selection, separate external image consent, optional opt-in bounded unattended external processing (with configurable daily request allowance, recommended default 50, explicitly disclosed as a request-count bound and not a guaranteed monetary spending limit), and manual workload authorization commands
+7. Local, cloud or hybrid model routing. For external providers, the wizard covers models, image consent, unattended dispatch limits and manual authorization commands. Cloud-only mode can run without Ollama. A daily request allowance counts dispatches and cannot cap billing
 8. Local model and OCR verification guidance (skipped automatically for `core` or `fully_external` cloud-only setups; never downloads models automatically)
 9. Storage retention and hardware-recommended `[watch]` resource thresholds
-10. Optional Obsidian vault setup (`paths.vault` and safe scaffold initialization)
+10. Obsidian vault location and scaffold setup if you want vault notes
 11. Continuous capture mode (manual runs, foreground monitor, or opt-in user-login service), local capture folder, browser extension, and separate opt-in consent for automatic video downloads (`media.automatic_download`)
-12. Optional Telegram mobile capture walkthrough and phone sharing pointers
-13. Optional AI agent and MCP integration (`akb agents detect`)
+12. Telegram setup and phone sharing if enabled
+13. MCP client discovery (`akb agents detect`)
 14. Local MCP permission preset (`disabled`, `read-only`, `inbox-capture`, or `knowledge-editor`)
-15. Optional lightweight system tray / menu bar notification preference, full change review, atomic save, and validation diagnostics
+15. Tray notification preferences, a review of the changes, and validation diagnostics
 
 ## Re-running a single section
 
@@ -57,7 +57,7 @@ Supported sections: `paths`, `profile`, `topics`, `relevance`, `intelligence`, `
 
 ## Noninteractive setup for automation and coding agents
 
-Coding agents, scripts, and advanced users can run deterministic setup commands with `--non-interactive`, `--dry-run`, and `--json`:
+Use `--non-interactive` to supply settings explicitly. Add `--dry-run` to inspect the configuration changes before writing, and `--json` for structured output. In noninteractive setup, a global `--workspace <path>` records `paths.workspace`. Review any requested vault initialization and agent profile separately. Dry runs do not initialize a vault or apply a policy.
 
 ```text
 # Inspect host hardware and recommendation:

@@ -1,8 +1,8 @@
 # Roadmap
 
-Agent Knowledge Base turns saved posts and your own material into a private, evidence-backed knowledge base that you can read in Obsidian. It stays free, local-first and usable from the command line.
+Agent Knowledge Base turns saved posts and your own material into searchable knowledge. Use the command line, connect an agent through MCP, or write notes to an Obsidian vault.
 
-The first public release, v0.1.0, is planned as a complete product, not a preview. Everything under "Planned for v0.1.0" belongs to that release. This page describes direction, not delivery dates. Features that depend on another platform are confirmed only after testing.
+The first public release is v0.1.0. The release section includes work still awaiting implementation or verification. It does not set delivery dates.
 
 ## Available now
 
@@ -20,8 +20,8 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 **Local and provider-independent intelligence**
 - Relevance checks against topics you choose
 - Speech, on-screen text and captions combined into structured knowledge
-- Exact source quotes for every published statement, with originals preserved
-- Optional GPU acceleration, with CPU processing supported
+- Exact excerpts alongside generated notes, with evidence links and originals preserved
+- CPU processing, with GPU acceleration for supported setups
 - Provider-independent intelligence router supporting fully local (default), hybrid, and fully external (no mandatory Ollama) intelligence modes, four explicit provider support tiers (local, standard external, optional API, and supervised-only experimental CLI), independent per-operation provider and model selection, model discovery (`akb providers models`), version-bound experimental risk acknowledgement (`akb providers experimental`), explicit fallback policies, exact model provenance, and fail-closed external authorization (`akb providers`)
 
 **Knowledge management**
@@ -46,18 +46,18 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Local agent policy administration with read-only, knowledge editor and custom profiles
 
 **Agent integration**
-- Optional local stdio MCP server backed by the permission-checked authorization gateway
+- Local stdio MCP server with workspace-based permissions
 - Permission-filtered tool discovery, bounded structured results, and visual retrieval
-- Default-deny policy with sensitive configuration, external access, and destructive operations withheld
+- Agent access disabled by default. Sensitive configuration and collection deletion remain owner actions
 - Portable, provider-neutral agent skill (`SKILL.md` with progressive reference guides) for explicit invocation and permission-aware MCP workflows
-- Permission-controlled inbox submission and queue management for agents: queue plans with reasons and owner options, priorities, pause, resume, cancel, retry, reprocessing and reassessment requests, and monitor, resource and provider status. Only the owner runs jobs, authorizes external providers and settles uncertain outcomes
+- Permission-controlled inbox and queue tools for inspection, retries, reprocessing and other job changes. Explicit grants permit one scoped local job or one authorized video acquisition attempt. The owner controls external inference, ordinary batch processing and reconciliation
 - Owner-controlled client integration management (`akb agents`) for Claude Code, Codex, Gemini CLI, and Antigravity with shared workspace persistence
 
 ## Planned for v0.1.0
 
 **Semantic search**
-- Optional local semantic search alongside full-text search
-- A persistent search preference for current effective relevance or all completed knowledge, with a per-search override and compatible collection and explicit relevance filters across CLI, local MCP and semantic retrieval. Keep the current default until the user opts in, retain existing decisions, and keep incomplete records out of completed results.
+- Verify local semantic search alongside full-text search.
+- Verify the configured choice between effective relevance and all completed knowledge, including per-query overrides and collection and relevance filters across CLI and MCP. Existing decisions are preserved, and incomplete records are excluded from completed results.
 
 **Agent integration**
 - Trusted user approval workflows for destructive and high-impact operations, distinguishing verified human authorization from model-generated confirmation and keeping approval-dependent tools unavailable until verified per client
@@ -72,27 +72,27 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 - Additional regional TikTok export verification and expanded source adapters as needed
 
 **Continuous capture**
-- Optional background processing with the existing queue monitor, started manually or at user login. You choose it during setup, it needs no administrator rights, and you can inspect, stop or remove it at any time without losing knowledge
-- Optional capture from your phone and other computers through a Telegram bot that you create and control. Available as an experimental, owner-activated feature that is off by default. Links become sources queued for processing; text and files you send directly stay on hold. Wider testing on real devices continues, and questions about Telegram's developer rules remain open. Telegram keeps unread items for up to 24 hours while your computer is off. AKB runs no server, and everything else works without a Telegram account
-- Sharing from iPhone, Android and desktop through Telegram's own share and message features, which still needs testing on real devices. An iPhone Shortcut remains optional
+- Verify manually started and login-started background processing and check that stopping or removing the service preserves knowledge.
+- Continue testing experimental capture through an owner-controlled Telegram bot. Links go to the queue, and text and files stay on hold. Telegram keeps unread items for up to 24 hours. The bot starts disabled, and the developer rules questions remain open.
+- Verify sharing from iPhone, Android and desktop through Telegram. The iPhone Shortcut is an alternative to native sharing.
 - Capture from a desktop browser
 - A command that shows and, after your confirmation, removes what came from Telegram, without touching notes you edited or sources you also added in another way
 - Automatic download and local processing of the videos you capture, after you allow it once
 
 **Choice of intelligence provider**
 - Live verification of additional authenticated CLI providers as upstream inference-only isolation controls mature
-- Optional external provider consent refinements alongside trusted user approvals
+- External provider consent refinements alongside trusted user approvals
 
 **Setup and documentation**
 - A guided terminal wizard for installation and preferences
 - Reuse of the CLI and TOML settings through the wizard and authorized agent operations
 - Core, CPU, NVIDIA GPU and custom installation profiles
 - Guides for Windows, macOS and Linux, plus example workflows
-- Optional third-party application integration demonstrating AKB as an independent, reusable local knowledge backend (without requiring any third-party app or GUI)
+- Verify the HiveMind integration and prepare its installable package. AKB's core remains usable without HiveMind
 
 ## Not planned
 
-- A custom desktop or mobile app. AKB uses the command line, Obsidian, agents and the sharing features your devices already have.
+- A separate full desktop or mobile client. AKB uses the command line, Obsidian, agents, HiveMind and the sharing features your devices already have.
 - A hosted service or a required account.
 
 ## Principles

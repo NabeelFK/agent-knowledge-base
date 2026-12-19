@@ -1,14 +1,11 @@
 # Agent integrations
 
-AKB provides an optional, owner-controlled CLI (`akb agents`) and reusable Python service
-([`akb.agents`](../src/akb/agents.py)) to connect supported AI coding agents to your local
-permission-controlled AKB MCP server and canonical portable skill.
+Use `akb agents` to install AKB's skill and register its local MCP server with a supported client.
+Choose the workspace and policy separately. [Local MCP server](mcp.md) · [Agent permissions](permissions.md)
 
-AKB remains independent of any particular AI client. Users who do not use Claude Code, OpenAI
-Codex, Gemini CLI, or Antigravity can continue using AKB's CLI and optional Obsidian workflow
-normally.
+## Supported clients and test coverage
 
-## Supported clients and verified status
+The table records the versions and workflows tested. “Fixture tests” means the integration was exercised with synthetic configuration or protocol tests. It does not establish behavior in a live client session.
 
 | Capability | Claude Code (`2.1.347`) | OpenAI Codex (`0.177.4`) | Gemini CLI | Antigravity (`1.5.31`) |
 | --- | --- | --- | --- | --- |
@@ -28,7 +25,7 @@ normally.
 | Trusted human approval (AKB-verifiable) | Unsupported | Unsupported | Unsupported | Unsupported |
 | Installation rollback & uninstall | Verified deterministically (project & synthetic user) | Verified deterministically (project & synthetic user) | Verified deterministically (project & synthetic user) | Verified deterministically (project & synthetic user) |
 
-## Owner-controlled integration CLI
+## Plan and install a client integration
 
 All integration commands are explicit and never modify your configuration during read-only
 inspection or planning:
@@ -42,7 +39,7 @@ akb agents install <client> --scope project --target <abs-dir> --yes [--json]
 akb agents uninstall <client> --scope project --target <abs-dir> --yes [--json]
 ```
 
-Supported `<client>` IDs: `claude-code` (`claude`), `codex`, `gemini-cli` (`gemini` — retained for enterprise/Vertex/API-key users; Google retired individual Gemini Code Assist OAuth for standalone Gemini CLI in favor of Antigravity), `antigravity` (`agy`).
+Client IDs are `claude-code` (`claude`), `codex`, `gemini-cli` (`gemini`), and `antigravity` (`agy`). The Gemini CLI client can connect to AKB when its own sign-in or API credentials work. The retired `gemini-cli` inference provider is a separate integration. [Provider migration](providers.md#providers-and-verification)
 
 ### Configuration scopes
 
@@ -68,9 +65,9 @@ Supported `<client>` IDs: `claude-code` (`claude`), `codex`, `gemini-cli` (`gemi
   by itself prove that `SKILL.md` or `references/*.md` was loaded; verify actual skill-file loading
   and visual image comprehension during interactive release testing.
 
-## Canonical skill materialization and safety
+## Files, backups and uninstall
 
-- **Single source of truth**: `akb agents install` materializes `SKILL.md` and all
+- `akb agents install` copies `SKILL.md` and all
   `references/*.md` files from the packaged canonical skill (`src/akb/skills/akb/`) and injects
   minimal client-specific explicit-invocation controls (`disable-model-invocation: true` for Claude
   Code; `agents/openai.yaml` with `policy.allow_implicit_invocation: false` for Codex) without

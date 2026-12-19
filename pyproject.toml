@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agent-knowledge-base"
 version = "0.1.0"
-description = "Local-first import and deterministic media extraction for saved posts"
+description = "A personal knowledge base for AI agents."
 readme = "README.md"
 requires-python = ">=3.11"
 
@@ -32,10 +32,12 @@ akb = [
   "browser/*.html",
   "browser/*.js",
   "browser/manifest.json",
+  "browser/icons/*.png",
   "scaffold/*.txt",
   "scaffold/*.md",
   "skills/akb/SKILL.md",
   "skills/akb/references/*.md",
+  "tray_icons/*.ico",
 ]
 
 [tool.ruff]

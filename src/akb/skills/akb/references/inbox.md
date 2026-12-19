@@ -30,6 +30,8 @@ anything. Say "queued", not "imported" or "processed", until the job state is `c
 4. Report `next_step`. The job can run through an authorized scoped request or when the owner's monitor or a bounded owner run
    processes it.
 5. A registered video or web page has no downloaded content yet. If `akb_plan_queue` returns
-   `missing_content`, tell the user. Only the owner can allow the download.
+   `missing_content`, report the block. A requested, resolved public video can use
+   `akb_start_media_acquisition` only with the additional grants described in
+   [processing.md](processing.md). Otherwise leave the download to the owner.
 
 To store short supplied text immediately without a job, use `akb_add_knowledge` instead.

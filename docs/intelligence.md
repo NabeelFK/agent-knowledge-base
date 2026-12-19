@@ -1,6 +1,6 @@
 # Local intelligence setup
 
-Importing and media processing work without any of these components. AKB does not install Ollama or PaddleOCR, pull models, change GPU drivers, or modify CUDA. Provision these components explicitly if you want to use them. Local Ollama is the default backend inside AKB's provider-independent intelligence router; see [Intelligence providers](providers.md) for hybrid routing, external authorization, and optional CLI/API provider details.
+Imports and basic media processing work without Ollama or PaddleOCR. AKB leaves installation of these tools, model weights and GPU software to you. Ollama supplies the default inference route. See [Intelligence providers](providers.md) for cloud routes, hybrid setups and authorization.
 
 ## Ollama
 
@@ -35,7 +35,7 @@ When AKB downloads a Reel or TikTok video, the same yt-dlp request records the p
 
 Inspect `evidence.json`, `candidates.json`, and `knowledge.json` together in the private workspace. Candidates carry raw character offsets and, for reconstructed screen text, parent evidence IDs for boxes, confidence and timestamps. Unverified screen code is labeled for review. Confirmed caption artifacts and literal URLs are preserved independently of local-model synthesis. Source recommendations apply to the observed context. AKB records bio and comment/DM gates with their supporting quote and availability.
 
-Relevance depends on the configured topics and a small local model. `topic.json` holds the detected subject and topic for each source. Irrelevant sources are recorded as finished, so check them before discarding any. Correct a wrong decision with `akb relevance`. [Relevance decisions](knowledge.md#correct-a-relevance-decision)
+Relevance depends on the configured topics and the model selected for relevance. `topic.json` holds the detected subject and topic for each source. Irrelevant sources are recorded as finished. Correct a wrong decision with `akb relevance`. [Relevance decisions](knowledge.md#correct-a-relevance-decision)
 
 Uncertain and incomplete sources keep `review.json` instead of a published note. If the local model does not answer, the source is recorded as incomplete with the `routing_backend_failed` flag and the command exits with a failure code. Later batches skip review records unless `--retry-errors` is set. Retry a specific source with `akb extract --source-id <id> --no-download`. Finished synthesis chunks are reused when the input and model match. The optional `--write-note` flag publishes complete records and updates the generated part of their notes. Use `--reprocess` to run a finished source again. The earlier record is archived if the result differs.
 

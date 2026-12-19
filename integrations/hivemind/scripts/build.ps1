@@ -5,35 +5,61 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$Root = Split-Path -Parent $PSScriptRoot
-$Project = Join-Path $Root 'AKB\HiveMind.AKB.csproj'
-if (-not $OutputDir) {
-    $OutputDir = Join-Path $Root 'AKB\out'
+if ($env:OS -ne 'Windows_NT') {
+    throw 'Build the HiveMind integration on Windows. It uses the Windows Desktop SDK.'
 }
 
-$Sdks = & dotnet --list-sdks 2>$null
-if ($LASTEXITCODE -ne 0 -or -not ($Sdks | Where-Object { $_ -match '^10\.' })) {
-    throw 'The .NET 10 SDK is required to publish HiveMind.AKB (net10.0-windows). Install it from https://dotnet.microsoft.com/download/dotnet/10.0 and retry.'
+$ProjectDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'AKB'
+$Project = Join-Path $ProjectDir 'HiveMind.AKB.csproj'
+if (-not (Test-Path -LiteralPath $Project -PathType Leaf)) {
+    throw "HiveMind project not found: $Project. Run this script from a complete AKB checkout."
 }
 
-& dotnet publish $Project -c $Configuration -o $OutputDir
-if ($LASTEXITCODE -ne 0) {
-    throw 'dotnet publish failed.'
+$SdkHelp = 'Install the .NET 10 SDK from https://dotnet.microsoft.com/download/dotnet/10.0 and retry. The desktop runtime alone cannot build the project.'
+$Dotnet = Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if (-not $Dotnet) {
+    throw "dotnet was not found on PATH. $SdkHelp"
 }
 
-Write-Output "Published HiveMind ABI v1 package to: $OutputDir"
+if ($OutputDir) {
+    $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
+} else {
+    $OutputDir = Join-Path $ProjectDir 'out'
+}
 
 if ($HiveMindExe) {
     if (-not (Test-Path -LiteralPath $HiveMindExe -PathType Leaf)) {
         throw "HiveMind executable not found: $HiveMindExe"
     }
+    $HiveMindExe = (Get-Item -LiteralPath $HiveMindExe).FullName
+}
+
+# Start the SDK resolver in the project so it does not pick up the caller's global.json.
+Push-Location -LiteralPath $ProjectDir
+try {
+    $SdkVersion = & $Dotnet.Source --version
+    $SdkExitCode = $LASTEXITCODE
+    $SdkMajor = [regex]::Match([string]($SdkVersion | Select-Object -Last 1), '^(\d+)\.')
+    if ($SdkExitCode -ne 0 -or -not $SdkMajor.Success -or [int]$SdkMajor.Groups[1].Value -lt 10) {
+        throw "A .NET SDK that targets .NET 10 is required. $SdkHelp"
+    }
+
+    & $Dotnet.Source publish $Project -c $Configuration -o $OutputDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "dotnet publish failed with exit code $LASTEXITCODE."
+    }
+} finally {
+    Pop-Location
+}
+
+if ($HiveMindExe) {
     # Keep '| Out-Host' because HiveMind.exe is a windowed executable (APP_SPEC.md).
     & $HiveMindExe --validate $OutputDir | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "HiveMind validation failed with exit code $LASTEXITCODE."
     }
     Write-Output 'HiveMind ABI v1 validation passed (exit code 0).'
-} else {
-    Write-Output ("Run: & `"C:\path\to\HiveMind.exe`" --validate `"$OutputDir`" | Out-Host")
-    Write-Output 'Then install via HiveMind Store -> Install from folder...'
 }
+Write-Output "Published HiveMind ABI v1 package to: $OutputDir"
+Write-Output 'To install, open HiveMind Store > Install from folder and select the package directory.'

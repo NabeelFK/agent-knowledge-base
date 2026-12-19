@@ -6,7 +6,7 @@ Save what you find while browsing with the **Send to AKB** button, or with a com
 | --- | --- |
 | Chrome, Edge or Brave on the computer that runs AKB | [The browser button](#add-the-browser-button) |
 | Another browser or program on that computer | [A command](#without-the-button) |
-| Another computer | [Telegram](#from-another-computer), which is optional and experimental |
+| Another computer | [Experimental Telegram capture](#from-another-computer) |
 
 ## Add the browser button
 

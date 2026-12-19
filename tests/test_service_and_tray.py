@@ -380,14 +380,29 @@ class ServiceAndTrayTests(unittest.TestCase):
                 quit_item.action(self, quit_item)
 
         fake_pystray = types.SimpleNamespace(Icon=FakeIcon, Menu=FakeMenu, MenuItem=FakeMenuItem)
-        fake_image = types.SimpleNamespace(new=lambda *a, **k: "fake-img")
-        fake_draw = types.SimpleNamespace(
-            Draw=lambda _img: types.SimpleNamespace(ellipse=lambda *a, **k: None)
-        )
-        with patch("akb.tray.load_pystray", return_value=(fake_pystray, fake_image, fake_draw)):
+
+        class FakeImage:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                pass
+
+            def convert(self, mode):
+                events.append(mode)
+                return "fake-img"
+
+        def open_icon(path):
+            self.assertEqual(path.name, "stopped.ico")
+            self.assertTrue(path.is_file())
+            return FakeImage()
+
+        fake_image = types.SimpleNamespace(open=open_icon)
+        with patch("akb.tray.load_pystray", return_value=(fake_pystray, fake_image)):
             code = tray.run_pystray(self.cfg_file)
         self.assertEqual(code, 0)
         self.assertIn("stop", events)
+        self.assertIn("RGBA", events)
 
     def test_agents_cannot_control_login_service_or_edit_sensitive_service_settings(self):
         buf = io.StringIO()

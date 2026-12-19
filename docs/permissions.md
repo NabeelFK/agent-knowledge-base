@@ -1,6 +1,6 @@
 # Agent permissions
 
-AKB has a local permissions CLI, a permission-checked Python gateway, an optional local stdio MCP server (`akb mcp` / `akb-mcp`), a packaged portable agent skill, and an owner-controlled client integration CLI (`akb agents`). Trusted human approval interfaces remain planned separately. [Local MCP server](mcp.md) | [Portable agent skills](agent-skills.md) | [Agent integrations](agent-integrations.md)
+Use `akb permissions` to control what agents can do in a workspace. The Python gateway checks the same policy for local MCP (`akb mcp` or `akb-mcp`). The client installer and packaged skill help connect an agent. Trusted human approval is not available through MCP. [Local MCP server](mcp.md) · [Agent skills](agent-skills.md) · [Agent integrations](agent-integrations.md)
 
 ## Threat model
 
@@ -92,7 +92,7 @@ Future MCP work must validate schemas and negotiate a trusted approval path for 
 
 These boundaries hold for every agent request:
 
-- A submission never downloads or processes material. No agent operation runs a job.
+- Submitting material registers it and adds a job to the queue. Starting a scoped job requires a separate request and explicit grants.
 - AKB records the `agent` channel itself. A request cannot set its own provenance. Submitting the same material again cannot raise the priority of a waiting job or replace a job that has used all of its attempts.
 - A job with an uncertain earlier outcome stays unchanged until the owner reconciles it. Every agent change is refused, including priority, reprocessing and reassessment. Submitting the same material can add a submission record that points to the job. It creates no new job. A direct `reassessment.execute` or `reassessment.resume` skips the source and reports `reconciliation_required`.
 - Retry and resume respect the attempt limit, a pending backoff, a provider cooldown and a block that still applies.
@@ -104,7 +104,7 @@ The owner retains `queue.execute` for ordinary runs and external provider author
 
 ## External intelligence authorization
 
-`intelligence.external` is registered in the permission vocabulary and excluded from `disabled`, `read-only`, and `knowledge-editor` profiles. All 31 `providers.*` settings are marked sensitive so the gateway and MCP server redact them on read and refuse to modify them. External inference requires owner-controlled `[providers]` configuration, explicit provider allowlisting, operation-specific gates (images, reassessment), and either verified `restricted_inference` adapter support or explicit supervised-only `experimental_cli` activation with version-bound risk acknowledgement and `providers.allow_experimental_text`. [Intelligence providers](providers.md)
+`intelligence.external` is part of the permission vocabulary. Setting an agent grant does not enable external inference. The gateway redacts all `providers.*` settings and rejects changes to them. The owner configures approved routes, provider consent and separate controls for images and reassessment. Experimental CLI routes require supervision and a version-specific risk acknowledgement. [Intelligence providers](providers.md)
 
 ## Source ingestion authorization
 

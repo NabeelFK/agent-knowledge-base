@@ -144,3 +144,20 @@ integrations/hivemind/**/out/
 # The fixture directory contains synthetic data only.
 !tests/fixtures/instagram-posts.json
 !tests/fixtures/instagram-collections.json
+
+# Public README screenshots.
+!assets/screenshots/hivemind-akb-dark.png
+!assets/screenshots/hivemind-akb-light.png
+
+# Public AKB artwork and shipped extension icons.
+!assets/brand/akb-icon-16.png
+!assets/brand/akb-icon-32.png
+!assets/brand/akb-icon-48.png
+!assets/brand/akb-icon-128.png
+!assets/brand/akb-icon-256.png
+!assets/brand/akb-icon-512.png
+!assets/brand/akb-social-preview.png
+!src/akb/browser/icons/icon-16.png
+!src/akb/browser/icons/icon-32.png
+!src/akb/browser/icons/icon-48.png
+!src/akb/browser/icons/icon-128.png

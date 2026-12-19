@@ -46,14 +46,14 @@ def load_pystray():
     """Lazy-import optional pystray and Pillow only when that backend is selected."""
     try:
         import pystray
-        from PIL import Image, ImageDraw
+        from PIL import Image
     except ImportError:
         raise AKBError(TRAY_INSTALL_HINT) from None
-    return pystray, Image, ImageDraw
+    return pystray, Image
 
 
-def status_color(status: dict[str, Any]) -> tuple[int, int, int]:
-    """Return an RGB indicator color for running (green), paused/attention (amber), or stopped (gray)."""
+def _status_icon(status: dict[str, Any]) -> Path:
+    """Select the branded icon with the existing green, amber, or gray indicator."""
     mon = status["monitor"]["state"]
     blocked = int(status["queue"].get("blocked", 0))
     tg_state = status["telegram"].get("state")
@@ -65,22 +65,17 @@ def status_color(status: dict[str, Any]) -> tuple[int, int, int]:
         and not ext_limited
         and tg_state not in {"cooldown", "error"}
     ):
-        return (46, 160, 67)
-    if mon in {"running", "paused"}:
-        return (217, 145, 22)
-    return (128, 134, 142)
-
-
-def _build_pystray_image(Image, ImageDraw, rgb: tuple[int, int, int]):
-    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.ellipse((6, 6, 58, 58), fill=(*rgb, 255), outline=(255, 255, 255, 220), width=4)
-    return image
+        name = "running"
+    elif mon in {"running", "paused"}:
+        name = "attention"
+    else:
+        name = "stopped"
+    return Path(__file__).resolve().parent / "tray_icons" / f"{name}.ico"
 
 
 def run_pystray(config_file: Path | None, *, overrides: dict[str, Any] | None = None) -> int:
     """Run the optional cross-platform pystray menu bar / system tray utility."""
-    pystray, Image, ImageDraw = load_pystray()
+    pystray, Image = load_pystray()
     resolved_cfg = config_path(config_file)
     stop_event = threading.Event()
     state_holder: dict[str, Any] = {"last": None}
@@ -88,6 +83,10 @@ def run_pystray(config_file: Path | None, *, overrides: dict[str, Any] | None = 
     def refresh_snapshot() -> dict[str, Any]:
         cfg = load_config(resolved_cfg if resolved_cfg.exists() else None, overrides=overrides)
         return tray_state.collect_status(cfg, resolved_cfg)
+
+    def load_icon(snapshot):
+        with Image.open(_status_icon(snapshot)) as image:
+            return image.convert("RGBA")
 
     def make_menu(icon):
         snap = state_holder["last"] or refresh_snapshot()
@@ -126,7 +125,7 @@ def run_pystray(config_file: Path | None, *, overrides: dict[str, Any] | None = 
         curr = refresh_snapshot()
         state_holder["last"] = curr
         icon.title = tray_state.format_tooltip(curr)[:127]
-        icon.icon = _build_pystray_image(Image, ImageDraw, status_color(curr))
+        icon.icon = load_icon(curr)
         icon.menu = make_menu(icon)
         icon.update_menu()
         for title, message in tray_state.detect_notifications(prev, curr):
@@ -139,7 +138,7 @@ def run_pystray(config_file: Path | None, *, overrides: dict[str, Any] | None = 
     state_holder["last"] = initial
     icon = pystray.Icon(
         "agent-knowledge-base",
-        _build_pystray_image(Image, ImageDraw, status_color(initial)),
+        load_icon(initial),
         tray_state.format_tooltip(initial)[:127],
     )
     icon.menu = make_menu(icon)
@@ -179,7 +178,6 @@ def run_windows_tray(
     user32 = ctypes.windll.user32
     shell32 = ctypes.windll.shell32
     kernel32 = ctypes.windll.kernel32
-    gdi32 = ctypes.windll.gdi32
 
     WM_DESTROY = 0x0002
     WM_CLOSE = 0x0010
@@ -208,6 +206,10 @@ def run_windows_tray(
     TPM_RIGHTBUTTON = 0x0002
     TPM_RETURNCMD = 0x0100
     IDI_APPLICATION = ctypes.c_void_p(32512)
+    IMAGE_ICON = 1
+    LR_LOADFROMFILE = 0x00000010
+    SM_CXSMICON = 49
+    SM_CYSMICON = 50
 
     LRESULT = ctypes.c_ssize_t
     WNDPROC = ctypes.WINFUNCTYPE(
@@ -243,30 +245,6 @@ def run_windows_tray(
             ("uVersion", wintypes.UINT),
             ("szInfoTitle", wintypes.WCHAR * 64),
             ("dwInfoFlags", wintypes.DWORD),
-        ]
-
-    class ICONINFO(ctypes.Structure):
-        _fields_ = [
-            ("fIcon", wintypes.BOOL),
-            ("xHotspot", wintypes.DWORD),
-            ("yHotspot", wintypes.DWORD),
-            ("hbmMask", wintypes.HBITMAP),
-            ("hbmColor", wintypes.HBITMAP),
-        ]
-
-    class BITMAPINFOHEADER(ctypes.Structure):
-        _fields_ = [
-            ("biSize", wintypes.DWORD),
-            ("biWidth", wintypes.LONG),
-            ("biHeight", wintypes.LONG),
-            ("biPlanes", wintypes.WORD),
-            ("biBitCount", wintypes.WORD),
-            ("biCompression", wintypes.DWORD),
-            ("biSizeImage", wintypes.DWORD),
-            ("biXPelsPerMeter", wintypes.LONG),
-            ("biYPelsPerMeter", wintypes.LONG),
-            ("biClrUsed", wintypes.DWORD),
-            ("biClrImportant", wintypes.DWORD),
         ]
 
     # Explicit 64-bit-safe prototypes for every Win32 handle-bearing function.
@@ -319,14 +297,19 @@ def run_windows_tray(
     user32.SetTimer.restype = ctypes.c_size_t
     user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
     user32.KillTimer.restype = wintypes.BOOL
-    user32.GetDC.argtypes = [wintypes.HWND]
-    user32.GetDC.restype = wintypes.HDC
-    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-    user32.ReleaseDC.restype = ctypes.c_int
     user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
     user32.LoadIconW.restype = wintypes.HICON
-    user32.CreateIconIndirect.argtypes = [ctypes.POINTER(ICONINFO)]
-    user32.CreateIconIndirect.restype = wintypes.HICON
+    user32.LoadImageW.argtypes = [
+        wintypes.HINSTANCE,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.LoadImageW.restype = wintypes.HICON
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
     user32.DestroyIcon.argtypes = [wintypes.HICON]
     user32.DestroyIcon.restype = wintypes.BOOL
     user32.CreatePopupMenu.argtypes = []
@@ -349,65 +332,18 @@ def run_windows_tray(
     user32.GetCursorPos.restype = wintypes.BOOL
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.SetForegroundWindow.restype = wintypes.BOOL
-    gdi32.CreateDIBSection.argtypes = [
-        wintypes.HDC,
-        ctypes.POINTER(BITMAPINFOHEADER),
-        wintypes.UINT,
-        ctypes.POINTER(ctypes.c_void_p),
-        wintypes.HANDLE,
-        wintypes.DWORD,
-    ]
-    gdi32.CreateDIBSection.restype = wintypes.HBITMAP
-    gdi32.CreateBitmap.argtypes = [
-        ctypes.c_int,
-        ctypes.c_int,
-        wintypes.UINT,
-        wintypes.UINT,
-        ctypes.c_void_p,
-    ]
-    gdi32.CreateBitmap.restype = wintypes.HBITMAP
-    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-    gdi32.DeleteObject.restype = wintypes.BOOL
     shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
     shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
-    def create_dot_icon(rgb: tuple[int, int, int]):
-        """Create a 16x16 colored status dot HICON using stdlib Win32 GDI."""
-        size = 16
-        r, g, b = rgb
-        pixels = (ctypes.c_uint32 * (size * size))()
-        for y in range(size):
-            for x in range(size):
-                dx, dy = x - 7.5, y - 7.5
-                dist2 = dx * dx + dy * dy
-                if dist2 <= 36:
-                    pixels[y * size + x] = (0xFF << 24) | (r << 16) | (g << 8) | b
-                elif dist2 <= 49:
-                    pixels[y * size + x] = 0xFFFFFFFF
-                else:
-                    pixels[y * size + x] = 0x00000000
-        bmi = BITMAPINFOHEADER(
-            biSize=ctypes.sizeof(BITMAPINFOHEADER),
-            biWidth=size,
-            biHeight=-size,
-            biPlanes=1,
-            biBitCount=32,
-            biCompression=0,
+    def load_icon(snapshot):
+        hicon = user32.LoadImageW(
+            None,
+            str(_status_icon(snapshot)),
+            IMAGE_ICON,
+            user32.GetSystemMetrics(SM_CXSMICON),
+            user32.GetSystemMetrics(SM_CYSMICON),
+            LR_LOADFROMFILE,
         )
-        bits_ptr = ctypes.c_void_p()
-        hdc = user32.GetDC(None)
-        hbm_color = gdi32.CreateDIBSection(
-            hdc, ctypes.byref(bmi), 0, ctypes.byref(bits_ptr), None, 0
-        )
-        user32.ReleaseDC(None, hdc)
-        if not hbm_color or not bits_ptr.value:
-            return user32.LoadIconW(None, IDI_APPLICATION), False
-        ctypes.memmove(bits_ptr.value, pixels, ctypes.sizeof(pixels))
-        hbm_mask = gdi32.CreateBitmap(size, size, 1, 1, None)
-        info = ICONINFO(fIcon=True, hbmMask=hbm_mask, hbmColor=hbm_color)
-        hicon = user32.CreateIconIndirect(ctypes.byref(info))
-        gdi32.DeleteObject(hbm_color)
-        gdi32.DeleteObject(hbm_mask)
         if not hicon:
             return user32.LoadIconW(None, IDI_APPLICATION), False
         return hicon, True
@@ -429,7 +365,7 @@ def run_windows_tray(
     def update_tray(hwnd, *, add: bool = False, notify: tuple[str, str] | None = None) -> None:
         curr = state["last"] or fetch_status()
         old_icon, old_owned = state["hicon"], state["owns_icon"]
-        new_icon, new_owned = create_dot_icon(status_color(curr))
+        new_icon, new_owned = load_icon(curr)
         state["hicon"], state["owns_icon"] = new_icon, new_owned
 
         flags = NIF_MESSAGE | NIF_ICON | NIF_TIP

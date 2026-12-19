@@ -1,10 +1,10 @@
-# HiveMind Maintainer Handoff — Optional Integration Notes
+# HiveMind maintainer notes
 
-This document summarizes the verified HiveMind ABI v1 compatibility findings and proposes minimal, backward-compatible host extension points that would enable deeper native interoperability without coupling HiveMind to Agent Knowledge Base (AKB).
+These notes describe the ABI v1 features AKB uses and propose host hooks for future Inbox and Agents integration.
 
-## Verified ABI v1 capabilities used today
+## ABI v1 features used by AKB
 
-The standalone optional AKB app (`integrations/hivemind/AKB/`) works cleanly within HiveMind ABI v1 (`schema: 1`, `abi: 1`, `net10.0-windows` WPF, `EnableDynamicLoading=true`) with zero host assembly references and zero modifications to HiveMind:
+The AKB package (`integrations/hivemind/AKB/`) uses HiveMind ABI v1 (`schema: 1`, `abi: 1`, `net10.0-windows` WPF, `EnableDynamicLoading=true`) without referencing host assemblies. See the [integration guide](../../docs/hivemind-integration.md) for desktop verification status.
 
 - **Panel & lifecycle:** `CreatePanel()`, `IDisposable` teardown, `Shutdown()`, and `ShutdownAsync()` (bounded cleanup within the host's 5-second exit deadline).
 - **Home dashboard widget:** `"widget": true`, `CreateDashboardWidget()`, `DashboardOpenRequested` (idle when hidden).
@@ -28,12 +28,12 @@ Per HiveMind `APP_SPEC.md` ("Security boundary"), ABI v1 intentionally omits a h
      - Alternatively, allow `Inbox` to offer a user-configured "Export item as capture file" directory so any external local tool (including AKB's documented `akb_capture: 1` capture folder) can receive explicit, user-triggered items without cross-app reflection coupling.
    - **Security benefit:** Preserves explicit user intent per item (never auto-processing all Inbox items), keeps private credentials isolated inside `Inbox`, and requires zero AKB-specific code in HiveMind.
 
-2. **Optional MCP server discovery in HiveMind's `Agents` module**
+2. **MCP server discovery in HiveMind's `Agents` module**
    - **Current status:** AKB already registers with Claude Code and Codex via `akb agents install`. HiveMind's `Agents` module does not need AKB-specific code, and AKB never edits HiveMind's private config files.
    - **Proposed optional enhancement:** A read-only "Connected MCP servers" indicator in `Agents` (reflecting the client's existing `.mcp.json` / `.codex/config.toml` entries) would give users clear visibility into which local tools their managed agents can invoke, while keeping authorization strictly governed by each tool's own policy (`.permissions.json` for AKB).
 
-## Distribution & branding notes
+## Distribution and branding
 
-- This integration is distributed as an optional, user-built **"Install from folder"** package inside the AKB repository (`integrations/hivemind/AKB/`).
-- In accordance with `APP_SPEC.md`, the package uses `"publisher": "Agent Knowledge Base"`, calls itself **"AKB — an app for HiveMind"**, does not use the HiveMind logo or `HiveMind X` naming pattern, and makes no claim of official HiveMind Store inclusion.
+- Users install the package through HiveMind's **Install from folder** action. The [build instructions](../../docs/hivemind-integration.md#build-from-source-on-windows) are in the integration guide.
+- The manifest names the app **AKB** and uses `"publisher": "Agent Knowledge Base"`. The package uses its own logo. Folder installation is the supported route.
 - If the HiveMind maintainers wish to evaluate official Store inclusion or test a host-side Inbox handoff hook in the future, this package can be shared cleanly without changing AKB's standalone core or licensing boundaries.

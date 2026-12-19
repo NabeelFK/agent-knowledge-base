@@ -41,7 +41,7 @@ The monitor found too little free memory, disk space or video memory, or the win
 akb queue run --job <job-id> --no-download
 ```
 
-If a measurement is reported as unavailable, set its threshold in `[watch]` to 0. [Monitor settings](configuration.md#continuous-queue-settings)
+If a measurement remains unavailable and you want the monitor to run without that check, set the corresponding threshold in `[watch]` to 0. [Monitor settings](configuration.md#continuous-queue-settings)
 
 ## A job failed
 
@@ -68,7 +68,7 @@ AKB processes its own copy of the file and stops if that copy is gone or altered
 
 ```text
 akb inbox add --file notes.md
-akb queue run --limit 1
+akb queue run --job <returned-job-id> --no-download
 ```
 
 ## A knowledge file is damaged
@@ -77,7 +77,7 @@ Damaged intermediate files are built again without your help. AKB does not overw
 
 1. Open `<workspace>/extractions/<source-id>/` and rename `knowledge.json` to `knowledge.damaged`.
 2. Run `akb inbox add --source-id <source-id> --reprocess`.
-3. Run `akb queue run --limit 1 --no-download`.
+3. Run `akb queue run --job <returned-job-id> --no-download` using the ID from the submission.
 
 The folder `history` has earlier versions of the record, if there were any.
 

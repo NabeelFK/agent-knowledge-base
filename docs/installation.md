@@ -1,6 +1,6 @@
-# Installation Guide
+# Installation guide
 
-Agent Knowledge Base (AKB) is a local-first, CLI-first personal knowledge base with zero mandatory runtime dependencies. You can start with the core CLI offline, add local AI models, use cloud AI providers without installing local models, or mix both in hybrid mode.
+The core CLI can import and search offline without extra Python packages. For AI processing, choose local models, cloud models, or a mix of both.
 
 ## Tested vs. unverified configurations
 
@@ -9,8 +9,8 @@ Agent Knowledge Base (AKB) is a local-first, CLI-first personal knowledge base w
 | Windows 11, Python 3.12 / 3.13, core CLI | Verified | Tested locally and in CI |
 | Windows 11, local CPU & NVIDIA GPU (RTX 3070 Ti Laptop 8 GB, CUDA 12.6, PaddleOCR 3.8.0, Ollama `qwen3.5:4b`) | Verified | Tested on one reference machine; other GPUs and CUDA builds are unverified |
 | Ubuntu Linux, Python 3.11 / 3.12, core CLI & MCP | Verified | Tested in CI and WSL |
-| macOS (Intel & Apple Silicon), LaunchAgent startup, macOS menu bar | Unverified | Implemented against platform APIs; live macOS verification is scheduled for Phase 13 |
-| Linux systemd user service, Linux GPU PaddleOCR, Linux system tray | Unverified | Unit generation and mocks tested; live desktop verification is scheduled for Phase 13 |
+| macOS (Intel & Apple Silicon), LaunchAgent startup, macOS menu bar | Unverified | Live platform testing is pending |
+| Linux systemd user service, Linux GPU PaddleOCR, Linux system tray | Unverified | Service unit generation has automated coverage. Live desktop testing is pending |
 | AMD / Intel GPUs and non-cu126 NVIDIA builds | Unverified | Use `local-cpu`, `core`, or cloud (`fully_external`) profiles |
 
 ## Prerequisites
@@ -52,13 +52,15 @@ sh scripts/setup.sh --extra mcp,telegram,tray
 .venv/bin/akb setup
 ```
 
-### Installing from a wheel or editable checkout
+### Install from a checkout or wheel
 
 ```text
-pip install .
-pip install ".[mcp]"
-pip install ".[mcp,telegram,tray]"
+python -m pip install .
+python -m pip install ".[mcp]"
+python -m pip install ".[mcp,telegram,tray]"
 ```
+
+Run one of these commands from the checkout in your chosen Python environment. They install a regular copy. Use `python -m pip install -e .` for editable development, or `python -m pip install "path/to/your.whl"` if you already have a wheel.
 
 ## Hardware detection and installation profiles
 
@@ -73,10 +75,10 @@ akb doctor
 
 AKB provides four installation profiles:
 
-1. **`core` (Core-only):** Zero optional runtime dependencies. Supports Instagram/TikTok/manual imports, collections, SQLite FTS5 full-text search, resource tracking, retention, and optional Obsidian notes.
-2. **`local-cpu` (Local intelligence CPU):** Local-first AI via Ollama, optional FFmpeg/yt-dlp/Whisper media transcription, and CPU PaddleOCR (`ocr.device = "cpu"`, `ocr.enable_mkldnn = false` on Windows). No GPU or external accounts required.
-3. **`nvidia-gpu` (Local intelligence NVIDIA GPU):** Local-first AI via Ollama plus GPU-accelerated PaddleOCR (`ocr.device = "gpu:0"`, `ollama.keep_alive = "0"` so VRAM is freed for OCR).
-4. **`custom` (Custom — local, cloud, or hybrid AI):** Choose `fully_local` (default), `fully_external` (cloud AI, no Ollama required), or `hybrid` routing per operation, plus any combination of media tools, OCR, MCP, Telegram, and tray support.
+1. **`core`** supports Instagram, TikTok and manual imports, collections, full-text search, resource tracking, retention and Obsidian notes. It requires no Python extras.
+2. **`local-cpu`** uses Ollama, optional FFmpeg/yt-dlp/Whisper media transcription, and CPU PaddleOCR (`ocr.device = "cpu"`, `ocr.enable_mkldnn = false` on Windows). This profile can run without a GPU or external accounts.
+3. **`nvidia-gpu`** uses Ollama and GPU-accelerated PaddleOCR (`ocr.device = "gpu:0"`, `ollama.keep_alive = "0"` so VRAM is freed for OCR).
+4. **`custom`** lets you choose local, cloud or hybrid model routes and configure the other features you need.
 
 ### Recommended resource thresholds and execution mode
 
@@ -87,7 +89,7 @@ AKB provides four installation profiles:
 
 ## Intelligence provider configurations
 
-AKB treats **local**, **cloud**, and **hybrid** AI configurations as first-class choices, with **local processing enabled by default**:
+Choose which provider and model each operation uses. The default route is local Ollama.
 
 - **Fully local (`fully_local`, default):** Runs through a local loopback Ollama server (`http://localhost:11434`). No API keys, subscriptions, or cloud accounts required.
 - **Cloud (`fully_external`):** Delegates active intelligence operations (`relevance`, `vision`, `synthesis`, `reassessment`) to compatible, explicitly authorized external providers (for example `claude-cli`, `openai-api`, `anthropic-api`, or `gemini-api`). **No Ollama or local general-purpose LLM installation is required.** Storage, FFmpeg, Whisper, PaddleOCR, evidence validation, and SQLite search remain local.
@@ -111,7 +113,7 @@ The daily request allowance bounds the number of external provider dispatches pe
 
 See [Intelligence providers](providers.md) for all four support tiers (local, standard CLI, REST API, and experimental supervised CLI), billing distinctions, and risk acknowledgements.
 
-## Optional media tools and model verification
+## Media tools and model verification
 
 AKB never downloads models or installs system packages automatically.
 

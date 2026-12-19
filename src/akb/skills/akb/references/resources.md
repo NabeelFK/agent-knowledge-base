@@ -9,8 +9,8 @@ datasets, and other artifacts referenced by sources or registered directly.
 - `akb_get_resource` (`resource_id`)
 - `akb_register_resource` (required `url`, `kind`; optional `title`)
 - `akb_update_resource` (required `resource_id`; optional `name`, `kind`, `verification`)
-- `akb_attach_resource` requires `resource_id` and a supplied `url` or an authorized `file`.
-  - `verification` enum: `verified`, `unverified` (conditionally requires `resources.verify`).
+- `akb_attach_resource` requires `resource_id` and a supplied `url` or an authorized `file`. An attachment can include a `description`.
+- Record verification with `akb_update_resource`, using `verified` or `unverified` with the `resources.verify` grant.
 
 ## Resource states
 

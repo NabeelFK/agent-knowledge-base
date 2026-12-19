@@ -89,11 +89,11 @@ Canceling a running job asks the worker to stop at the next safe point. Knowledg
 | --- | --- | --- |
 | Runs | A limited batch, then exits | Until you stop it or a limit is reached |
 | New submissions | Not waited for | Picked up at the next poll |
-| External providers | With invocation-scoped `--authorize-external` or exact route grants | Never |
+| External providers | With invocation-scoped `--authorize-external` or exact route grants | Local by default. External routes require the owner's unattended setting and dispatch limits |
 | Media downloads | Allowed unless you pass `--no-download` | With `--allow-download`, or when `media.automatic_download` is on and the session has no `--no-download` |
 | Resource thresholds and processing window | Not applied | Applied |
 
-Both process one job at a time, and only one of them can work in a workspace at once. AKB does not start either one automatically. Starting the monitor at login is planned for a later release.
+Both process one job at a time. Only one worker can process jobs in a workspace at once. You can register the monitor to run at login with `akb service install`. [Login startup and tray](service-and-tray.md)
 
 ### Foreground continuous monitoring
 
@@ -163,13 +163,13 @@ Knowledge is published in this order: evidence, then the knowledge file, then th
 
 ## External providers
 
-Queueing a job never permits sending data to an external provider. You allow it for one run:
+Queueing a job does not authorize external inference. To allow an external provider for one manual run:
 
 ```text
 akb queue run --job <job-id> --authorize-external claude-cli --max-requests 2
 ```
 
-The permission covers one provider, a number of requests and a limited time. It ends with the run and is not stored. Images need `--allow-images` as well. AKB rereads your settings before every request, so a withdrawn consent applies at once. Experimental providers need you at the keyboard. [Intelligence providers](providers.md)
+The invocation permission ends with the run. Images also need `--allow-images` and the matching provider settings. The owner can configure unattended external processing separately, with daily request and hourly failure limits. Experimental CLI providers require a supervised run. AKB checks current consent at dispatch. [Intelligence providers](providers.md) · [Background provider settings](service-and-tray.md)
 
 AKB records each external request before sending it. If the process ends before the answer is stored, the request may have been carried out and billed. The job is then held until you decide. [Reconcile uncertain work](recovery.md#an-earlier-outcome-is-uncertain)
 
@@ -201,7 +201,7 @@ These steps stay with you:
 ## Limitations
 
 - One job runs at a time. Model requests are not sent in parallel.
-- A download happens only after a source is confirmed as relevant. A bare video link without a caption goes to review first. Mark it with `akb relevance relevant <source-id>` and add it again with `--reprocess`. [All steps](capture.md#videos-from-instagram-and-tiktok)
+- For a video with a caption, AKB normally checks relevance before acquiring media. When a supported video link has no caption, authorized processing can acquire the video to obtain evidence for that check. Without download permission, the source may need review. [Captured video processing](capture.md#videos-from-instagram-and-tiktok)
 - A long text is analyzed in several requests, up to `intelligence.evidence_chars` in total. If that is not enough, the result is marked `text_evidence_budget_limited`. The whole text stays stored. Raise the limit or split the file, then reprocess the source.
 - A single line longer than one request, such as minified code, is divided inside the line and marked `long_line_divided`. A statement that crosses the division can be missing from the result. Fenced code, labeled prompts and links come from the whole text and are not affected.
 - Earlier versions read only the beginning of a text that did not fit into one request. Use `akb inbox add --source-id <source-id> --reprocess` for sources marked `text_evidence_budget_limited`.

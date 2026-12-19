@@ -26,7 +26,7 @@ akb capture status
 akb queue watch
 ```
 
-`akb queue watch` collects new files whenever it looks for work. Without the monitor, use `akb capture scan`. Both only add submissions to the queue. Downloads, external providers and processing keep their own rules.
+`akb queue watch` collects files and processes eligible jobs. Use `akb capture scan` to collect files without starting a worker. Download and provider permissions still apply to any processing that follows.
 
 Use a folder with files stored locally. AKB leaves files that would require a download unopened.
 
@@ -55,7 +55,7 @@ Every command accepts `--json`. To add something directly on the computer that r
 | --- | --- | --- |
 | Created | With the program that wrote it | Nothing has reached AKB |
 | Delivered | In the capture folder | AKB has not read it, for example because it is not running |
-| Accepted | In the AKB inbox | Stored permanently. The capture file is removed |
+| Accepted | In the AKB inbox | The submission is stored and the capture file is removed |
 | Queued, completed | In the [queue](inbox.md#job-states) | Processing waits, runs or is finished |
 
 A client can only confirm that it wrote the file. AKB collects it the next time it looks at the folder.
@@ -80,7 +80,7 @@ AKB accepts a video link without downloading anything. A shared link usually has
 - For one monitor session: `akb queue watch --allow-download`. `--no-download` keeps a session local even when the setting is on.
 - `akb queue run` downloads unless you pass `--no-download`.
 
-Downloads need yt-dlp, FFmpeg and a speech model, and keep the pacing of `media.pace_seconds`. [Setup](../README.md)
+Video processing uses yt-dlp to acquire media and FFmpeg to extract audio and frames. Transcription also needs a Whisper-enabled FFmpeg build and model. Media requests follow `media.pace_seconds`. [Media setup](installation.md#media-tools-and-model-verification)
 
 With permission, a video without a caption is processed like this:
 
