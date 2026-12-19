@@ -1,4 +1,8 @@
-param([string]$Python = 'python', [switch]$Dev)
+param(
+    [string]$Python = 'python',
+    [switch]$Dev,
+    [string[]]$Extra = @()
+)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Venv = Join-Path $Root '.venv'
@@ -19,9 +23,23 @@ if (-not (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
 & $VenvPython -I -c 'import pathlib, sys; sys.exit(sys.version_info < (3, 11) or sys.prefix == sys.base_prefix or pathlib.Path(sys.prefix).resolve() != pathlib.Path(sys.argv[1]).resolve())' $Venv
 if ($LASTEXITCODE -ne 0) { throw 'The project virtual environment is invalid or uses an unsupported Python.' }
 
+$AllowedExtras = @('dev', 'mcp', 'telegram', 'tray')
+$SelectedExtras = New-Object System.Collections.Generic.List[string]
+if ($Dev) { $SelectedExtras.Add('dev') }
+foreach ($Item in $Extra) {
+    foreach ($Part in ($Item -split ',')) {
+        $Clean = $Part.Trim().ToLowerInvariant()
+        if (-not $Clean) { continue }
+        if ($AllowedExtras -notcontains $Clean) {
+            throw "Unsupported extra '$Clean'. Allowed extras: $($AllowedExtras -join ', ')."
+        }
+        if (-not $SelectedExtras.Contains($Clean)) { $SelectedExtras.Add($Clean) }
+    }
+}
+
 Push-Location -LiteralPath $Root
 try {
-    $InstallTarget = if ($Dev) { '.[dev]' } else { '.' }
+    $InstallTarget = if ($SelectedExtras.Count -gt 0) { ".[$($SelectedExtras -join ',')]" } else { '.' }
     & $VenvPython -I -m pip install --no-user --editable $InstallTarget
     if ($LASTEXITCODE -ne 0) { throw 'AKB installation failed.' }
     & $VenvPython -m akb doctor
@@ -29,4 +47,4 @@ try {
 } finally {
     Pop-Location
 }
-Write-Output 'Run .\.venv\Scripts\akb.exe from the repository root.'
+Write-Output 'Run .\.venv\Scripts\akb.exe setup for guided onboarding, or .\.venv\Scripts\akb.exe --help.'

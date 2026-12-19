@@ -34,9 +34,11 @@ from akb.paths import managed_child
 from akb.permissions_cli import add_permissions_parser, permissions_command
 from akb.processing import extraction_mode, next_request, run_batch
 from akb.providers_cli import add_providers_parser, providers_command
-from akb.queries import report_error, update_index
+from akb.queries import add_json, report_error, update_index
 from akb.queue_service import held_sources, redact
 from akb.records import job_path, save_record
+from akb.service_cli import add_service_parser, service_command
+from akb.setup_cli import add_setup_parser, setup_command
 from akb.storage import candidates, database, processor_lock, save_import
 from akb.telegram_cli import add_telegram_parser, telegram_command
 from akb.vault import initialize
@@ -168,6 +170,24 @@ def parser() -> argparse.ArgumentParser:
     add_capture_parser(commands)
     add_discord_parser(commands)
     add_telegram_parser(commands)
+    add_setup_parser(commands)
+    add_service_parser(commands)
+    tray = commands.add_parser(
+        "tray",
+        help="Run or inspect the optional lightweight system tray / menu bar status utility",
+    )
+    tray.add_argument(
+        "--backend",
+        choices=("auto", "windows", "pystray"),
+        default="auto",
+        help="Tray icon backend (auto uses built-in Win32 ctypes on Windows, pystray on macOS/Linux)",
+    )
+    add_json(tray)
+    tray_sub = tray.add_subparsers(dest="tray_action")
+    tray_status = tray_sub.add_parser(
+        "status", help="Inspect the same live status snapshot headless (no GUI)"
+    )
+    add_json(tray_status)
     commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
@@ -574,7 +594,15 @@ def main(argv: list[str] | None = None) -> int:
             return agents_command(args)
         if args.command == "config":
             return config_command(args, overrides)
+        if args.command == "setup":
+            return setup_command(args, overrides)
         config = load_config(args.config, overrides=overrides)
+        if args.command == "service":
+            return service_command(config, args, overrides)
+        if args.command == "tray":
+            from akb.tray import tray_command
+
+            return tray_command(config, args, overrides)
         return dispatch(args, config)
     except AKBError as error:
         return report_error(args, error, str(error))

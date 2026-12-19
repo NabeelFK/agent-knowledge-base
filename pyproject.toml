@@ -14,10 +14,13 @@ dev = ["ruff>=0.11,<1"]
 mcp = ["mcp>=2.3.0,<3"]
 # Telegram capture stores held content only when this is installed. Core AKB never needs it.
 telegram = ["cryptography>=42"]
+# Lightweight macOS menu bar and Linux system tray support (Windows uses built-in stdlib ctypes).
+tray = ["pystray>=0.19,<1", "Pillow>=10"]
 
 [project.scripts]
 akb = "akb.cli:main"
 akb-mcp = "akb.mcp_server:main"
+akb-tray = "akb.tray:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

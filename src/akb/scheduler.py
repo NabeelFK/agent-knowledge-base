@@ -16,6 +16,7 @@ from akb.errors import RequestError
 from akb.intelligence.providers import (
     PROVIDER_SPECS,
     WorkloadAuthorization,
+    WorkloadRoute,
     intelligence_mode,
     model_for_provider,
     provider_readiness,
@@ -486,6 +487,147 @@ def clear_provider_cooldown(
     return {"dry_run": False, **preview, "state": dict(updated)}
 
 
+UNATTENDED_BUDGET_NOTICE = (
+    "Daily request allowance bounds dispatch count only and is not a guaranteed "
+    "monetary spending limit."
+)
+
+
+def unattended_external_budget(
+    conn: sqlite3.Connection | None,
+    config: Config,
+    *,
+    now_iso: str | None = None,
+) -> dict[str, Any]:
+    """Compute owner-authorized unattended external processing state and remaining daily requests."""
+    stamp = now_iso or now()
+    dt = datetime.fromisoformat(stamp)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    utc_dt = dt.astimezone(timezone.utc)
+    day_start = utc_dt.strftime("%Y-%m-%dT00:00:00")
+    next_reset = (
+        datetime(utc_dt.year, utc_dt.month, utc_dt.day, tzinfo=timezone.utc) + timedelta(days=1)
+    ).isoformat(timespec="seconds")
+    hour_ago = (utc_dt - timedelta(hours=1)).isoformat(timespec="seconds")
+
+    eligible_providers = [
+        pid
+        for pid in config.providers.allowed_external
+        if pid in PROVIDER_SPECS and "unattended" in PROVIDER_SPECS[pid].supported_modes
+    ]
+    enabled = bool(
+        config.providers.allow_external
+        and config.providers.allow_unattended_external
+        and eligible_providers
+    )
+    used_today = 0
+    failures_hour = 0
+    if conn is not None and checkpointed(conn):
+        used_today = int(
+            conn.execute(
+                """SELECT COUNT(*) FROM job_dispatch_markers
+                WHERE provider_id != '' AND provider_id != 'ollama' AND created_at >= ?""",
+                (day_start,),
+            ).fetchone()[0]
+        )
+        failures_hour = int(
+            conn.execute(
+                """SELECT COUNT(*) FROM job_dispatch_markers
+                WHERE provider_id != '' AND provider_id != 'ollama'
+                AND status IN ('failed', 'uncertain') AND created_at >= ?""",
+                (hour_ago,),
+            ).fetchone()[0]
+        )
+    daily_limit = int(config.providers.unattended_max_requests_per_day)
+    hourly_failure_limit = int(config.providers.unattended_max_failures_per_hour)
+    remaining = max(0, daily_limit - used_today)
+    return {
+        "enabled": enabled,
+        "configured_opt_in": bool(config.providers.allow_unattended_external),
+        "external_enabled": bool(config.providers.allow_external),
+        "allowed_providers": eligible_providers,
+        "daily_request_limit": daily_limit,
+        "requests_used_today": used_today,
+        "requests_remaining_today": remaining,
+        "hourly_failure_limit": hourly_failure_limit,
+        "failures_last_hour": failures_hour,
+        "daily_limit_reached": enabled and remaining <= 0,
+        "failure_limit_reached": enabled and failures_hour >= hourly_failure_limit,
+        "next_reset_at": next_reset,
+        "external_images_allowed": bool(config.providers.allow_external_images),
+        "external_reassessment_allowed": bool(config.providers.allow_external_reassessment),
+        "notice": UNATTENDED_BUDGET_NOTICE,
+    }
+
+
+def build_unattended_workload_auth(
+    conn: sqlite3.Connection | None,
+    config: Config,
+    *,
+    now_iso: str | None = None,
+) -> tuple[WorkloadAuthorization | None, dict[str, Any]]:
+    """Mint one ephemeral, bounded, single-job WorkloadAuthorization when owner opted in."""
+    stamp = now_iso or now()
+    budget = unattended_external_budget(conn, config, now_iso=stamp)
+    if not budget["enabled"] or budget["daily_limit_reached"] or budget["failure_limit_reached"]:
+        return None, budget
+
+    mode = intelligence_mode(config)
+    allowed_set = set(budget["allowed_providers"])
+    routes: list[WorkloadRoute] = []
+    seen_routes: set[tuple[str, str, str, bool]] = set()
+    operations: list[str] = []
+
+    for op in ("relevance", "vision", "synthesis", "reassessment"):
+        pid = mode["operations"].get(op)
+        if not pid or pid == "ollama" or pid not in allowed_set:
+            continue
+        if op == "vision" and not config.providers.allow_external_images:
+            continue
+        if op == "reassessment" and not config.providers.allow_external_reassessment:
+            continue
+        model = (
+            model_for_provider(config, pid, operation=op, vision=op == "vision")
+            or "(client-default)"
+        )
+        key = (pid, model, op, False)
+        if key not in seen_routes:
+            seen_routes.add(key)
+            routes.append(WorkloadRoute(provider=pid, model=model, operation=op, fallback=False))
+        if op not in operations:
+            operations.append(op)
+
+    if not routes:
+        return None, budget
+
+    primary = routes[0]
+    distinct_providers = {route.provider for route in routes}
+    distinct_models = {route.model for route in routes}
+    evidence_categories = ("text", "image") if config.providers.allow_external_images else ("text",)
+    ttl = max(300, int(config.providers.timeout * 4))
+    max_requests = min(int(budget["requests_remaining_today"]), 15)
+    max_failures = max(1, min(2, budget["hourly_failure_limit"] - budget["failures_last_hour"]))
+    auth = WorkloadAuthorization(
+        provider=primary.provider if len(distinct_providers) == 1 else "",
+        model=primary.model if len(distinct_models) == 1 else "",
+        operations=tuple(operations),
+        evidence_categories=evidence_categories,
+        source_ids=(),
+        max_sources=1,
+        max_requests=max_requests,
+        expires_at=_utc_after(ttl, base=stamp),
+        acknowledgement_token="",
+        allow_images=bool(config.providers.allow_external_images),
+        max_failures=max_failures,
+        max_retries=0,
+        revoked=False,
+        supervised=False,
+        routes=tuple(routes),
+    )
+    return auth, budget
+
+
 def authorize_dispatch(
     config: Config,
     provider_id: str,
@@ -510,6 +652,12 @@ def authorize_dispatch(
         return False, "retired_provider", f"Provider '{provider_id}' is unsupported or retired."
     if unattended and spec.support_tier == "experimental_cli":
         return False, "unattended_execution_denied", "This provider requires explicit supervision."
+    if unattended and not config.providers.allow_unattended_external:
+        return (
+            False,
+            "authorization_required",
+            "Unattended external processing is disabled (providers.allow_unattended_external = false).",
+        )
     if unattended and workload_auth is None:
         return False, "authorization_required", "Use a bounded manual run for external inference."
 
@@ -897,8 +1045,42 @@ def evaluate_job_schedule(
                 }
 
     # Check live authorization & readiness per required operation
+    unattended_budget = (
+        unattended_external_budget(conn, config, now_iso=stamp)
+        if unattended
+        and workload_auth is None
+        and config.providers.allow_external
+        and config.providers.allow_unattended_external
+        else None
+    )
     for op in req_ops:
         prov_id = mode["operations"].get(op, config.providers.default)
+        spec = PROVIDER_SPECS.get(prov_id)
+        if (
+            unattended_budget is not None
+            and prov_id != "ollama"
+            and spec is not None
+            and "unattended" in spec.supported_modes
+            and prov_id in unattended_budget["allowed_providers"]
+            and (op != "vision" or config.providers.allow_external_images)
+            and (op != "reassessment" or config.providers.allow_external_reassessment)
+        ):
+            if unattended_budget["daily_limit_reached"]:
+                return {
+                    **base,
+                    "decision": "deferred_budget",
+                    "reason_code": "unattended_daily_request_limit_reached",
+                    "next_eligible_at": unattended_budget["next_reset_at"],
+                    "owner_action_required": False,
+                }
+            if unattended_budget["failure_limit_reached"]:
+                return {
+                    **base,
+                    "decision": "deferred_cooldown",
+                    "reason_code": "unattended_failure_limit_reached",
+                    "next_eligible_at": _utc_after(600, base=stamp),
+                    "owner_action_required": True,
+                }
         ok, code, _msg = authorize_dispatch(
             config,
             prov_id,

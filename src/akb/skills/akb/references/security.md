@@ -36,7 +36,7 @@ MCP tool failures return `is_error: true` with `structured_content.error = {code
 `akb_plan_retention` previews aggregate cleanup impact for one source and one category. It requires
 `retention.manage`.
 
-The following 35 operations have no MCP adapter and remain owner-only direct CLI operations:
+The following 45 operations have no MCP adapter and remain owner-only direct CLI operations:
 `vault.initialize`, `capabilities.doctor`, `sources.import_export`, `sources.resolve`,
 `sources.acquire`, `resources.detach`, `config.sensitive`, `processing.plan`, `processing.execute`,
 `processing.extract`, `processing.retry`, `model.verify`, `model.download`,
@@ -44,7 +44,8 @@ The following 35 operations have no MCP adapter and remain owner-only direct CLI
 `queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`, `discord.status`,
 `discord.disconnect`, `telegram.setup`, `telegram.identify`, `telegram.status`, `telegram.sync`, `telegram.disconnect`,
 `telegram.notice`, `telegram.consent`, `telegram.key`, `telegram.list`, `telegram.show`, `telegram.delete`, `telegram.expire`,
-`telegram.purge`. Telegram compliance holds are omitted from agent inbox results, and held
+`telegram.purge`, `setup.detect`, `setup.configure`, `setup.migrate_notes`, `service.install`,
+`service.uninstall`, `service.control`, `service.status`, `service.logs`, `tray.status`, `tray.run`. Telegram compliance holds are omitted from agent inbox results, and held
 Telegram files cannot be imported by path. The two `discord.*` operations are legacy
 maintenance for the retired Discord capture and make no network request.
 

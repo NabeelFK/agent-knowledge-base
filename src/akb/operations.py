@@ -507,6 +507,66 @@ OPERATIONS = MappingProxyType(
             "credential.write db.write workspace.write",
             agent=False,
         ),
+        "setup.detect": op(
+            "Detect local hardware, optional tools, intelligence providers, and agent clients.",
+            "",
+            "local_diagnostics",
+            agent=False,
+        ),
+        "setup.configure": op(
+            "Run interactive or noninteractive owner onboarding and configuration.",
+            "",
+            "config.write workspace.write optional_vault.write",
+            agent=False,
+        ),
+        "setup.migrate_notes": op(
+            "Preview or upgrade legacy pre-marker Obsidian notes while preserving user edits.",
+            "",
+            "vault.write",
+            agent=False,
+        ),
+        "service.install": op(
+            "Register a user-level login startup service bound to this workspace.",
+            "",
+            "os_service.write",
+            agent=False,
+        ),
+        "service.uninstall": op(
+            "Remove user-level login startup registration without touching user data.",
+            "",
+            "os_service.write",
+            agent=False,
+        ),
+        "service.control": op(
+            "Start, stop, restart, pause, or resume the owner monitor service.",
+            "",
+            "os_service.write workspace.write",
+            agent=False,
+        ),
+        "service.status": op(
+            "Inspect user-level login service registration and live monitor state.",
+            "",
+            "local_diagnostics",
+            agent=False,
+        ),
+        "service.logs": op(
+            "Read privacy-safe rotating status logs for the local monitor service.",
+            "",
+            "workspace.read",
+            agent=False,
+        ),
+        "tray.status": op(
+            "Inspect live monitor, Telegram, queue, and startup status headless.",
+            "",
+            "db.read local_diagnostics",
+            agent=False,
+        ),
+        "tray.run": op(
+            "Run the optional lightweight system tray or menu bar status utility.",
+            "",
+            "ui_tray local_diagnostics",
+            agent=False,
+        ),
     }
 )
 assert all(set(operation.permissions) <= PERMISSIONS.keys() for operation in OPERATIONS.values())

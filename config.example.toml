@@ -93,3 +93,22 @@ recognition_model = "PP-OCRv6_medium_rec"
 max_frames = 24
 max_side = 4096
 timeout = 1800
+
+[service]
+# Optional user-login monitor settings (installed only when you run "akb service install").
+write_note = false
+log_max_bytes = 1048576
+log_backups = 3
+
+# Optional bounded unattended external AI processing (off by default; owner-only).
+# Only non-experimental allowlisted cloud providers are eligible; experimental CLIs stay blocked.
+# Request limits bound dispatch count only and are not a guaranteed monetary spending limit.
+# [providers]
+# allow_unattended_external = false
+# unattended_max_requests_per_day = 50
+# unattended_max_failures_per_hour = 3
+
+[tray]
+# Optional lightweight system tray / menu bar utility settings.
+notifications = false
+poll_seconds = 5

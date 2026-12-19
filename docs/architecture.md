@@ -127,6 +127,9 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `mcp_tools.py`, `mcp_server.py` | Optional local stdio MCP server, tool schemas, and gateway dispatch |
 | `skill_assets.py`, `skills/akb/` | Packaged portable agent skill (`SKILL.md`) and progressive reference guides |
 | `agents.py`, `agents_cli.py` | Owner-controlled client integration planning, materialization, MCP registration, and rollback |
+| `setup_service.py`, `setup_cli.py` | Reusable hardware detection, installation profiles, guided terminal onboarding wizard, noninteractive setup, and legacy note migration |
+| `service.py`, `service_cli.py` | Optional user-level login startup registration (Task Scheduler, LaunchAgent, systemd user unit), pause/resume, and privacy-safe rotating status logs |
+| `tray_state.py`, `tray.py` | Headless status aggregation, menu model, privacy-safe notifications, native Windows ctypes tray backend, and optional lazy-imported `pystray` backend |
 | `importers/instagram.py`, `importers/tiktok.py`, `storage.py` | Export parsing (Instagram, TikTok JSON/TXT/ZIP), SQLite state, workspace lock |
 | `adapters.py`, `ingestion.py`, `network_safety.py` | Shared source adapters (Instagram, TikTok, GitHub, Web), unified ingestion, deduplication, conflict-safe reconciliation, and public URL safety |
 | `commands.py`, `library.py` | Knowledge commands and validated manual imports |

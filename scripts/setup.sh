@@ -1,11 +1,48 @@
 #!/bin/sh
 set -eu
-case "${1:-}" in
-  "") target=. ;;
-  --dev) target='.[dev]' ;;
-  *) printf '%s\n' 'Usage: sh scripts/setup.sh [--dev]' >&2; exit 2 ;;
-esac
-[ "$#" -le 1 ] || exit 2
+extras=""
+add_extra() {
+  case "$1" in
+    dev|mcp|telegram|tray) ;;
+    *)
+      printf '%s\n' "Unsupported extra '$1'. Allowed: dev, mcp, telegram, tray." >&2
+      exit 2
+      ;;
+  esac
+  case ",$extras," in
+    *",$1,"*) ;;
+    *) extras="${extras:+$extras,}$1" ;;
+  esac
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dev)
+      add_extra dev
+      shift
+      ;;
+    --extra)
+      [ "$#" -ge 2 ] || { printf '%s\n' 'Usage: sh scripts/setup.sh [--dev] [--extra mcp,telegram,tray]' >&2; exit 2; }
+      old_ifs=$IFS
+      IFS=','
+      for item in $2; do
+        [ -n "$item" ] && add_extra "$item"
+      done
+      IFS=$old_ifs
+      shift 2
+      ;;
+    *)
+      printf '%s\n' 'Usage: sh scripts/setup.sh [--dev] [--extra mcp,telegram,tray]' >&2
+      exit 2
+      ;;
+  esac
+done
+
+target="."
+if [ -n "$extras" ]; then
+  target=".[$extras]"
+fi
+
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 python=${PYTHON:-python3}
@@ -26,4 +63,4 @@ fi
 }
 .venv/bin/python -I -m pip install --no-user --editable "$target"
 .venv/bin/python -m akb doctor
-printf '%s\n' 'Run .venv/bin/akb from the repository root.'
+printf '%s\n' 'Run .venv/bin/akb setup for guided onboarding, or .venv/bin/akb --help.'

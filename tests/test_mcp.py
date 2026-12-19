@@ -36,10 +36,23 @@ class MCPCoreTests(test_organization.OrganizationCase):
         }
         direct_only = {name for name, spec in OPERATIONS.items() if not spec.agent}
         approval_only = {name for name, spec in OPERATIONS.items() if spec.agent and spec.approval}
-        self.assertEqual(len(OPERATIONS), 94)
+        self.assertEqual(len(OPERATIONS), 104)
         self.assertEqual(len(agent_non_approval), 58)
         self.assertEqual(len(approval_only), 1)
-        self.assertEqual(len(direct_only), 35)
+        self.assertEqual(len(direct_only), 45)
+        phase12_direct = {
+            "setup.detect",
+            "setup.configure",
+            "setup.migrate_notes",
+            "service.install",
+            "service.uninstall",
+            "service.control",
+            "service.status",
+            "service.logs",
+            "tray.status",
+            "tray.run",
+        }
+        self.assertLessEqual(phase12_direct, direct_only)
         telegram = {
             f"telegram.{action}"
             for action in (

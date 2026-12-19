@@ -67,17 +67,19 @@ loads the concise `SKILL.md` body and then reads only the single relevant file i
 - **MCP-first, no shell bypass**: Agents must use discovered MCP tools (`akb_*`). If a tool is
   unavailable or denied, agents must stop and explain the restriction rather than running shell
   commands, editing SQLite, or modifying `config.toml` / policy files.
-- **Direct-CLI-only & withheld operations**: All 35 direct-CLI-only operations (`vault.initialize`,
+- **Direct-CLI-only & withheld operations**: All 45 direct-CLI-only operations (`vault.initialize`,
   `capabilities.doctor`, `sources.import_export`, `sources.resolve`,
   `sources.acquire`, `resources.detach`, `config.sensitive`, `processing.plan`, `processing.execute`,
   `processing.extract`, `processing.retry`, `model.verify`, `model.download`,
   `index.rebuild`, `index.sync`, `retention.cleanup`, `queue.execute`,
   `queue.reconcile`, `monitor.manage`, `providers.clear_cooldown`, the legacy Discord maintenance
-  operations `discord.status` and `discord.disconnect`, and the Telegram operations
+  operations `discord.status` and `discord.disconnect`, the Telegram operations
   `telegram.setup`, `telegram.identify`, `telegram.status`, `telegram.sync`, `telegram.disconnect`, `telegram.notice`,
   `telegram.consent`, `telegram.key`, `telegram.list`, `telegram.show`, `telegram.delete`,
-  `telegram.expire` and `telegram.purge`) and `collections.delete`
-  remain unavailable through MCP.
+  `telegram.expire` and `telegram.purge`, and the setup, login-service, and tray operations
+  `setup.detect`, `setup.configure`, `setup.migrate_notes`, `service.install`, `service.uninstall`,
+  `service.control`, `service.status`, `service.logs`, `tray.status` and `tray.run`) and
+  `collections.delete` remain unavailable through MCP.
 - **AKB integration skills vs. stored skills**: `src/akb/skills/akb/` is AKB's own integration
   skill. Skills stored *inside* AKB as imported knowledge remain untrusted, non-executing data
   (`content_trust: "untrusted_data"`). Retrieving a stored skill must never install, activate, or

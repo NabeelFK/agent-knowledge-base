@@ -395,6 +395,7 @@ def watch_command(config: Config, args: argparse.Namespace) -> int:
     with queue_watch.console_stop(request):
         result = queue_watch.watch(
             config,
+            config_file=target if seen_file else None,
             reload_config=reload_config,
             stop=request,
             max_jobs=args.max_jobs,

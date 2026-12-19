@@ -117,7 +117,7 @@ akb sources list --eligible
 
 Collections group existing sources and resources. Planning reassessment works offline. An explicit run uses the configured local Ollama model and stored text to review relevance. Media processing is a separate command. [Collections and reassessment](docs/knowledge.md#collections)
 
-The setup scripts create or reuse a project virtual environment. The package build may fetch its Python build backend. Use `-Dev` on PowerShell or `--dev` on POSIX to include Ruff. The vault-only wrappers are `scripts/setup-vault.ps1 -Vault <path>` and `sh scripts/setup-vault.sh <path>`.
+The setup scripts create or reuse a project virtual environment and leave login startup untouched. Pass `-Extra mcp,telegram,tray` on PowerShell or `--extra mcp,telegram,tray` on POSIX to include optional extras, or `-Dev` / `--dev` for Ruff. Run `akb setup` for the interactive onboarding wizard, `akb setup detect` for hardware and profile recommendations, `akb service install` for optional user-login startup, or `akb tray` for the optional lightweight status utility. The vault-only wrappers are `scripts/setup-vault.ps1 -Vault <path>` and `sh scripts/setup-vault.sh <path>`.
 
 ## Configure AKB
 
@@ -155,6 +155,10 @@ Import, dry run, vault setup, and status work offline. Media mode retrieves publ
 
 The intelligence engine extracts quotes, resource references, and separately flagged visual observations. [Roadmap](ROADMAP.md) The CI configuration targets Ubuntu and Windows. Hardware-backed integration tests are opt-in.
 
+- [Installation guide (Windows, macOS, Linux, profiles, GPU, benchmarks)](docs/installation.md)
+- [Interactive setup wizard and noninteractive configuration](docs/setup-wizard.md)
+- [Agent-assisted installation](docs/agent-installation.md)
+- [User-login startup service and lightweight system tray utility](docs/service-and-tray.md)
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Inbox and processing queue](docs/inbox.md)
 - [Capture from other devices](docs/capture.md)

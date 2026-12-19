@@ -1,6 +1,8 @@
 """Foreground continuous queue execution built on the bounded queue worker."""
 
 import hashlib
+import json
+import os
 import queue
 import re
 import signal
@@ -82,6 +84,64 @@ def monitor_status(workspace: Path) -> dict:
         return {"active": True}
 
 
+def monitor_paused(workspace: Path) -> bool:
+    """Report whether the owner paused queue claiming for this workspace."""
+    try:
+        return managed_child(workspace, "watch.pause").is_file()
+    except (AKBError, OSError):
+        return False
+
+
+def pause_monitor(workspace: Path) -> dict:
+    """Persist an owner pause marker so a running monitor stops claiming new jobs cleanly."""
+    workspace.mkdir(parents=True, exist_ok=True)
+    marker = managed_child(workspace, "watch.pause")
+    marker.write_text("paused\n", encoding="utf-8")
+    return {**monitor_status(workspace), "paused": True}
+
+
+def resume_monitor(workspace: Path) -> dict:
+    """Clear the owner pause marker so a running monitor resumes claiming jobs."""
+    marker = managed_child(workspace, "watch.pause")
+    marker.unlink(missing_ok=True)
+    return {**monitor_status(workspace), "paused": False}
+
+
+def request_monitor_stop(workspace: Path) -> dict:
+    """Create a cooperative stop marker so a running monitor drains and exits cleanly."""
+    workspace.mkdir(parents=True, exist_ok=True)
+    marker = managed_child(workspace, "watch.stop")
+    marker.write_text("stop\n", encoding="utf-8")
+    return {
+        "stop_requested": True,
+        **monitor_status(workspace),
+        "paused": monitor_paused(workspace),
+    }
+
+
+def read_monitor_status(workspace: Path) -> dict | None:
+    """Read the last privacy-safe aggregate status snapshot written by a monitor."""
+    try:
+        path = managed_child(workspace, "watch.status.json")
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (AKBError, OSError, ValueError):
+        return None
+
+
+def _write_monitor_status(workspace: Path, payload: dict) -> None:
+    """Atomically persist privacy-safe aggregate monitor state (counts and codes only)."""
+    try:
+        target = managed_child(workspace, "watch.status.json")
+        tmp = managed_child(workspace, f".watch.status.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
+        os.replace(tmp, target)
+    except (AKBError, OSError):
+        pass
+
+
 def inspect_queue(
     config: Config,
     resources: ResourceObserver,
@@ -98,6 +158,9 @@ def inspect_queue(
     """
     stamp = instant.isoformat(timespec="seconds")
     allow_new = window_open(config.watch.window, instant.astimezone())
+    unattended_opt_in = bool(
+        config.providers.allow_external and config.providers.allow_unattended_external
+    )
     result = {
         "selected": [],
         "skipped": [],
@@ -105,13 +168,23 @@ def inspect_queue(
         "expired_leases": 0,
         "requires_owner_action": 0,
         "window_open": allow_new,
-        "authorization": "manual_external_only",
+        "authorization": (
+            "bounded_unattended_external" if unattended_opt_in else "manual_external_only"
+        ),
         "inspection_complete": True,
         "position": None,
     }
     with database(config.database, readonly=True, timeout=0.25) as conn:
         if not queued(conn):
             return result
+        unattended_auth = None
+        if unattended_opt_in:
+            unattended_auth, budget = scheduler.build_unattended_workload_auth(
+                conn, config, now_iso=stamp
+            )
+            result["unattended_external"] = budget
+            if not budget["enabled"]:
+                result["authorization"] = "manual_external_only"
         next_time = conn.execute(
             """SELECT MIN(eligible_at) FROM processing_jobs
             WHERE state IN ('queued','deferred','retry_wait') AND eligible_at > ?""",
@@ -129,7 +202,13 @@ def inspect_queue(
         if not allow_new:
             return result
         page, result["position"] = scheduler.candidate_page(
-            conn, config, after=after, no_download=no_download, unattended=True, now_iso=stamp
+            conn,
+            config,
+            after=after,
+            workload_auth=unattended_auth,
+            no_download=no_download,
+            unattended=True,
+            now_iso=stamp,
         )
         result["inspection_complete"] = result["position"] is None
         for ev in page:
@@ -213,6 +292,8 @@ def _waiting_state(plan: dict) -> str:
     decisions = {entry["decision"] for entry in plan["skipped"]}
     if "deferred_resources" in decisions:
         return "waiting_for_resources"
+    if "deferred_budget" in decisions:
+        return "waiting_for_daily_budget"
     if "deferred_cooldown" in decisions:
         return "waiting_for_cooldown"
     if decisions & {"blocked_authorization", "blocked_experimental_supervision"}:
@@ -225,6 +306,7 @@ def _waiting_state(plan: dict) -> str:
 def watch(
     config: Config,
     *,
+    config_file: Path | None = None,
     reload_config: Callable[[], Config] | None = None,
     stop: StopRequest | None = None,
     max_jobs: int | None = None,
@@ -289,8 +371,14 @@ def watch(
 
     def emit(state: str, **details) -> dict:
         nonlocal last_event
+        auth_mode = (
+            "bounded_unattended_external"
+            if config.providers.allow_external and config.providers.allow_unattended_external
+            else "manual_external_only"
+        )
         event = {
             **base,
+            "authorization": auth_mode,
             "state": state,
             **counts,
             "blocked": len(blocked),
@@ -298,13 +386,40 @@ def watch(
             **details,
         }
         signature = {k: v for k, v in event.items() if k not in {"polls", "at", "resources"}}
-        if on_event is not None and signature != last_event:
-            on_event({**event, "at": utcnow().isoformat(timespec="seconds")})
+        stamp = utcnow().isoformat(timespec="seconds")
+        if signature != last_event:
+            tg = (
+                remote_state.get("telegram")
+                if isinstance(remote_state.get("telegram"), dict)
+                else {}
+            )
+            _write_monitor_status(
+                workspace,
+                {
+                    "schema_version": 1,
+                    "monitor_id": monitor_id,
+                    "pid": os.getpid(),
+                    "state": state,
+                    "paused": monitor_paused(workspace),
+                    **counts,
+                    "blocked": len(blocked),
+                    "deferred": len(deferred),
+                    "job_id": details.get("job_id", ""),
+                    "stage": details.get("stage", ""),
+                    "stop_reason": details.get("stop_reason", ""),
+                    "telegram_reason_code": tg.get("reason_code", ""),
+                    "updated_at": stamp,
+                },
+            )
+            if on_event is not None:
+                on_event({**event, "at": stamp})
         last_event = signature
         return event
 
+    stop_marker = managed_child(workspace, "watch.stop")
+
     def reason() -> str:
-        if request.stop.is_set():
+        if request.stop.is_set() or stop_marker.is_file():
             return "stop_requested"
         if max_jobs is not None and counts["attempted"] >= max_jobs:
             return "max_jobs"
@@ -433,6 +548,7 @@ def watch(
         file_lock(managed_child(workspace, "watch.lock"), "A queue monitor is active."),
         ThreadPoolExecutor(max_workers=2) as remote_executor,
     ):
+        stop_marker.unlink(missing_ok=True)
         emit("starting")
         try:
             while not (stop_reason := reason()):
@@ -443,6 +559,13 @@ def watch(
                             "Workspace or vault changed. Restart the queue monitor.",
                             "watch_restart_required",
                         )
+                if monitor_paused(workspace):
+                    emit("paused_by_owner")
+                    if exit_when_idle:
+                        stop_reason = "paused_by_owner"
+                        break
+                    wait(min(config.watch.poll_seconds, 2))
+                    continue
                 # The owner's standing consent replaces the per-session --allow-download.
                 downloads = config.automatic_download if no_download is None else not no_download
                 held = False
@@ -545,14 +668,29 @@ def watch(
                         # The job runs once its address is known, so its media can be acquired.
                         candidate, held = None, True
                 if candidate is not None and not reason():
+                    job_auth = None
+                    if (
+                        config.providers.allow_external
+                        and config.providers.allow_unattended_external
+                    ):
+                        with database(config.database, readonly=True, timeout=0.25) as conn:
+                            job_auth, _ = scheduler.build_unattended_workload_auth(
+                                conn, config, now_iso=utcnow().isoformat(timespec="seconds")
+                            )
                     try:
                         run = queue_worker.run_queue(
                             config,
                             job_id=candidate["job_id"],
                             owner_id=monitor_id,
+                            workload_auth=job_auth,
                             no_download=not downloads,
                             write_note=write_note,
                             unattended=True,
+                            config_file=(
+                                config_file
+                                if config_file is not None and config_file.is_file()
+                                else None
+                            ),
                             admit=admit_current,
                             stopping=lambda: bool(reason()),
                             cancel=request.cancel,
@@ -651,5 +789,6 @@ def watch(
             raise
         finally:
             remote_stop.set()
+            stop_marker.unlink(missing_ok=True)
         emit("stopping", stop_reason=stop_reason)
     return emit("stopped", stop_reason=stop_reason)

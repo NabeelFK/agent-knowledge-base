@@ -83,6 +83,9 @@ class ProvidersConfig:
     allow_external_images: bool = False
     allow_external_reassessment: bool = False
     allowed_external: tuple[str, ...] = ()
+    allow_unattended_external: bool = False
+    unattended_max_requests_per_day: int = 50
+    unattended_max_failures_per_hour: int = 3
     allow_experimental: bool = False
     allowed_experimental: tuple[str, ...] = ()
     acknowledged_experimental: tuple[str, ...] = ()
@@ -173,6 +176,23 @@ class CaptureConfig:
 
 
 @dataclass(frozen=True)
+class ServiceConfig:
+    """Optional user-login background monitor settings."""
+
+    write_note: bool = False
+    log_max_bytes: int = 1024 * 1024
+    log_backups: int = 3
+
+
+@dataclass(frozen=True)
+class TrayConfig:
+    """Optional lightweight system tray or menu bar utility settings."""
+
+    notifications: bool = False
+    poll_seconds: int = 5
+
+
+@dataclass(frozen=True)
 class Config:
     workspace: Path
     vault: Path | None = None
@@ -198,6 +218,8 @@ class Config:
     watch: WatchConfig = WatchConfig()
     search: SearchConfig = SearchConfig()
     capture: CaptureConfig = CaptureConfig()
+    service: ServiceConfig = ServiceConfig()
+    tray: TrayConfig = TrayConfig()
     telegram_user_id: str = ""
     telegram_enabled: bool = False
 
@@ -279,6 +301,8 @@ def config_from_settings(values: dict) -> Config:
         watch=WatchConfig(**section("watch")),
         search=SearchConfig(**section("search")),
         capture=CaptureConfig(**section("capture")),
+        service=ServiceConfig(**section("service")),
+        tray=TrayConfig(**section("tray")),
         telegram_user_id=values["telegram.user_id"],
         telegram_enabled=values["telegram.enabled"],
     )

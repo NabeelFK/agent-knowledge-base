@@ -18,6 +18,8 @@ from akb.config import (
     OllamaConfig,
     ProvidersConfig,
     SearchConfig,
+    ServiceConfig,
+    TrayConfig,
     WatchConfig,
 )
 from akb.errors import AKBError, RequestError
@@ -169,6 +171,8 @@ _intelligence = IntelligenceConfig()
 _inbox = InboxConfig()
 _watch = WatchConfig()
 _search = SearchConfig()
+_service = ServiceConfig()
+_tray = TrayConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
 _ocr_setup = "Configure local PaddleOCR and model files before enabling OCR."
 SETTINGS = MappingProxyType(
@@ -373,6 +377,30 @@ SETTINGS = MappingProxyType(
             _providers.allowed_external,
             (list,),
             "provider_list",
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.allow_unattended_external": boolean(
+            "Explicitly authorize bounded unattended background processing with allowlisted "
+            "non-experimental external providers. Off by default; revoke anytime by setting false.",
+            _providers.allow_unattended_external,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.unattended_max_requests_per_day": number(
+            "Daily external request allowance for unattended background processing "
+            "(bounds request count only; not a guaranteed monetary spending limit).",
+            _providers.unattended_max_requests_per_day,
+            1,
+            1000,
+            external_access=True,
+            sensitive=True,
+        ),
+        "providers.unattended_max_failures_per_hour": number(
+            "Hourly external failure circuit-breaker threshold for unattended processing.",
+            _providers.unattended_max_failures_per_hour,
+            1,
+            50,
             external_access=True,
             sensitive=True,
         ),
@@ -751,6 +779,43 @@ SETTINGS = MappingProxyType(
             "telegram_id",
             sensitive=True,
             external_access=True,
+            affects_processing=False,
+        ),
+        "service.write_note": boolean(
+            "Let the optional user-login monitor write notes to the configured Obsidian vault.",
+            _service.write_note,
+            sensitive=True,
+            filesystem=True,
+            affects_processing=False,
+        ),
+        "service.log_max_bytes": number(
+            "Maximum bytes per rotating login-service status log file.",
+            _service.log_max_bytes,
+            65536,
+            10 * 1024 * 1024,
+            sensitive=True,
+            filesystem=True,
+            affects_processing=False,
+        ),
+        "service.log_backups": number(
+            "Maximum rotated login-service status log backup files to retain.",
+            _service.log_backups,
+            1,
+            10,
+            sensitive=True,
+            filesystem=True,
+            affects_processing=False,
+        ),
+        "tray.notifications": boolean(
+            "Show optional desktop status notifications in the system tray or menu bar utility.",
+            _tray.notifications,
+            affects_processing=False,
+        ),
+        "tray.poll_seconds": number(
+            "Seconds between status refreshes in the system tray or menu bar utility.",
+            _tray.poll_seconds,
+            1,
+            60,
             affects_processing=False,
         ),
         **{

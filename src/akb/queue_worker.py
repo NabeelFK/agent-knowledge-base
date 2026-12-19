@@ -609,6 +609,33 @@ class _FencedTrackingClient:
             with self._conn:
                 self._conn.execute("BEGIN IMMEDIATE")
                 self._fence()
+                if self._unattended:
+                    ubudget = scheduler.unattended_external_budget(
+                        self._conn, live_cfg, now_iso=self._now_iso
+                    )
+                    if not ubudget["enabled"] or prov_id not in ubudget["allowed_providers"]:
+                        raise _WorkerAbort(
+                            "authorization_required",
+                            "Unattended external processing is disabled or not permitted for this provider.",
+                        )
+                    if ubudget["daily_limit_reached"]:
+                        raise _WorkerAbort(
+                            "unattended_daily_request_limit_reached",
+                            f"Unattended daily external request allowance reached "
+                            f"({ubudget['requests_used_today']}/{ubudget['daily_request_limit']}).",
+                            defer_until=ubudget["next_reset_at"],
+                            retryable=True,
+                            counted=False,
+                        )
+                    if ubudget["failure_limit_reached"]:
+                        raise _WorkerAbort(
+                            "unattended_failure_limit_reached",
+                            f"Unattended external failure limit reached "
+                            f"({ubudget['failures_last_hour']}/{ubudget['hourly_failure_limit']}).",
+                            defer_until=scheduler._utc_after(600, base=self._now_iso or now()),
+                            retryable=True,
+                            counted=False,
+                        )
                 marker_id = record_dispatch_intent(
                     self._conn,
                     job_id=self._job_id,
@@ -846,6 +873,7 @@ def _check_execution_authorization(
             prov_id,
             op,
             source_id=source_id,
+            model_id=model_for_provider(config, prov_id, operation=op, vision=(op == "vision")),
             has_images=(op == "vision"),
             workload_auth=workload_auth,
             unattended=unattended,
@@ -1028,6 +1056,7 @@ def _execute_claimed_job(
                 prov_id,
                 "reassessment",
                 source_id=source_id,
+                model_id=model_for_provider(config, prov_id, operation="reassessment"),
                 workload_auth=workload_auth,
                 unattended=unattended,
                 now_iso=now_iso,
