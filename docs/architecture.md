@@ -40,9 +40,9 @@ A cut JSON object cannot be parsed, and an attachment carries its checksum. AKB 
 
 Files were chosen over a network receiver, because a folder needs no open port, pairing or firewall rule, and files wait there while AKB is not running. The format does not depend on the folder, so another transport can deliver the same object.
 
-The folder is meant for local programs. Capture from a phone or another computer is planned through a Telegram bot that the user creates and controls. It is optional and not available yet. [Format, security and plans](capture.md)
+The folder is meant for local programs. Capture from a phone or another computer works through a Telegram bot that the user creates and controls. It is optional, experimental and off by default. [Format, security and plans](capture.md)
 
-The Telegram release gate prevents live access, and the transport tests use simulated responses. `telegram_sync.py` records each page of updates and the next offset in one transaction before acknowledging it, checks the private sender and chat, and puts accepted parts on a compliance hold in the inbox. `telegram_crypto.py` encrypts held content and delivery records. `telegram_privacy.py` handles consent, deletion, expiry and purge. The monitor runs at most one Telegram pass at a time alongside local queue work. [Telegram capture](telegram.md)
+The owner-only `telegram.enabled` setting gates every token read and Telegram request, and the transport tests use simulated responses. `telegram_sync.py` records each page of updates and the next offset in one transaction before acknowledging it, and checks the private sender and chat. It submits links through `capture.submit`, like local capture, and puts other accepted parts on an encrypted compliance hold in the inbox. `telegram_crypto.py` encrypts held content and delivery records. `telegram_privacy.py` handles consent, deletion, expiry and purge. The monitor runs at most one Telegram pass at a time alongside local queue work. [Telegram capture](telegram.md)
 
 Discord capture was never released and has been retired. `discord_cli.py` keeps two offline legacy commands that report leftover Discord records and remove the old Discord token entry. Schema version 8 and its tables stay so earlier workspaces upgrade without losing rows.
 

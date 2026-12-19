@@ -1,6 +1,7 @@
 """Foreground continuous queue execution built on the bounded queue worker."""
 
 import hashlib
+import queue
 import re
 import signal
 import sqlite3
@@ -19,7 +20,6 @@ from akb import (
     queue_service,
     queue_worker,
     scheduler,
-    telegram_api,
     telegram_cli,
 )
 from akb.config import Config
@@ -276,12 +276,14 @@ def watch(
     waits: dict[tuple[str, str], dict] = {}
     scan_next_at = None
     memory = capture.Memory()
-    next_remote_poll = {"telegram": 0.0}
     # Earlier unsettled captures are checked when download permission changes, then rarely.
     recovery = {"permitted": None, "next": 0.0}
     link_failures: dict[str, int] = {}
     remote_state: dict[str, dict] = {}
     remote_passes: dict[str, Future] = {}
+    remote_results: dict[str, queue.SimpleQueue] = {}
+    remote_off: dict[str, threading.Event] = {}
+    remote_busy = threading.Event()
     remote_stop = threading.Event()
 
     def emit(state: str, **details) -> dict:
@@ -351,45 +353,77 @@ def watch(
         details = {"waiting": len(waiting), "reason_codes": sorted(codes)}
         return {"captures": details}, found["remaining"] > 0
 
+    def remote_outcome(name, call):
+        try:
+            result = call()
+            details = dict(result)
+            if result.get("reason_code"):
+                details["reason_code"] = result["reason_code"]
+        except LockBusy:
+            details = {"reason_code": f"{name}_busy"}
+        except RequestError as exc:
+            details = {"reason_code": exc.code}
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in {
+                sqlite3.SQLITE_BUSY,
+                sqlite3.SQLITE_LOCKED,
+            }:
+                raise
+            details = {"reason_code": "database_busy"}
+        except (OSError, AKBError):
+            details = {"reason_code": f"{name}_workspace_unavailable"}
+        return details
+
     def collect_remote(executor, name, enabled, interval, run, *args, **options):
-        pending = remote_passes.get(name)
-        if pending is not None and pending.done():
-            try:
-                result = pending.result()
-                details = dict(result)
-                if result.get("reason_code"):
-                    details["reason_code"] = result["reason_code"]
-            except LockBusy:
-                details = {"reason_code": f"{name}_busy"}
-            except RequestError as exc:
-                details = {"reason_code": exc.code}
-            except sqlite3.OperationalError as exc:
-                if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in {
-                    sqlite3.SQLITE_BUSY,
-                    sqlite3.SQLITE_LOCKED,
-                }:
-                    raise
-                details = {"reason_code": "database_busy"}
-            except (OSError, AKBError):
-                details = {"reason_code": f"{name}_workspace_unavailable"}
-            remote_passes.pop(name)
-            next_remote_poll[name] = monotonic() + interval
-            remote_state[name] = details
-            if details:
-                emit(f"{name}_checked", **{name: details})
+        loop = remote_passes.get(name)
+        if loop is not None:
+            # Passes keep running while a job is processed, so receipts and new messages never
+            # wait for the job. Their outcomes are reported here, in order.
+            while True:
+                try:
+                    kind, value = remote_results[name].get_nowait()
+                except queue.Empty:
+                    break
+                if kind == "error":
+                    raise value
+                remote_state[name] = value
+                if value:
+                    emit(f"{name}_checked", **{name: value})
+            if loop.done():
+                loop.result()
+                remote_passes.pop(name)
         if not enabled:
-            next_remote_poll[name] = 0.0
+            if name in remote_off:
+                remote_off[name].set()
             remote_state.pop(name, None)
-        elif name not in remote_passes and monotonic() >= next_remote_poll[name] and not reason():
-            # A slow remote response should leave local capture scans and queue jobs runnable.
-            remote_passes[name] = executor.submit(
-                run,
-                config,
-                *args,
-                clock=lambda: utcnow().timestamp(),
-                stopping=lambda: remote_stop.is_set() or bool(reason()),
-                **options,
-            )
+        elif name not in remote_passes and not reason():
+            off, results = threading.Event(), queue.SimpleQueue()
+            remote_off[name], remote_results[name] = off, results
+
+            def passes():
+                while not (remote_stop.is_set() or off.is_set() or reason()):
+                    remote_busy.set()
+                    try:
+                        # The current configuration, so an owner change applies to the next pass.
+                        details = remote_outcome(
+                            name,
+                            lambda: run(
+                                config,
+                                *args,
+                                clock=lambda: utcnow().timestamp(),
+                                stopping=lambda: remote_stop.is_set() or bool(reason()),
+                                **options,
+                            ),
+                        )
+                    except BaseException as exc:
+                        results.put(("error", exc))
+                        return
+                    finally:
+                        remote_busy.clear()
+                    results.put(("result", details))
+                    remote_stop.wait(interval)
+
+            remote_passes[name] = executor.submit(passes)
 
     workspace.mkdir(parents=True, exist_ok=True)
     captures: dict = {}
@@ -433,7 +467,7 @@ def watch(
                     collect_remote(
                         remote_executor,
                         "telegram",
-                        telegram_api.RELEASED and config.telegram_user_id,
+                        config.telegram_enabled and config.telegram_user_id,
                         telegram_cli.POLL_SECONDS,
                         telegram_cli.run_sync,
                     )
@@ -570,7 +604,7 @@ def watch(
                     exit_when_idle
                     and plan is not None
                     and candidate is None
-                    and not remote_passes
+                    and not remote_busy.is_set()
                     and not held
                 ):
                     stop_reason = "no_runnable_work"
@@ -605,9 +639,6 @@ def watch(
                     delay = min(delay, config.watch.poll_seconds)
                 if held:
                     delay = min(delay, config.pace_seconds)
-                for due in next_remote_poll.values():
-                    if due > monotonic():
-                        delay = min(delay, due - monotonic())
                 if max_runtime_seconds is not None:
                     delay = min(delay, max(0, max_runtime_seconds - (monotonic() - started)))
                 wait(delay)

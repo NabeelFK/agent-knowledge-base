@@ -63,9 +63,12 @@ also stores the messages under its own privacy policy: https://telegram.org/priv
 
 ## AI and other processing
 
-Captures received through this bot are kept on hold. They are not processed by AI,
-indexed, published or used to train models. If this changes, I will update this policy
-and ask for consent again first.
+Links sent to this bot are saved as sources in my knowledge base. My software may
+download the linked content directly from its original publisher and process that copy,
+including AI relevance decisions and summaries, search indexing and notes. Text and files
+sent directly to the bot are kept on hold. They are not processed by AI, indexed,
+published or used to train models. If this changes, I will update this policy and ask
+for consent again first.
 
 ## Retention
 

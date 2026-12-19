@@ -1,7 +1,6 @@
 """Gated HTTPS client for the hosted Telegram Bot API."""
 
 import json
-import os
 import re
 import time
 from contextlib import contextmanager
@@ -10,10 +9,6 @@ from http.client import HTTPException, HTTPSConnection
 from akb.credentials import Secret, parse_telegram_token
 from akb.errors import RequestError
 
-# Live access stays closed. Only an owner who runs a personal trial opens it, for one process,
-# with AKB_TELEGRAM_LIVE_TRIAL=1. Telegram-derived processing stays on hold either way.
-TRIAL_VARIABLE = "AKB_TELEGRAM_LIVE_TRIAL"
-RELEASED = os.environ.get(TRIAL_VARIABLE) == "1"
 HOST = "api.telegram.org"
 POLL_TIMEOUT = 5
 NETWORK_TIMEOUT = 8
@@ -31,9 +26,13 @@ class TelegramError(RequestError):
         self.retry_after = retry_after
 
 
-def require_released():
-    if not RELEASED:
-        raise RequestError("Live Telegram capture is disabled.", "telegram_not_released")
+def require_enabled(config):
+    """Refuse every token read and network request until the owner turns Telegram on."""
+    if not config.telegram_enabled:
+        raise RequestError(
+            "Telegram capture is off. The owner can run 'akb config set telegram.enabled true'.",
+            "telegram_disabled",
+        )
 
 
 def positive_id(value):
@@ -42,7 +41,7 @@ def positive_id(value):
 
 @contextmanager
 def live_request(method, path, body):
-    require_released()
+    # Callers check telegram.enabled before they read the token or build a client.
     # http.client uses the specified TLS host directly and does not follow redirects or proxies.
     connection = HTTPSConnection(HOST, timeout=NETWORK_TIMEOUT)
     try:
@@ -241,7 +240,7 @@ class Client:
             "sendMessage",
             {
                 "chat_id": user_id,
-                "text": text or "Accepted into the AKB inbox. Processing is on hold.",
+                "text": text or "Received by AKB.",
                 "reply_parameters": {"message_id": message_id},
             },
         )

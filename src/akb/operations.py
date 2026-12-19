@@ -434,7 +434,7 @@ OPERATIONS = MappingProxyType(
             agent=False,
         ),
         "telegram.identify": op(
-            "Show the numeric IDs of senders to your bot for a personal trial, storing nothing.",
+            "Show the numeric IDs of private senders to your bot, storing nothing.",
             "external.fetch",
             "external_network",
             agent=False,

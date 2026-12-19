@@ -640,7 +640,7 @@ def discover_models(config: Config, provider_id: str) -> dict:
     spec = resolve_spec(provider_id)
     if spec.id == "ollama":
         try:
-            tags = Ollama(config.ollama)._request("/api/tags")
+            tags = Ollama(config.ollama).request("/api/tags")
             names = sorted(
                 {
                     str(item["name"])

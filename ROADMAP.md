@@ -73,7 +73,7 @@ The first public release, v0.1.0, is planned as a complete product, not a previe
 
 **Continuous capture**
 - Optional background processing with the existing queue monitor, started manually or at user login. You choose it during setup, it needs no administrator rights, and you can inspect, stop or remove it at any time without losing knowledge
-- Optional capture from your phone and other computers through a Telegram bot that you create and control. Telegram is selected and its receiver is implemented, but live use is not available yet. Its release depends on real-device testing and on confirming what Telegram's developer rules require. Telegram keeps unread items for up to 24 hours while your computer is off. AKB runs no server, and everything else works without a Telegram account
+- Optional capture from your phone and other computers through a Telegram bot that you create and control. Available as an experimental, owner-activated feature that is off by default. Links become sources queued for processing; text and files you send directly stay on hold. Wider testing on real devices continues, and questions about Telegram's developer rules remain open. Telegram keeps unread items for up to 24 hours while your computer is off. AKB runs no server, and everything else works without a Telegram account
 - Sharing from iPhone, Android and desktop through Telegram's own share and message features, which still needs testing on real devices. An iPhone Shortcut remains optional
 - Capture from a desktop browser
 - A command that shows and, after your confirmation, removes what came from Telegram, without touching notes you edited or sources you also added in another way

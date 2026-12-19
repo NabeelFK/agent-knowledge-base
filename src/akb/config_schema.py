@@ -650,6 +650,14 @@ SETTINGS = MappingProxyType(
             affects_processing=False,
             setup="Create the folder first. Its files become inbox submissions.",
         ),
+        "telegram.enabled": boolean(
+            "Let the queue monitor and Telegram commands contact the owner's bot. Off by default.",
+            _core.telegram_enabled,
+            sensitive=True,
+            external_access=True,
+            affects_processing=False,
+            setup="Set telegram.user_id, accept 'akb telegram notice', then run 'akb telegram setup'.",
+        ),
         "telegram.user_id": string(
             "Numeric user ID authorized to send captures to the Telegram bot in private.",
             "",

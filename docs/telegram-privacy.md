@@ -1,6 +1,6 @@
 # Telegram privacy and operator guide
 
-Telegram capture is under development and live access is disabled in this build. This guide explains how AKB handles Telegram captures on your own computer and what you take on when you run your own bot. It is not legal advice. Adapt the [privacy policy template](telegram-privacy-policy-template.md) for your bot.
+Telegram capture is experimental and off until the owner sets `telegram.enabled`. This guide explains how AKB handles Telegram captures on your own computer and what you take on when you run your own bot. It is not legal advice. Adapt the [privacy policy template](telegram-privacy-policy-template.md) for your bot.
 
 ## Who is responsible
 
@@ -29,13 +29,13 @@ AKB accepts URLs, text, captions and supported files that the configured persona
 
 Telegram operates the chat and file service and keeps its own copies under its own policy. AKB keeps an encrypted copy in the workspace you choose. The bot token and the encryption key are separate entries in the operating system's credential store. Nothing is sent to the AKB maintainers or any other service.
 
-Held captures create no sources, processing jobs, search entries, AI requests or vault notes. Use `akb telegram list` to inspect status and part IDs, and `akb telegram show <submission-id>` to read one held part. Keep held evidence out of local imports, indexing and shared folders. Copying held content elsewhere to import, index or process it bypasses the hold and is unsupported. AKB recognizes held files by location and provenance, not by checksum, so it cannot detect such copies.
+Links you send are released from the hold and become ordinary sources; see [links and held content](telegram.md#links-and-held-content). Held captures, meaning text, captions and files you send directly, create no sources, processing jobs, search entries, AI requests or vault notes. Use `akb telegram list` to inspect status and part IDs, and `akb telegram show <submission-id>` to read one held part. Keep held evidence out of local imports, indexing and shared folders. Copying held content elsewhere to import, index or process it bypasses the hold and is unsupported. AKB recognizes held files by location and provenance, not by checksum, so it cannot detect such copies.
 
 ## Consent and withdrawal
 
-- Read `akb telegram notice` and your published policy before opting in. Accept with `akb telegram consent --accept-policy telegram-hold-v2`. Setup and polling require consent to the current notice for the configured account. Consent covers only messages sent after it is given, and a new notice version needs fresh consent.
+- Read `akb telegram notice` and your published policy before opting in. Accept with `akb telegram consent --accept-policy telegram-v3`. Setup and polling require consent to the current notice for the configured account. Consent covers only messages sent after it is given, and a new notice version needs fresh consent.
 - Withdraw consent at any time with `akb telegram disconnect`. It also removes the stored bot token. Held captures and the encryption key stay, so you can still read and delete them. `akb telegram purge` also erases the held captures and the key.
-- Telegram keeps unconsumed updates for at most 24 hours. An AKB receipt confirms that all supported parts of a message were accepted into the local inbox and remain on hold. Check the inbox where possible, then resend a message without a receipt as a new message. [Telegram Bot API update retention](https://core.telegram.org/bots/api#getting-updates)
+- Telegram keeps unconsumed updates for at most 24 hours. An AKB receipt confirms that all supported parts of a message were accepted, and says whether each link was queued for processing and each other part held. It never says that processing finished. Check the inbox where possible, then resend a message without a receipt as a new message. [Telegram Bot API update retention](https://core.telegram.org/bots/api#getting-updates)
 
 ## At-rest encryption
 
@@ -120,7 +120,7 @@ Before an approved trial or any use, adapt the [privacy policy template](telegra
 
 ## Telegram compliance limitations
 
-Telegram has not reviewed or approved AKB's encryption design, its remaining unencrypted metadata, its consent flow or any AI processing. Nothing in AKB certifies compliance with Telegram's terms. Live access stays disabled, and held captures stay excluded from AI, until these questions are settled:
+Telegram has not reviewed or approved AKB's encryption design, its remaining unencrypted metadata, its consent flow or any AI processing. Nothing in AKB certifies compliance with Telegram's terms. These questions are unresolved. An operator who turns on `telegram.enabled` accepts that risk, including processing of publisher copies under question 5. Directly sent content stays held and excluded from AI:
 
 1. Does application-level encryption with the key in the OS credential store, and an optional separately stored recovery export, satisfy the requirement that user data is encrypted at rest and stored separately from its key?
 2. Is the unencrypted operational metadata listed above acceptable?
@@ -131,4 +131,4 @@ Telegram has not reviewed or approved AKB's encryption design, its remaining une
 
 ## AI and original-source evidence
 
-All Telegram-derived data stays on hold, including directly submitted content, links, captions and transport metadata. The Bot Terms separately refer to Telegram's Content Licensing terms, whose AI restrictions extend to deployment as well as training and list narrow, qualified exceptions. An independently authorized copy from the original publisher has different provenance. A Telegram message and its selected URL, preview, caption or metadata still came from Telegram. User consent to local capture does not settle whether Telegram permits user-directed AI inference or storage of derivatives. [Telegram Bot Developer Terms](https://telegram.org/tos/bot-developers) · [Telegram Content Licensing and AI Scraping Terms](https://telegram.org/tos/content-licensing)
+Directly submitted text, captions, files and transport metadata stay on hold. A link is released: AKB stores its URL in plain text as a source and may fetch and process the publisher's copy, which questions 4 and 5 leave unresolved. The Bot Terms separately refer to Telegram's Content Licensing terms, whose AI restrictions extend to deployment as well as training and list narrow, qualified exceptions. An independently authorized copy from the original publisher has different provenance. A Telegram message and its selected URL, preview, caption or metadata still came from Telegram. User consent to local capture does not settle whether Telegram permits user-directed AI inference or storage of derivatives. [Telegram Bot Developer Terms](https://telegram.org/tos/bot-developers) · [Telegram Content Licensing and AI Scraping Terms](https://telegram.org/tos/content-licensing)

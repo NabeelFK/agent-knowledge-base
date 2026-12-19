@@ -168,9 +168,9 @@ A program on the same computer can also call `akb capture create`.
 
 If a share contains text with a link, put the link into `url`. A link inside `text` is stored as plain text.
 
-## Planned: capture from a phone or another computer
+## Capture from a phone or another computer (experimental)
 
-You cannot use this yet. Telegram is the selected transport. You will send links, text and supported files to a Telegram bot that you create and control, from Telegram's own share and message features on iPhone, Android and desktop. AKB collects them when it runs and adds them to the same inbox, on hold. The receiver is implemented and tested with simulated messages. Live use stays disabled until real-device testing and a review of Telegram's developer rules are complete. Local capture and everything else work without a Telegram account. [Telegram capture](telegram.md) · [Privacy and operator guide](telegram-privacy.md)
+You send links, text and supported files to a Telegram bot that you create and control, from Telegram's own share and message features on iPhone, Android and desktop. AKB collects them when it runs. Links become ordinary sources queued for processing; text and files you send directly stay encrypted on hold. Telegram is off by default; turn it on with `akb config set telegram.enabled true` after reading the privacy guide. Telegram's developer rules on AI use of such content are unresolved, and each bot operator carries that responsibility. Local capture and everything else work without a Telegram account. [Telegram capture](telegram.md) · [Privacy and operator guide](telegram-privacy.md)
 
 ### Retired: Discord
 

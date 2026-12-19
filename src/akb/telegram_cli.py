@@ -107,7 +107,7 @@ def _ready(conn, config):
 
 
 def run_sync(config, *, clock=time.time, stopping=lambda: False):
-    telegram_api.require_released()
+    telegram_api.require_enabled(config)
     if not config.telegram_user_id:
         raise RequestError("Configure telegram.user_id first.", "telegram_not_configured")
     with _lock(config, wait=0), database(config.database) as conn:
@@ -136,7 +136,7 @@ def identify(config, from_stdin):
     The user ID that setup needs is not shown in the Telegram app. Nothing is stored, and the
     updates stay unconfirmed, so no message is consumed. Message content is never returned.
     """
-    telegram_api.require_released()
+    telegram_api.require_enabled(config)
     token = credentials.prompt_token(
         from_stdin, credentials.parse_telegram_token, "Telegram bot token (hidden): "
     )
@@ -157,7 +157,7 @@ def identify(config, from_stdin):
 
 
 def _setup(config, from_stdin):
-    telegram_api.require_released()
+    telegram_api.require_enabled(config)
     if not config.telegram_user_id:
         raise RequestError("Configure telegram.user_id first.", "telegram_not_configured")
     with _lock(config), database(config.database) as conn:
@@ -185,7 +185,7 @@ def status(config):
     from akb import storage, telegram_crypto
 
     result = {
-        "available": telegram_api.RELEASED,
+        "enabled": config.telegram_enabled,
         "configured": bool(config.telegram_user_id),
         "paired": False,
         "consented": False,

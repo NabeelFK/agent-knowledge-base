@@ -167,6 +167,18 @@ class ProviderRegistryAndConfigTests(unittest.TestCase):
             self.assertEqual(exc_ctx.exception.code, "sensitive_configuration")
 
 
+class OllamaModelDiscoveryTests(unittest.TestCase):
+    def test_installed_ollama_models_are_listed_from_the_loopback_api(self):
+        from akb.intelligence.ollama import Ollama
+
+        tags = {"models": [{"name": "synthetic-b"}, {"name": "synthetic-a"}, {"other": 1}]}
+        with patch.object(Ollama, "request", return_value=tags) as request:
+            found = discover_models(Config(Path(".akb")), "ollama")
+        request.assert_called_once_with("/api/tags")
+        self.assertEqual(found["discovery_mode"], "local_installed")
+        self.assertEqual([m["id"] for m in found["models"]], ["synthetic-a", "synthetic-b"])
+
+
 class ExternalAuthorizationAndDisclosureTests(unittest.TestCase):
     def test_external_authorization_fails_closed_by_default(self):
         with tempfile.TemporaryDirectory() as td:

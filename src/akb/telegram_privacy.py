@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from akb import capture, credentials, inbox, storage, telegram_crypto
 from akb.errors import AKBError, RequestError
 
-NOTICE = "telegram-hold-v2"
+NOTICE = "telegram-v3"
 RETENTION_SECONDS = 7 * 24 * 60 * 60
 REPLAY_SECONDS = 48 * 60 * 60
 UPDATE_SECONDS = 24 * 60 * 60
@@ -37,13 +37,21 @@ def disclosure():
         "data": "Submitted URLs, text and files, Telegram account, bot and message identifiers, "
         "file retrieval data and delivery state. The bot token and a separate encryption key go "
         "in the OS credential store.",
-        "storage": "Held captures and their delivery records are encrypted in the selected local "
+        "links": "A link you send is released from the hold. AKB registers it as an ordinary "
+        "source with its URL in plain text, queues it for processing and, when you allow "
+        "automatic downloads, fetches the content from its original publisher. That publisher "
+        "copy goes through the processing pipeline, including relevance decisions and synthesis "
+        "by your configured intelligence providers, and becomes part of the search index and "
+        "knowledge notes. External providers still need their own authorization.",
+        "storage": "Text and files you send directly stay encrypted and held in the selected local "
         "AKB workspace. They are excluded from AI, processing, indexing and vault output.",
         "retention": "Held records expire seven days after sending, within the following hour. "
         "Run 'akb telegram expire' when the receiver is stopped. Short-lived keyed deletion "
-        "fingerprints prevent replay.",
-        "updates": "Telegram keeps unconsumed updates for up to 24 hours. A receipt confirms "
-        "inbox acceptance only. Resend as a new message if you did not receive a receipt.",
+        "fingerprints prevent replay. Sources registered from links are independent of Telegram "
+        "retention and deletion; remove them like any other source.",
+        "updates": "Telegram keeps unconsumed updates for up to 24 hours. A receipt says whether "
+        "each part was queued or held, never that processing finished. Resend as a new message "
+        "if you did not receive a receipt.",
         "withdrawal": "Use 'akb telegram disconnect' to withdraw consent and remove the stored "
         "token, or 'akb telegram purge --yes' to also erase held captures and the encryption "
         "key. Local commands do not remove Telegram copies. Revoke the token through BotFather.",
@@ -332,6 +340,15 @@ def _legacy_submission(row, index):
     return capture.delivery_id(identity, "akb-capture:telegram")
 
 
+def capture_id(sub_id):
+    """The capture ID under which a Telegram part enters the ordinary capture path."""
+    return "telegram-" + sub_id.removeprefix("sub-")
+
+
+def released_submission(sub_id):
+    return capture.delivery_id(capture_id(sub_id), "akb-capture")
+
+
 def legacy_file_held(conn, name):
     match = STAGED_NAME.fullmatch(name)
     if not match or conn.execute("PRAGMA user_version").fetchone()[0] < 9:
@@ -385,16 +402,24 @@ def list_captures(conn, *, limit=50, before=0):
             "SELECT id FROM inbox_submissions WHERE runtime_channel=?", (inbox.TELEGRAM_CHANNEL,)
         )
     }
+
+    def part(sub):
+        # A released link is an ordinary capture submission, with an ID derived from the part ID.
+        link = released_submission(sub)
+        if conn.execute(
+            "SELECT 1 FROM inbox_submissions WHERE id=? AND runtime_channel=?",
+            (link, inbox.CAPTURE_CHANNEL),
+        ).fetchone():
+            return {"submission": link, "accepted": True, "queued": True}
+        return {"submission": sub, "accepted": sub in accepted}
+
     items = [
         {
             "capture_key": row["message_key"],
             "expires_at": row["expires_at"],
             "state": row["state"],
             "reason_code": row["reason"],
-            "parts": [
-                {"submission": sub, "accepted": sub in accepted}
-                for sub in json.loads(row["submissions"])
-            ],
+            "parts": [part(sub) for sub in json.loads(row["submissions"])],
         }
         for row in rows[:limit]
     ]

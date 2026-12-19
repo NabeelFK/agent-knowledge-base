@@ -214,27 +214,50 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(self.bot.offsets, [None])
         self.assertEqual(self.offset(), 17)
         self.assertEqual(self.bot.receipts, [])
-        self.assertEqual(self.rows("sources"), [])
-        self.assertEqual(self.rows("processing_jobs"), [])
+        # The link is released to the ordinary capture path: one source and one queued job.
+        (source,) = self.rows("sources")
+        self.assertIn(URL, source["payload"])
+        self.assertEqual(len(self.rows("processing_jobs")), 1)
+        recorded = json.dumps(source, default=str)
+        for private in (str(OWNER), str(BOT), "synthetic note", 'note"', "🌱"):
+            self.assertNotIn(private, recorded)
         with storage.database(self.cfg.database, readonly=True) as conn:
             entries = inbox.list_submissions(conn)["submissions"]
-        self.assertEqual({row["submission_type"] for row in entries}, {"url", "text"})
-        self.assertEqual(len(entries), 3)
+        (link,) = [row for row in entries if row["submission_type"] == "url"]
+        self.assertEqual((link["origin"], link["runtime_channel"]), ("telegram", "capture"))
+        self.assertEqual(link["source_id"], source["id"])
+        held = [row for row in entries if row["submission_type"] != "url"]
+        self.assertEqual(len(held), 2)
         contents = set()
-        for row in entries:
+        for row in held:
             self.assertEqual(row["registration_outcome"], "telegram_compliance_hold")
             self.assertEqual(row["original_ref"], "")
             self.assertTrue(row["staged_path"].endswith(".akbt"))
             contents.add(self.plain(row))
             with self.assertRaises(RequestError):
                 inbox.verify_staged_file(self.cfg, row)
-        self.assertEqual(contents, {b"synthetic note", URL.encode(), mixed.encode()})
+        # The text around a link stays held, encrypted and unprocessed.
+        self.assertEqual(contents, {b"synthetic note", mixed.encode()})
         self.assertNotIn("fixture", json.dumps(self.rows("telegram_captures"), default=str))
         self.bot.inspect_receipt = lambda: self.assertEqual(len(self.rows("inbox_submissions")), 3)
         self.assertEqual(self.run_pass()["states"], {"sent": 2})
         self.assertEqual(self.bot.offsets, [None, 17])
         self.assertTrue(all(item["chat_id"] == OWNER for item in self.bot.receipts))
-        self.assertTrue(all("Processing is on hold" in item["text"] for item in self.bot.receipts))
+        texts = {item["reply_parameters"]["message_id"]: item["text"] for item in self.bot.receipts}
+        self.assertEqual(
+            texts,
+            {
+                1: "Queued in AKB for processing: 1 link. "
+                "Saved in AKB and held, not processed: 1 item.",
+                2: "Saved in AKB and held, not processed: 1 item.",
+            },
+        )
+        # Telegram list reports the released link as accepted under its capture submission.
+        with storage.database(self.cfg.database, readonly=True) as conn:
+            listed = telegram_privacy.list_captures(conn)["captures"]
+        parts = [part for item in listed for part in item["parts"]]
+        self.assertIn({"submission": link["id"], "accepted": True, "queued": True}, parts)
+        self.assertTrue(all(part["accepted"] for part in parts))
 
     def test_replay_and_smaller_offset_after_inactivity(self):
         self.bot.updates = [message(450, 1, text="note")]
@@ -496,15 +519,13 @@ class TelegramTests(EncryptedCase):
             patch.object(credentials, "system_store", side_effect=AssertionError("secret store")),
             patch.object(telegram_api, "HTTPSConnection", side_effect=AssertionError("network")),
         ):
-            self.assertFalse(telegram_cli.status(self.cfg)["available"])
+            self.assertFalse(telegram_cli.status(self.cfg)["enabled"])
             for operation in ("setup", "sync"):
                 out, err = io.StringIO(), io.StringIO()
                 with redirect_stdout(out), redirect_stderr(err):
                     code = cli.main(["telegram", operation, "--json"])
                 self.assertNotEqual(code, 0)
-                self.assertIn("telegram_not_released", out.getvalue() + err.getvalue())
-            with self.assertRaises(RequestError), telegram_api.live_request("GET", "/", None):
-                self.fail("live request unexpectedly entered")
+                self.assertIn("telegram_disabled", out.getvalue() + err.getvalue())
 
     def test_consent_is_versioned_user_bound_and_revoked_before_store_access(self):
         self.bot.updates = [message(1, 1, text="synthetic held capture")]
@@ -518,7 +539,7 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(len(self.rows("inbox_submissions")), 1)
         previous = self.bot.calls[:]
         with (
-            patch.object(telegram_api, "RELEASED", True),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
             patch.object(credentials, "prompt_token", side_effect=AssertionError("token prompt")),
             patch.object(credentials, "load_telegram", side_effect=AssertionError("token read")),
             patch.object(credentials, "load_telegram_key", side_effect=AssertionError("key read")),
@@ -695,6 +716,72 @@ class TelegramTests(EncryptedCase):
             code = telegram_cli.telegram_command(self.cfg, parser.parse_args(["telegram", *argv]))
         return code, json.loads(out.getvalue())
 
+    def test_receipts_say_whether_a_link_was_queued_or_already_known(self):
+        self.bot.updates = [message(1, 1, text=URL)]
+        self.run_pass()
+        self.run_pass()
+        self.bot.updates = [message(2, 2, text=URL)]
+        self.run_pass()
+        self.run_pass()
+        with storage.database(self.cfg.database) as conn, conn:
+            conn.execute("UPDATE processing_jobs SET state='completed'")
+        self.bot.updates = [message(3, 3, text=URL)]
+        self.run_pass()
+        self.run_pass()
+        self.assertEqual(
+            [item["text"] for item in self.bot.receipts],
+            [
+                "Queued in AKB for processing: 1 link.",
+                "Already queued in AKB: 1 link.",
+                "Already in AKB, not queued again: 1 link.",
+            ],
+        )
+        self.assertEqual((len(self.rows("sources")), len(self.rows("processing_jobs"))), (1, 1))
+        self.assertFalse(
+            any("process" in t and "finished" in t for t in map(str, self.bot.receipts))
+        )
+
+    def test_an_interrupted_release_is_resumed_without_a_second_job(self):
+        self.bot.updates = [message(1, 1, text=URL)]
+        original = sync._save
+        calls = []
+
+        def interrupt_after_release(*args, **kwargs):
+            # The first save after the link entered the inbox is lost, as in a crash.
+            if self.rows("inbox_submissions") and not calls:
+                calls.append(1)
+                raise KeyboardInterrupt
+            return original(*args, **kwargs)
+
+        with patch.object(sync, "_save", side_effect=interrupt_after_release):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_pass()
+        self.now += 60
+        self.run_pass()
+        self.run_pass()
+        self.assertEqual(len(self.rows("inbox_submissions")), 1)
+        self.assertEqual(len(self.rows("processing_jobs")), 1)
+        self.assertEqual(
+            [item["text"] for item in self.bot.receipts], ["Queued in AKB for processing: 1 link."]
+        )
+
+    def test_telegram_deletion_and_purge_leave_released_sources(self):
+        link = [{"type": "url", "offset": 0, "length": len(URL)}]
+        self.bot.updates = [message(1, 1, text=URL + " synthetic held words", entities=link)]
+        self.run_pass()
+        self.run_pass()
+        (row,) = self.rows("telegram_captures")
+        code, _ = self.lifecycle("delete", row["message_key"], "--yes")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.rows("telegram_captures"), [])
+        (left,) = self.rows("inbox_submissions")
+        self.assertEqual((left["submission_type"], left["runtime_channel"]), ("url", "capture"))
+        self.assertEqual((len(self.rows("sources")), len(self.rows("processing_jobs"))), (1, 1))
+        code, _ = self.lifecycle("purge", "--yes")
+        self.assertEqual(code, 0)
+        self.assertEqual((len(self.rows("sources")), len(self.rows("processing_jobs"))), (1, 1))
+        self.assertEqual(len(self.rows("inbox_submissions")), 1)
+
     def test_lifecycle_cli_entry_points_work_offline_and_refuse_unknown_keys(self):
         self.bot.updates = [message(1, 1, text="synthetic lifecycle fixture")]
         self.run_pass()
@@ -784,7 +871,7 @@ class TelegramTests(EncryptedCase):
         telegram_cli._disconnect(self.cfg)
         clock = lambda: NOW + telegram_privacy.RETENTION_SECONDS + 3600  # noqa: E731
         with (
-            patch.object(telegram_api, "RELEASED", True),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
             patch.object(credentials, "load_telegram", side_effect=AssertionError("token read")),
             self.assertRaises(RequestError) as error,
         ):
@@ -848,7 +935,7 @@ class TelegramTests(EncryptedCase):
         self.bot.updates = [message(1, 1, text="note")]
         with (
             patch.object(credentials, "prompt_token", return_value=self.client.token),
-            patch.object(telegram_api, "RELEASED", True),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
             patch.object(telegram_api, "live_request", self.bot.request),
         ):
             self.assertEqual(telegram_cli._setup(self.cfg, True), {"paired": True})
@@ -864,7 +951,7 @@ class TelegramTests(EncryptedCase):
     def test_monitor_continues_local_capture_with_a_stalled_remote_pass(self):
         incoming = self.root / "capture"
         incoming.mkdir()
-        cfg = replace(self.cfg, capture=CaptureConfig(incoming))
+        cfg = replace(self.cfg, capture=CaptureConfig(incoming), telegram_enabled=True)
         stop, started, finished = queue_watch.StopRequest(), threading.Event(), threading.Event()
         clock = Clock()
 
@@ -887,7 +974,6 @@ class TelegramTests(EncryptedCase):
                 stop.request()
 
         with (
-            patch.object(telegram_api, "RELEASED", True),
             patch.object(telegram_cli, "run_sync", side_effect=remote),
         ):
             queue_watch.watch(
@@ -904,35 +990,22 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(self.rows("inbox_submissions")[0]["runtime_channel"], "capture")
 
 
-class PersonalTrialTests(unittest.TestCase):
-    """The owner's personal trial opens the gate for one process and finds the user ID."""
+class ActivationTests(unittest.TestCase):
+    """telegram.enabled stays off by default; identify finds the owner's numeric user ID."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.cfg = _cfg(Path(folder.name).resolve())
 
-    def test_the_gate_opens_only_with_the_trial_variable(self):
-        # A separate process, because reloading the module would replace its error classes.
-        import os
-        import subprocess
-        import sys
+    def test_telegram_is_off_by_default_and_only_the_owner_can_turn_it_on(self):
+        from akb import config_schema
 
-        source = str(Path(telegram_api.__file__).resolve().parents[1])
-        for value, expected in ((None, "False"), ("0", "False"), ("yes", "False"), ("1", "True")):
-            with self.subTest(value=value):
-                environ = {k: v for k, v in os.environ.items() if k != telegram_api.TRIAL_VARIABLE}
-                environ["PYTHONPATH"] = source
-                if value is not None:
-                    environ[telegram_api.TRIAL_VARIABLE] = value
-                found = subprocess.run(
-                    [sys.executable, "-c", "import akb.telegram_api as a; print(a.RELEASED)"],
-                    env=environ,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                ).stdout.strip()
-                self.assertEqual(found, expected)
+        self.assertFalse(self.cfg.telegram_enabled)
+        setting = config_schema.SETTINGS["telegram.enabled"]
+        self.assertIs(setting.default, False)
+        # Sensitive settings with external access are refused to agents.
+        self.assertTrue(setting.sensitive and setting.external_access)
 
     def test_identify_returns_private_sender_ids_only_and_confirms_nothing(self):
         bot = Bot()
@@ -943,7 +1016,7 @@ class PersonalTrialTests(unittest.TestCase):
         odd["message"]["from"] = "not an object"
         bot.updates = [message(1, 10, text="hello"), message(2, 11, text="again"), group, odd]
         with (
-            patch.object(telegram_api, "RELEASED", True),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
             patch.object(telegram_api, "live_request", bot.request),
             patch.object(credentials, "prompt_token", return_value=credentials.Secret(TOKEN)),
         ):
@@ -956,7 +1029,7 @@ class PersonalTrialTests(unittest.TestCase):
     def test_identify_waits_for_a_running_pass_instead_of_competing(self):
         bot = Bot()
         with (
-            patch.object(telegram_api, "RELEASED", True),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
             patch.object(telegram_api, "live_request", bot.request),
             patch.object(credentials, "prompt_token", return_value=credentials.Secret(TOKEN)),
             patch.object(telegram_cli, "LOCK_WAIT_SECONDS", 0),
@@ -968,12 +1041,12 @@ class PersonalTrialTests(unittest.TestCase):
 
     def test_identify_stays_closed_without_the_gate(self):
         with (
-            patch.object(telegram_api, "RELEASED", False),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=False)),
             patch.object(credentials, "prompt_token", side_effect=AssertionError("prompted")),
         ):
             with self.assertRaises(RequestError) as caught:
                 telegram_cli.identify(self.cfg, False)
-        self.assertEqual(caught.exception.code, "telegram_not_released")
+        self.assertEqual(caught.exception.code, "telegram_disabled")
 
 
 class TelegramMonitorTests(unittest.TestCase):
@@ -994,7 +1067,7 @@ class TelegramMonitorTests(unittest.TestCase):
         stop, clock = queue_watch.StopRequest(), Clock()
         refused = AssertionError("remote pass or credential read")
         with (
-            patch.object(telegram_api, "RELEASED", False),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=False)),
             patch.object(telegram_cli, "run_sync", side_effect=refused),
             patch.object(credentials, "system_store", side_effect=refused),
         ):
@@ -1003,6 +1076,33 @@ class TelegramMonitorTests(unittest.TestCase):
         with storage.database(self.cfg.database, readonly=True) as conn:
             count = conn.execute("SELECT count(*) FROM inbox_submissions").fetchone()[0]
         self.assertEqual(count, 1)
+
+    def test_receipts_keep_flowing_while_a_job_is_processed(self):
+        # A long job runs in the monitor loop. Telegram passes continue on their own thread.
+        passes, release = [], threading.Event()
+        stop = queue_watch.StopRequest()
+
+        def remote(_config, *, clock, stopping):
+            passes.append(1)
+            if len(passes) == 3:
+                release.set()
+            return {"received": 0, "states": {}, "reason_code": ""}
+
+        def long_job(*_args, **_kwargs):
+            # The job only finishes after three Telegram passes have run beside it.
+            self.assertTrue(release.wait(10))
+            stop.request()
+            return {"results": []}
+
+        with storage.database(self.cfg.database) as conn:
+            inbox.submit_text(conn, self.cfg, "synthetic queued work")
+        with (
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
+            patch.object(telegram_cli, "run_sync", side_effect=remote),
+            patch.object(queue_watch.queue_worker, "run_queue", side_effect=long_job),
+        ):
+            queue_watch.watch(self.cfg, stop=stop, max_runtime_seconds=30)
+        self.assertGreaterEqual(len(passes), 3)
 
     def test_busy_and_failing_passes_are_reported_and_paced(self):
         outcomes = [
@@ -1021,7 +1121,7 @@ class TelegramMonitorTests(unittest.TestCase):
                 stop.request()
 
         with (
-            patch.object(telegram_api, "RELEASED", True),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
             patch.object(telegram_cli, "run_sync", side_effect=remote),
         ):
             result = queue_watch.watch(
@@ -1031,7 +1131,8 @@ class TelegramMonitorTests(unittest.TestCase):
                 utcnow=clock.now,
                 wait=lambda seconds: (threading.Event().wait(0.01), clock.wait(seconds)),
                 on_event=report,
-                max_runtime_seconds=200,
+                # Passes pace themselves in real time on their own thread; the fake clock runs ahead.
+                max_runtime_seconds=100_000,
             )
         self.assertEqual(result["stop_reason"], "stop_requested")
         checks = [e["telegram"]["reason_code"] for e in events if e["state"] == "telegram_checked"]
@@ -1061,7 +1162,7 @@ class FailClosedWithoutLibraryTests(unittest.TestCase):
 
     def test_capture_fails_closed_and_lifecycle_still_works(self):
         with (
-            patch.object(telegram_api, "RELEASED", True),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
             patch.object(credentials, "system_store", side_effect=AssertionError("store")),
             patch.object(telegram_api, "HTTPSConnection", side_effect=AssertionError("network")),
         ):

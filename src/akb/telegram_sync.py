@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
-from akb import capture, inbox, ingestion, telegram_privacy
+from akb import capture, inbox, telegram_privacy
 from akb.credentials import TELEGRAM_TOKEN
 from akb.errors import RequestError
 from akb.intelligence.providers import _matches_image_signature
@@ -331,7 +331,7 @@ def _hold_part(conn, config, client, vault, row, payload, index, stopping):
     sub_id = json.loads(row["submissions"])[index]
     manifest = {
         "akb_capture": capture.FORMAT,
-        "id": "telegram-" + sub_id.removeprefix("sub-"),
+        "id": telegram_privacy.capture_id(sub_id),
         "created_at": (
             datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=payload["sent_at"])
         ).isoformat(),
@@ -342,11 +342,18 @@ def _hold_part(conn, config, client, vault, row, payload, index, stopping):
         "SELECT content_sha256 FROM inbox_submissions WHERE id=? AND runtime_channel=?",
         (sub_id, inbox.TELEGRAM_CHANNEL),
     ).fetchone()
-    if kind in {"text", "url"}:
+    if kind == "url":
+        # A link is released to the ordinary capture path: it becomes a source with a queued job,
+        # and acquisition from its publisher follows the owner's download permission. Only the
+        # locator leaves the encrypted ledger. Text and files sent directly stay held.
+        item = capture.parse(json.dumps(manifest | {"url": part["text"]}).encode())
+        if stopping():
+            raise TelegramError("telegram_stopping", temporary=True)
+        queued = capture.submit(conn, config, item)
+        return {"submission": queued["submission_id"], "queued": queued["job_action"]}
+    if kind == "text":
         item = capture.parse(json.dumps(manifest | {kind: part["text"]}).encode())
-        if kind == "url":
-            ingestion.register_url(None, item.url, dry_run=True, origin="telegram")
-        data = (item.url if kind == "url" else item.text).encode("utf-8")
+        data = item.text.encode("utf-8")
         _, _, digest = inbox._validated_file_bytes(data, ".txt", limit)
         content = vault.identifier("content", digest)
         if existing is not None and existing[0] == content:
@@ -397,6 +404,29 @@ FAILURE_NOTICES = {
 }
 
 
+def receipt_text(parts):
+    """Say what happened to each accepted part, and never that processing has finished."""
+    actions = [part.get("queued") for part in parts if "submission" in part]
+    existing = sum(action == "already_completed" for action in actions)
+    waiting = sum(action == "reused_active_job" for action in actions)
+    queued = sum(action is not None for action in actions) - existing - waiting
+    held = sum(action is None for action in actions)
+
+    def count(number, noun):
+        return f"{number} {noun}{'' if number == 1 else 's'}"
+
+    lines = []
+    if queued:
+        lines.append(f"Queued in AKB for processing: {count(queued, 'link')}.")
+    if waiting:
+        lines.append(f"Already queued in AKB: {count(waiting, 'link')}.")
+    if existing:
+        lines.append(f"Already in AKB, not queued again: {count(existing, 'link')}.")
+    if held:
+        lines.append(f"Saved in AKB and held, not processed: {count(held, 'item')}.")
+    return " ".join(lines)
+
+
 def failure_notice(parts):
     """Explain a capture that was not fully accepted, naming only the reason."""
     accepted = sum("submission" in part for part in parts)
@@ -442,7 +472,7 @@ def _deliver(conn, config, client, vault, row, now, stopping):
             else:
                 parts[index] = {"error": error.code}
         else:
-            parts[index] = {"submission": sub}
+            parts[index] = sub if isinstance(sub, dict) else {"submission": sub}
         _save(conn, vault, row, payload, "pending")
     if due:
         reason = next(part["reason"] for part in parts if part.get("due") == min(due))
@@ -459,8 +489,9 @@ def _receipt(conn, client, vault, row, user, now):
     payload = vault.open(row["payload"], payload_context(row["message_key"], row["submissions"]))
     try:
         notice = payload.get("notice", "")
+        parts = payload["parts"]
         client.receipt(
-            user, payload["message_id"], failure_notice(payload["parts"]) if notice else None
+            user, payload["message_id"], failure_notice(parts) if notice else receipt_text(parts)
         )
     except TelegramError as error:
         if error.retry_after is not None or error.code in PAUSE_CODES | {"telegram_stopping"}:

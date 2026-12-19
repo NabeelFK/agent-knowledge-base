@@ -176,6 +176,7 @@ class Config:
     watch: WatchConfig = WatchConfig()
     capture: CaptureConfig = CaptureConfig()
     telegram_user_id: str = ""
+    telegram_enabled: bool = False
 
     @property
     def database(self) -> Path:
@@ -255,6 +256,7 @@ def config_from_settings(values: dict) -> Config:
         watch=WatchConfig(**section("watch")),
         capture=CaptureConfig(**section("capture")),
         telegram_user_id=values["telegram.user_id"],
+        telegram_enabled=values["telegram.enabled"],
     )
 
 

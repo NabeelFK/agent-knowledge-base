@@ -120,7 +120,7 @@ These thresholds apply to the monitor. The manual queue command retains its exis
 
 ## Telegram
 
-`telegram.user_id` is the authorized numeric Telegram user ID, quoted as a string. It is empty by default and is owner-only. The bot token belongs in the OS credential store. Live access is gated. See [Telegram capture](telegram.md) for the commands and delivery limits.
+`telegram.enabled` turns Telegram capture on. It is false by default and owner-only; while it is off, AKB reads no bot token and makes no Telegram request. `telegram.user_id` is the authorized numeric Telegram user ID, quoted as a string. It is empty by default and is owner-only. The bot token belongs in the OS credential store. See [Telegram capture](telegram.md) for the commands and delivery limits.
 
 ## Retired Discord settings
 

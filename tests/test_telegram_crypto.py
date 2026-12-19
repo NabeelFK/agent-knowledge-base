@@ -32,6 +32,8 @@ from akb.errors import RequestError
 
 PASSPHRASE = "synthetic recovery passphrase"
 MARKERS = (b"synthetic-marker-7f3a", URL.encode(), str(OWNER).encode())
+# A link is released as an ordinary source with its URL in plain text. Everything else stays sealed.
+HELD_MARKERS = (MARKERS[0], MARKERS[2])
 
 
 def raw_files(folder):
@@ -197,7 +199,7 @@ class KeyLifecycleTests(EncryptedCase):
                 "load_telegram_key",
                 side_effect=RequestError("locked", "credential_locked"),
             ),
-            patch.object(telegram_cli.telegram_api, "RELEASED", True),
+            patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)),
         ):
             with self.assertRaises(RequestError) as error:
                 telegram_cli.run_sync(self.cfg)
@@ -340,8 +342,9 @@ class PlaintextScanTests(EncryptedCase):
                 conn, self.cfg, NOW, key=self.rows("telegram_captures")[0]["message_key"]
             )
         for path, raw in raw_files(self.cfg.workspace):
-            for item in MARKERS:
+            for item in HELD_MARKERS:
                 self.assertNotIn(item, raw, f"{item!r} in {path.name}")
+        self.assertEqual([URL in row["payload"] for row in self.rows("sources")], [True])
         # The rollback journal of an interrupted transaction holds only ciphertext pages.
         with closing(sqlite3.connect(self.cfg.database)) as conn:
             conn.execute("PRAGMA journal_mode=DELETE")
@@ -351,7 +354,7 @@ class PlaintextScanTests(EncryptedCase):
             journal = Path(str(self.cfg.database) + "-journal")
             if journal.exists():
                 raw = journal.read_bytes()
-                for item in MARKERS:
+                for item in HELD_MARKERS:
                     self.assertNotIn(item, raw)
             conn.rollback()
 
@@ -433,7 +436,7 @@ class ReviewRegressionTests(EncryptedCase):
         self.assertIn(account, self.store.values)
         self.assertFalse(self.rows("inbox_submissions"))
         # The next sync pass completes the interrupted erasure before refusing capture.
-        with patch.object(telegram_cli.telegram_api, "RELEASED", True):
+        with patch.object(self, "cfg", replace(self.cfg, telegram_enabled=True)):
             with self.assertRaises(RequestError) as error:
                 telegram_cli.run_sync(self.cfg)
         self.assertEqual(error.exception.code, "telegram_consent_required")
