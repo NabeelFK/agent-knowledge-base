@@ -25,6 +25,10 @@ namespaces = false
 
 [tool.setuptools.package-data]
 akb = [
+  "browser/*.css",
+  "browser/*.html",
+  "browser/*.js",
+  "browser/manifest.json",
   "scaffold/*.txt",
   "scaffold/*.md",
   "skills/akb/SKILL.md",

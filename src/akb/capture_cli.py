@@ -10,6 +10,9 @@ from akb.queries import add_json, emit
 from akb.queue_watch import monitor_status
 from akb.storage import database
 
+# The browser button writes here, inside the browser's own download folder.
+BROWSER_FOLDER = "AKB Capture"
+
 
 def positive(value: str) -> int:
     number = int(value) if value.isascii() and value.isdigit() else 0
@@ -39,7 +42,8 @@ def add_capture_parser(commands) -> None:
     create.add_argument("--collection", default="")
     create.add_argument("--priority", type=int)
     create.add_argument("--directory", type=Path, help="Folder to write to (default: configured)")
-    add_json(status, scan, validate, take, create)
+    browser = actions.add_parser("browser", help="Show how to add the Send to AKB browser button")
+    add_json(status, scan, validate, take, create, browser)
 
 
 def shown(value: str) -> str:
@@ -115,8 +119,35 @@ def run_scan(config: Config, *, limit: int | None, dry_run: bool) -> dict:
     }
 
 
+def browser_setup(config: Config) -> dict:
+    """Locate the browser button. The browser loads it only when the user adds it."""
+    return {
+        "extension": str(Path(__file__).resolve().parent / "browser"),
+        "folder": str(Path.home() / "Downloads" / BROWSER_FOLDER),
+        "capture_directory": str(config.capture.directory) if config.capture.directory else None,
+    }
+
+
 def capture_command(config: Config, args: argparse.Namespace) -> int:
     action = args.capture_action
+    if action == "browser":
+        result = browser_setup(config)
+        if args.json:
+            emit(result)
+            return 0
+        print(
+            "Send to AKB is a button for Chrome, Edge and Brave. It saves capture files on this\n"
+            "computer.\n"
+            "1. Open chrome://extensions (edge:// or brave://) and turn on Developer mode.\n"
+            f"2. Choose Load unpacked and select:\n   {result['extension']}\n"
+            "3. Right-click the button, choose Options, and choose Save. The page shows the full\n"
+            "   path of the folder and the command that connects AKB to it. With the usual\n"
+            "   download folder, that is:\n"
+            f'   akb config set capture.directory "{result["folder"]}"'
+        )
+        if result["capture_directory"]:
+            print(f"Capture folder now: {result['capture_directory']}")
+        return 0
     if action == "status":
         result = show_status(config)
         if args.json:

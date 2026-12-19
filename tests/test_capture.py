@@ -26,7 +26,7 @@ from test_queue_worker import _cfg, _FakeClient, _synthesis_reply
 from akb import capture, cli, inbox, ingestion, queue_watch, records, retrieval
 from akb.agent_operations import scoped_config
 from akb.agent_queue import SUBMISSION_FIELDS
-from akb.capture_cli import describe
+from akb.capture_cli import BROWSER_FOLDER, describe
 from akb.config import CaptureConfig, load_config
 from akb.errors import ProcessingError, RequestError
 from akb.intelligence import pipeline
@@ -1285,6 +1285,9 @@ class SocialMediaTests(Case):
         self.assertIn("source_identity_unresolved", flags)
 
 
+BROWSER = Path(capture.__file__).parent / "browser"
+
+
 class CommandTests(Case):
     def setUp(self):
         super().setUp()
@@ -1353,6 +1356,122 @@ class CommandTests(Case):
         line = describe(item)
         self.assertNotIn("\x1b", line)
         self.assertNotIn("\u202e", line)
+
+    # The browser button.
+
+    def test_the_command_shows_the_packaged_button_and_changes_nothing(self):
+        before = self.tree()
+        found = json.loads(self.run_cli("browser", "--json"))
+        self.assertTrue((Path(found["extension"]) / "manifest.json").is_file())
+        self.assertIn("Load unpacked", self.run_cli("browser"))
+        self.assertEqual(self.tree(), before)
+
+    def test_the_button_can_only_save_files_after_a_click(self):
+        manifest = json.loads((BROWSER / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            manifest["permissions"], ["activeTab", "contextMenus", "downloads", "storage"]
+        )
+        for name in ("host_permissions", "optional_host_permissions", "content_scripts"):
+            self.assertNotIn(name, manifest)
+        code = "".join(p.read_text(encoding="utf-8") for p in BROWSER.glob("*.js"))
+        for call in ("fetch(", "XMLHttpRequest", "WebSocket", "sendNativeMessage", "eval("):
+            self.assertNotIn(call, code)
+        self.assertIn(f'FOLDER = "{BROWSER_FOLDER}"', code)
+        # The settings page loads nothing from the network.
+        self.assertNotIn("http", (BROWSER / "options.html").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js runs the browser code")
+    def test_the_button_accepts_only_folders_inside_the_download_folder(self):
+        good = {"AKB Capture": "AKB Capture", " Work\\AKB / ": "Work/AKB", "Ünï/a-b_c": "Ünï/a-b_c"}
+        bad = ["", " ", "C:\\Downloads\\AKB", "D:", "/home/me", "\\\\server\\share", "~/x"]
+        bad += [
+            "../up",
+            "a/../b",
+            "a//b",
+            ".hidden",
+            "a.",
+            "CON",
+            "com1.txt",
+            "a:b",
+            "a?",
+            "%TEMP%",
+        ]
+        bad += ["a\u202eb", "x" * 121]
+        paths = [
+            "C:\\Downloads\\AKB Capture",
+            "/home/me/Downloads/AKB Capture",
+            "/tmp/$HOME",
+            'a"b',
+        ]
+        found = self.run_browser_code(
+            "folder.js",
+            "({ checkFolder, akbCommand, parentFolder }, [names, paths]) => [names.map(checkFolder),"
+            " paths.map(akbCommand), paths.map((p) => parentFolder(p + '/x.akb.json'))]",
+            [[*good, *bad], paths],
+        )
+        self.assertEqual([item.get("folder") for item in found[0][: len(good)]], [*good.values()])
+        self.assertTrue(all(item.keys() == {"error"} for item in found[0][len(good) :]), found[0])
+        self.assertEqual(
+            found[1], [f'akb config set capture.directory "{p}"' for p in paths[:2]] + [None] * 2
+        )
+        self.assertEqual(found[2], paths)
+
+    def run_browser_code(self, module, function, value):
+        script = """
+            let input = ""; for await (const part of process.stdin) input += part;
+            const found = await import(process.argv[1]);
+            console.log(JSON.stringify((%s)(found, JSON.parse(input))));
+        """
+        done = subprocess.run(
+            ["node", "--input-type=module", "-e", script % function, (BROWSER / module).as_uri()],
+            input=json.dumps(value),
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=60,
+        )
+        return json.loads(done.stdout)
+
+    def test_captures_are_collected_from_any_folder_the_user_chooses(self):
+        for name in ("Downloads/AKB Capture", "Ünïcode & more/Work/AKB"):
+            with self.subTest(name):
+                self.folder = self.root / name
+                self.folder.mkdir(parents=True)
+                self.configure()
+                self.assertIn("Capture is off", self.run_cli("status"))
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    code = cli.main(
+                        ["--config", str(self.file), "config", "set", "capture.directory"]
+                        + [str(self.folder)]
+                    )
+                self.assertEqual(code, 0, out.getvalue())
+                self.put(url=URL)
+                self.assertIn("accepted 1", self.run_cli("scan"))
+                self.assertEqual(self.names(), [])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js runs the browser code")
+    def test_files_from_the_button_are_accepted(self):
+        page = {"url": URL, "title": "  Synthetic\u0000 \U0001f331 " + "x" * 300}
+        text = {"url": "https://example.com/a", "text": "One\r\ntwo\u0007 \ud800", "title": "T"}
+        refused = [{"url": "chrome://settings"}, {}, {"url": "https://e.co/" + "a" * 2048}]
+        refused.append({"text": "x" * 1024 * 1024})
+        made = self.run_browser_code(
+            "capture.js",
+            "({ buildCapture }, items) => items.map((item) =>"
+            " buildCapture(item, crypto.randomUUID(), new Date().toISOString()))",
+            [page, text, *refused],
+        )
+        self.assertEqual(made[2:], [None] * 4)
+        self.assertEqual(len(made[0]["title"]), 200)
+        self.assertEqual(made[1]["text"], "One\ntwo \ufffd")
+        self.assertEqual(made[1]["note"], "Selected on https://example.com/a")
+        for document in made[:2]:
+            self.write(document)
+        # A download that is still being written has another name.
+        (self.folder / "x.akb.json.crdownload").write_text("{", encoding="utf-8")
+        self.assertEqual(self.counts(self.scan()), (2, 0, 0, 0))
+        self.assertEqual(self.names(), ["x.akb.json.crdownload"])
 
 
 class SettingTests(Case):

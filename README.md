@@ -95,6 +95,8 @@ akb capture scan
 akb capture status
 ```
 
+In Chrome, Edge and Brave, the **Send to AKB** button saves the current page, a link or selected text with one click to a folder in your downloads that AKB collects from. Run `akb capture browser` to add it. [Capture from your computer](docs/desktop.md)
+
 Capturing never downloads or processes anything by itself. The file format is documented for your own scripts. Capture from a phone or another computer is experimental: you send items to a Telegram bot that you create and control yourself, after turning on the owner-only `telegram.enabled` setting. Links become sources queued for processing, and text and files you send directly stay encrypted on hold. Telegram has not reviewed AKB, and its rules on AI use remain open. [Capture from other devices](docs/capture.md) · [Telegram capture](docs/telegram.md) · [Capture from your phone](docs/mobile.md)
 
 ## Extraction behavior
@@ -156,7 +158,7 @@ The intelligence engine extracts quotes, resource references, and separately fla
 - [Configuration and troubleshooting](docs/configuration.md)
 - [Inbox and processing queue](docs/inbox.md)
 - [Capture from other devices](docs/capture.md)
-- [Telegram capture (experimental)](docs/telegram.md), [capture from your phone](docs/mobile.md) and [privacy and operator guide](docs/telegram-privacy.md)
+- [Telegram capture (experimental)](docs/telegram.md), [capture from your phone](docs/mobile.md), [capture from your computer](docs/desktop.md) and [privacy and operator guide](docs/telegram-privacy.md)
 - [Recover queued work](docs/recovery.md)
 - [Local MCP server](docs/mcp.md)
 - [Portable agent skills](docs/agent-skills.md)

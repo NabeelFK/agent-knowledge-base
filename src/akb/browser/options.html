@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Send to AKB settings</title>
+    <link rel="stylesheet" href="options.css" />
+    <script type="module" src="options.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Send to AKB</h1>
+      <form id="form">
+        <label for="folder">Folder inside your browser's downloads</label>
+        <input id="folder" autocomplete="off" spellcheck="false" aria-describedby="hint status" />
+        <p id="hint">Use / for a folder inside a folder, for example Work/AKB Capture.</p>
+        <div class="buttons">
+          <button type="submit">Save</button>
+          <button type="button" id="reset" class="plain">Reset to default</button>
+        </div>
+      </form>
+      <p id="status" role="status"></p>
+      <section id="connect" hidden>
+        <h2>Connect AKB to this folder</h2>
+        <p>Captures are saved in:</p>
+        <code id="path"></code>
+        <div id="with-command">
+          <p>Run this once in a terminal so that AKB collects from it:</p>
+          <code id="command"></code>
+          <button type="button" id="copy" class="plain">Copy command</button>
+        </div>
+        <p id="without-command">Set <strong>capture.directory</strong> in AKB's configuration file to this folder.</p>
+      </section>
+    </main>
+  </body>
+</html>

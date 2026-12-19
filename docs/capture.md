@@ -1,8 +1,8 @@
 # Capture from other devices
 
-AKB collects small capture files from a folder on your computer and adds them to the [inbox](inbox.md). Your own scripts and other programs can write these files. This page describes the folder and the file format.
+AKB collects small capture files from a folder on your computer and adds them to the [inbox](inbox.md). The [browser button](desktop.md), your own scripts and other programs can write these files. This page describes the folder and the file format.
 
-**Capture from a phone or another computer is not available yet.** [What is planned](#planned-capture-from-a-phone-or-another-computer)
+To capture while browsing, start with [Capture from your computer](desktop.md). For a phone, see [Capture from your phone](mobile.md).
 
 The local capture format was tested with synthetic files on Windows and Linux.
 
@@ -12,7 +12,7 @@ The local capture format was tested with synthetic files on Windows and Linux.
 - [Fix a capture that does not arrive](#fix-a-capture-that-does-not-arrive)
 - [File format](#file-format)
 - [Write a client](#write-a-client)
-- [Planned: capture from a phone or another computer](#planned-capture-from-a-phone-or-another-computer)
+- [Capture from a phone or another computer](#capture-from-a-phone-or-another-computer-experimental)
 - [Security](#security)
 - [Limitations](#limitations)
 
@@ -44,6 +44,7 @@ akb capture scan
 | `akb capture scan` | Collect once. `--dry-run` changes nothing, `--limit` sets a maximum |
 | `akb capture validate <file>` | Check one file without storing it |
 | `akb capture import <file>` | Submit one file from anywhere, such as a USB drive. The file stays |
+| `akb capture browser` | Show where the [browser button](desktop.md) is and how to add it |
 | `akb capture create` | Write a capture file from a URL, text or a file. `--directory` selects another folder |
 
 Every command accepts `--json`. To add something directly on the computer that runs AKB, `akb inbox add` is shorter.
@@ -195,7 +196,7 @@ These checks limit what a file can do. They do not isolate AKB from other progra
 
 ## Limitations
 
-- Capture from a phone or another computer is not available yet.
+- Capture from a phone or another computer needs Telegram and is experimental.
 - A captured Reel or TikTok link needs your decision before AKB processes the video. [Videos from Instagram and TikTok](#videos-from-instagram-and-tiktok)
 - AKB checks that a capture file is unchanged before it removes the file. A program that replaces the file between these two steps can lose the replacement.
 - While a job runs, the monitor does not look at the folder. New files wait until the job ends.

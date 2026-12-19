@@ -151,7 +151,7 @@ def diagnostics(config: Config) -> list[dict]:
             )
     for key, path in (("paths.workspace", config.workspace), ("paths.vault", config.vault)):
         if path is not None and not path.is_dir():
-            warn("setup_required", key, "The directory does not exist yet.")
+            warn("setup_required", key, f"The directory for {key} does not exist yet.")
     if config.ollama.context > 32768 or config.ocr.max_frames > 120:
         warn(
             "unusual_setting",
