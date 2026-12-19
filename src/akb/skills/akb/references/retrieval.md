@@ -1,11 +1,14 @@
 # Retrieval and search
 
-AKB retrieval uses local SQLite FTS5 full-text search (semantic search is not yet implemented).
+AKB retrieval uses local SQLite FTS5 full-text search. The owner can add search by meaning with a
+local embedding model.
 Retrieve the minimum necessary context and stop once you have enough grounded material.
 
 ## Available MCP tools
 
-- `akb_search` (`query`, `collection`, `kind`, `relevance`, `category`, `tag`, `limit`, `offset`)
+- `akb_search` (`query`, `collection`, `kind`, `relevance`, `category`, `tag`, `visuals`,
+  `mode`, `limit`, `offset`)
+- `akb_find_related` (`id`, `kind`, `collection`, `limit`, `offset`)
 - `akb_get_knowledge` (`source_id`)
 - `akb_list_sources` (`status`, `relevance`, `platform`, `eligible`, `limit`, `offset`)
 - `akb_get_source` (`source_id`)
@@ -24,6 +27,18 @@ Retrieve the minimum necessary context and stop once you have enough grounded ma
    extractive statements when exact source wording matters.
 5. Refine the query once or twice if needed; do not dump the entire knowledge base or paginate
    exhaustively.
+
+## Search modes and related knowledge
+
+- Omit `mode`. AKB then uses the owner's default and falls back to words if the model is missing.
+  `data.mode` says what was compared and `notes` says why. `hybrid` and `semantic` require
+  `intelligence.local`. Without it, search with different wording instead.
+- `match.found_by` of only `meaning` is a model's guess. Read the excerpt before relying on it.
+- `match.evidence` names the original material. Pass its `evidence_id` as `reference` to
+  `akb_get_evidence`. An empty list means that the excerpt has no recorded evidence.
+- `visuals: true` returns sources with retained frames and up to three matching `frames` each. Pass
+  a `visual_id` to `akb_get_visual`. Frame descriptions are unverified.
+- `akb_find_related` starts from an ID you already have. Each result lists `reasons`.
 
 ## Relevance scope
 

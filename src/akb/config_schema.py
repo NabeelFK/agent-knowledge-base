@@ -15,6 +15,7 @@ from akb.config import (
     OCRConfig,
     OllamaConfig,
     ProvidersConfig,
+    SearchConfig,
     WatchConfig,
 )
 from akb.errors import AKBError, RequestError
@@ -164,6 +165,7 @@ _ocr = OCRConfig()
 _intelligence = IntelligenceConfig()
 _inbox = InboxConfig()
 _watch = WatchConfig()
+_search = SearchConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
 _ocr_setup = "Configure local PaddleOCR and model files before enabling OCR."
 SETTINGS = MappingProxyType(
@@ -644,6 +646,76 @@ SETTINGS = MappingProxyType(
             _watch.window,
             "watch_window",
             sensitive=True,
+        ),
+        "search.results": number(
+            "Default number of search results per page.",
+            _search.results,
+            1,
+            100,
+            affects_processing=False,
+        ),
+        "search.semantic": boolean(
+            "Add search by meaning with a local embedding model. Off by default.",
+            _search.semantic,
+            affects_processing=False,
+            setup="Install an embedding model in Ollama, set search.embedding_model, then run "
+            "'akb index embed'.",
+        ),
+        "search.embedding_model": string(
+            "Local Ollama embedding model for search by meaning.",
+            _search.embedding_model,
+            "ollama_model",
+            optional=True,
+            affects_processing=False,
+            setup="Pull an embedding model explicitly. AKB never downloads one.",
+        ),
+        "search.dimensions": number(
+            "Numbers stored for each passage. Zero keeps all that the model returns.",
+            _search.dimensions,
+            0,
+            4096,
+            affects_processing=False,
+        ),
+        "search.gpu": boolean(
+            "Let Ollama use the GPU for embeddings. Off keeps GPU memory for other models.",
+            _search.gpu,
+            affects_processing=False,
+        ),
+        "search.keep_alive": string(
+            "Time Ollama keeps the embedding model loaded after a search.",
+            _search.keep_alive,
+            "duration",
+            affects_processing=False,
+        ),
+        "search.timeout": number(
+            "Seconds to wait for the embedding of one search before using words only.",
+            _search.timeout,
+            1,
+            120,
+            types=NUMERIC,
+            affects_processing=False,
+        ),
+        "search.candidates": number(
+            "Maximum entries that search by meaning adds to one request.",
+            _search.candidates,
+            1,
+            200,
+            affects_processing=False,
+        ),
+        "search.min_similarity": number(
+            "Minimum similarity of a result found by meaning.",
+            _search.min_similarity,
+            0,
+            1,
+            types=NUMERIC,
+            affects_processing=False,
+        ),
+        "search.passages": number(
+            "Maximum passages stored for each entry in the semantic index.",
+            _search.passages,
+            1,
+            100,
+            affects_processing=False,
         ),
         "capture.directory": path(
             "Folder that receives capture files from local programs. Folder capture is off when unset.",

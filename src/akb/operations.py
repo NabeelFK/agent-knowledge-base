@@ -90,10 +90,19 @@ OPERATIONS = MappingProxyType(
             agent=False,
         ),
         "knowledge.search": op(
-            "Search indexed knowledge and resource excerpts.",
+            "Search indexed knowledge and resource excerpts by words, and by meaning if the owner "
+            "turned it on and granted intelligence.local.",
+            "knowledge.read resources.read",
+            "db.read workspace.read knowledge.read resources.read local_inference",
+            "query collection kind relevance category tag visuals mode limit offset",
+            limit="results",
+            conditional_permissions=(("visuals", "visuals.read"),),
+        ),
+        "knowledge.related": op(
+            "Find entries related to a source or resource, with reasons and without a model.",
             "knowledge.read resources.read",
             "db.read workspace.read knowledge.read resources.read",
-            "query collection kind relevance category tag limit offset",
+            "id kind collection limit offset",
             limit="results",
         ),
         "knowledge.get": op(

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
-from akb import collections, inbox, ingestion, reassessment, retrieval, search
+from akb import collections, inbox, ingestion, reassessment, retrieval, search, semantic
 from akb.access_paths import Boundary, allowed_import, outside, read_bounded
 from akb.config import Config
 from akb.config_schema import SETTINGS
@@ -29,6 +29,7 @@ from akb.notes import refresh
 from akb.paths import SOURCE_ID, managed_file
 from akb.permissions import AuthorizationError, Policy
 from akb.records import DECISIONS, decide
+from akb.related import related
 from akb.resources import TYPES, correct
 from akb.storage import database, processor_lock
 
@@ -53,10 +54,10 @@ class Invocation:
     def read(self):
         return database(self.config.database, readonly=True)
 
-    def page(self, args):
+    def page(self, args, usual=10):
         limit = self.policy.limit("results")
         return {
-            "limit": bounded(args, "limit", limit, min(10, limit)),
+            "limit": bounded(args, "limit", limit, min(usual, limit)),
             "offset": bounded(args, "offset", 100_000, 0, minimum=0),
         }
 
@@ -253,8 +254,38 @@ def read_operation(ctx, action, args):
                     filters[key] = (string(args, key),)
             group = string(args, "collection") if "collection" in args else None
             query = string(args, "query", 500) if "query" in args else None
+            visuals = boolean(args, "visuals")
+            mode = choice(args, "mode", semantic.MODES) if "mode" in args else None
+            local = "intelligence.local" in ctx.policy.permissions
+            if mode in semantic.MODES[1:] and not local:
+                raise AuthorizationError(
+                    "Searching by meaning requires intelligence.local. Review local permissions.",
+                    "permission_denied",
+                )
             return retrieval.search(
-                conn, config, query, search.Filters(filters, collection=group), **ctx.page(args)
+                conn,
+                config,
+                query,
+                search.Filters(filters, visuals=visuals, collection=group),
+                mode=mode,
+                model=local,
+                timeout=ctx.policy.limit("local_timeout"),
+                read_evidence=lambda path: evidence_reader(ctx, path.parent.name)(path),
+                **ctx.page(args, config.search.results),
+            )
+        if action == "knowledge.related":
+            key = string(args, "id")
+            if not (SOURCE_ID.fullmatch(key) or RESOURCE_ID.fullmatch(key)):
+                raise invalid()
+            return related(
+                conn,
+                config,
+                key,
+                search.Filters(
+                    {"kind": (string(args, "kind"),)} if "kind" in args else {},
+                    collection=string(args, "collection") if "collection" in args else None,
+                ),
+                **ctx.page(args, config.search.results),
             )
         if action == "knowledge.get":
             return retrieval.knowledge(conn, config, identifier(args, "source_id"))

@@ -97,11 +97,11 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 - If a permission is revoked during a running session, a client with a stale tool list is still denied immediately (`permission_denied`).
 - Because policy changes happen out-of-band via `akb permissions`, the server does not watch the filesystem or emit `notifications/tools/list_changed`. Clients may need to refresh tools or reconnect to discover newly granted capabilities.
 
-### Exposed MCP tools (51 tools across 50 agent operations)
+### Exposed MCP tools (52 tools across 51 agent operations)
 
 | Category | MCP tools |
 | --- | --- |
-| Search and retrieval | `akb_search`, `akb_get_knowledge`, `akb_list_sources`, `akb_get_source`, `akb_get_evidence`, `akb_list_visuals`, `akb_get_visual`, `akb_get_statistics`, `akb_get_processing_status` |
+| Search and retrieval | `akb_search`, `akb_find_related`, `akb_get_knowledge`, `akb_list_sources`, `akb_get_source`, `akb_get_evidence`, `akb_list_visuals`, `akb_get_visual`, `akb_get_statistics`, `akb_get_processing_status` |
 | Source registration | `akb_register_source` |
 | Inbox | `akb_submit_inbox`, `akb_list_inbox`, `akb_get_submission`, `akb_inbox_stats` |
 | Queue inspection | `akb_plan_queue`, `akb_list_jobs`, `akb_get_job`, `akb_queue_stats`, `akb_get_job_attempts`, `akb_get_job_checkpoints` |
@@ -138,6 +138,7 @@ Error categories separate the next step: `owner_action` (for example `reconcilia
 
 - `akb_get_config` redacts all sensitive, filesystem, and external-access settings (`paths.*`, `tools.*`, `whisper.model`, `whisper.sha256`, `ollama.endpoint`, `media.pace_seconds`, `media.automatic_download`, `ocr.python`, `ocr.*_dir`, `retention.*`).
 - `akb_preview_config_update` flags sensitive settings as `approval_required: true, applicable: false, authorization: "local_administration"` without probing paths. `akb_update_config` rejects sensitive settings (`sensitive_configuration`) and unknown keys such as `permissions.*` (`unknown_setting`). Changing `intelligence.scope` does not delete knowledge, clear manual overrides, download media, or start reassessment.
+- `akb_search` compares words. If the owner turned on [semantic search](search.md#search-by-meaning) and granted `intelligence.local`, it also sends the query to the local embedding model. Without the grant it stays with words and says so, and an explicit `mode` of `hybrid` or `semantic` is denied. `visuals` adds the best matching frames and requires `visuals.read`. `akb_find_related` never runs a model.
 - `akb_plan_reassessment` runs offline without calling any model. `akb_execute_reassessment` and `akb_resume_reassessment` require `reassessment.execute`, `intelligence.local`, and `evidence.read`, enforce loopback-only Ollama endpoints and non-cloud models, and never download media or run OCR/transcription.
 - All policy limits apply (`results`, `members`, `reassessment`, `import_bytes`, `evidence_bytes`, `visual_bytes`, `response_bytes`, `local_timeout`, and the 3 MiB gateway JSON request ceiling).
 - **Response payload accounting**:

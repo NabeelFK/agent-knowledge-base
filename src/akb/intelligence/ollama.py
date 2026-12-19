@@ -6,7 +6,14 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import (
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
+    HTTPHandler,
+    HTTPRedirectHandler,
+    OpenerDirector,
+    Request,
+)
 
 from akb.config import OllamaConfig
 from akb.errors import AKBError, LocalServiceError
@@ -68,11 +75,19 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def loopback_opener() -> OpenerDirector:
+    """Open plain HTTP only, without proxies. An HTTPS handler would load every certificate."""
+    opener = OpenerDirector()
+    for handler in (HTTPHandler, HTTPDefaultErrorHandler, HTTPErrorProcessor, NoRedirect):
+        opener.add_handler(handler())
+    return opener
+
+
 class Ollama:
     def __init__(self, config: OllamaConfig) -> None:
         self.config = config
         self.endpoint = loopback_endpoint(config.endpoint)
-        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+        self.opener = loopback_opener()
         self.checked: dict[str, dict] = {}
 
     def request(self, route: str, payload: dict | None = None) -> dict:
@@ -109,7 +124,8 @@ class Ollama:
             "Local Ollama did not respond. Check the service or increase ollama.timeout."
         )
 
-    def check(self, model: str, *, vision: bool = False) -> dict:
+    def check(self, model: str, *, vision: bool = False, known: str | None = None) -> dict:
+        """Require an installed local model. A known digest passed the full check before."""
         if model not in self.checked:
             validate_model_name(model)
             models = self.request("/api/tags").get("models")
@@ -127,7 +143,8 @@ class Ollama:
             )
             if match is None:
                 raise AKBError("Ollama model is missing. Pull a local model explicitly and retry.")
-            details = self.request("/api/show", {"model": model})
+            trusted = known is not None and match.get("digest") == known
+            details = {} if trusted else self.request("/api/show", {"model": model})
             if (
                 any(
                     entry.get(key)
@@ -218,6 +235,43 @@ class Ollama:
         if not isinstance(extracted, dict):
             raise AKBError("Ollama structured output must be a JSON object.")
         return extracted
+
+    def embed(
+        self,
+        model: str,
+        texts: list[str],
+        *,
+        dimensions: int | None = None,
+        gpu: bool = False,
+        keep_alive: str = "0",
+    ) -> list[list[float]]:
+        """Turn each text into one vector. The model must already be installed locally."""
+        self.check(model)
+        payload: dict = {"model": model, "input": texts, "truncate": True, "keep_alive": keep_alive}
+        if dimensions:
+            payload["dimensions"] = dimensions
+        if not gpu:
+            payload["options"] = {"num_gpu": 0}
+        response = self.request("/api/embed", payload)
+        found = response.get("embeddings")
+        if (
+            not isinstance(found, list)
+            or len(found) != len(texts)
+            or response.get("remote_model")
+            or response.get("remote_host")
+            or not all(
+                isinstance(vector, list)
+                and vector
+                and all(type(value) in (int, float) for value in vector)
+                for vector in found
+            )
+        ):
+            raise AKBError("Ollama returned an invalid embedding.")
+        return found
+
+    def release(self, model: str) -> None:
+        """Unload an embedding model. Chat requests cannot name one."""
+        self.request("/api/embed", {"model": model, "input": [], "keep_alive": 0})
 
     def unload(self, model: str) -> None:
         self.check(model)

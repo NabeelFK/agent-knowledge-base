@@ -1,10 +1,11 @@
 # Search and retrieval
 
-Search works on your computer with the Python standard library. It needs no model, GPU, media tool, account or network connection. Reading commands never change your data, upgrade a database or open a link.
+Search works on your computer with the Python standard library. Unless you turn on [search by meaning](#search-by-meaning), it needs no model, GPU, media tool, account or network connection. Reading commands never change your data, upgrade a database or open a link.
 
 ```text
 akb search menu animation
 akb search "react native" --tag mobile
+akb related <source-id>
 akb get <source-id>
 akb evidence <source-id>
 akb sources list --relevance irrelevant
@@ -38,7 +39,7 @@ After upgrading from an earlier version, run `akb sync` once to build the search
 
 Common words such as "how" and "the" are ignored if other words remain. If nothing contains every word, AKB lists entries that contain at least one and says so. Everything else you type is treated as text. There is no query language, so characters such as `(`, `:` or `-` have no special meaning.
 
-Chinese and Japanese text matches by consecutive characters. Word endings are reduced for English only, so use `word*` in other languages. AKB compares words, not meanings: a search for "motion" does not find "animation". A phrase can also match where one statement ends and the next begins.
+Chinese and Japanese text matches by consecutive characters. Word endings are reduced for English only, so use `word*` in other languages. By default AKB compares words, not meanings: a search for "motion" does not find "animation". [Search by meaning](#search-by-meaning) can add that. A phrase can also match where one statement ends and the next begins.
 
 ### Order of results
 
@@ -46,7 +47,9 @@ A match in a title or resource name counts most, followed by tags, category and 
 
 Use `--collection` with a collection ID or name, for example `akb search "portrait lighting" --collection "Photography" --tag portrait`. The collection filter combines with text, facets and pagination without changing ranking. A source membership can match the shared document for a registered manual import. Other associated resources appear inside the collection only if explicitly added. The usual relevance filters still apply, including `--relevance irrelevant` to discover completed knowledge excluded after reassessment. [Collection commands](knowledge.md#collections)
 
-AKB does not show the score, because it says nothing about whether a statement is true.
+AKB does not show the score, because it says nothing about whether a statement is true. Instead, `Evidence` names the original material behind the text shown. Read it with `akb evidence <source-id> --ref <evidence-id>`.
+
+A page has 10 results. Use `--limit` for one search, or change the default with `akb config set search.results 20`.
 
 ### What is searchable
 
@@ -94,6 +97,48 @@ A resource appears once, with the sources that mention it. Text output names thr
 These labels are separate from verification. `acquired` means that you supplied something, and `verified` means that you checked it. AKB never sets `verified` itself, and correcting the availability of a gated resource does not make its content available.
 
 `akb resources show <resource-id> --content` prints the text of attached files.
+
+### Frames
+
+`akb search "settings page" --visuals` finds only sources with retained frames, and lists up to three frames for each, best match first. AKB compares your words with the text recognized in a frame and with its description. Both are automatic and not verified. With search by meaning, a frame can also match through the meaning of its description. AKB does not compare images with each other.
+
+## Related knowledge
+
+```text
+akb related <source-id>
+akb related <resource-id> --kind knowledge --limit 5
+```
+
+Each result says why it is related: the same resource, the same tags, the same words, the same source or a similar meaning. The last reason needs the semantic index, the others do not. Resources that a source itself mentions are left out, because `akb get` lists them.
+
+## Search by meaning
+
+This is optional and off by default. It finds entries that say the same thing in other words, such as "animation" for "motion". Full-text search stays the basis and keeps working without it.
+
+You need [Ollama](https://ollama.com/) and an embedding model. AKB never downloads one. `qwen3-embedding:0.6b` (639 MB, Apache 2.0), `embeddinggemma` (622 MB, Gemma terms) and `nomic-embed-text` (274 MB, Apache 2.0) have built-in prompt wording. Other local embedding models receive plain text.
+
+```text
+ollama pull qwen3-embedding:0.6b
+akb config set search.embedding_model qwen3-embedding:0.6b
+akb config set search.semantic true
+akb index embed
+```
+
+`akb index embed` can take a while for a large collection. You can interrupt it and run it again, and `--limit` bounds one run. Afterwards, commands that change knowledge add up to 256 new passages, and `akb sync` adds all that are missing. Embedding runs on the CPU, so it does not compete with other models for GPU memory. `search.gpu = true` is faster, so it helps for a large first index. AKB unloads the model after indexing. After a search, Ollama keeps it for `search.keep_alive`, so the next search does not have to load it again. If `watch.min_memory_mib` is set, AKB adds no passages while less memory is free.
+
+| `--mode` | Compares |
+| --- | --- |
+| `keyword` | Words. This is the default while `search.semantic` is off |
+| `hybrid` | Words and meaning. This is the default once `search.semantic` is on |
+| `semantic` | Meaning only |
+
+If nothing contains every word, entries with a similar meaning come before entries that share only some words.
+
+A phrase in quotes or a word such as `anim*` asks for exact wording, so it uses words only unless you name a mode. If the model or Ollama is not available, AKB searches by words and says why. A mode that you name yourself fails instead. Filters and collections apply in every mode.
+
+A similar meaning is a guess by a model. Results found only that way are marked `similar meaning`. If you see too many loose matches, raise `search.min_similarity`. If you miss matches, lower it. The useful value depends on the model. The default of 0.4 was chosen with `qwen3-embedding:0.6b`. `akb related` requires 0.2 more, because any two notes are more alike than a question and a note.
+
+The query and the passages go only to Ollama on your computer. Vectors are stored in the AKB database and disappear together with the text they came from. `akb index embed --remove` deletes all of them. Changing the model requires another `akb index embed`.
 
 ## Read one source
 
@@ -151,6 +196,7 @@ Commands that change knowledge update the index themselves: imports, extraction,
 | `akb index status` | Compares every stored record with the index and names records that changed, are missing, are damaged or are not registered yet |
 | `akb sync` | Registers changed records and updates the index. This is the usual repair |
 | `akb index rebuild` | Builds the whole index again, for example if it is damaged |
+| `akb index embed` | Adds what is missing for [search by meaning](#search-by-meaning) |
 
 The index only holds derived copies. Rebuilding it never changes knowledge, decisions, attachments or notes, and you can repeat it at any time.
 
@@ -165,7 +211,7 @@ The index only holds derived copies. Rebuilding it never changes knowledge, deci
 
 ## JSON output
 
-Add `--json` to `search`, `get`, `evidence`, `sources`, `stats`, `index`, `resources list`, `resources show`, `visuals list` or `visuals get`. Standard output then holds exactly one JSON object.
+Add `--json` to `search`, `related`, `get`, `evidence`, `sources`, `stats`, `index`, `resources list`, `resources show`, `visuals list` or `visuals get`. Standard output then holds exactly one JSON object.
 
 ```powershell
 (akb search portrait --json | ConvertFrom-Json).results | Select-Object id, title
@@ -177,7 +223,7 @@ Add `--json` to `search`, `get`, `evidence`, `sources`, `stats`, `index`, `resou
 - Lists come with `page`: `total`, `limit`, `offset`, `returned` and `next_offset`. `next_offset` is `null` on the last page. A page holds at most 100 items.
 - Images are never embedded. Frames and files have a `path`, a `state` and a size.
 - `origin` names where a text came from: `metadata`, `extracted`, `source_quote`, `source_text`, `user_supplied`, `automated_transcription`, `automated_recognition` or `unverified_observation`.
-- Errors have the form `{"error": {"code", "message"}}`. The codes are `invalid_query`, `invalid_request`, `not_found` and `operation_failed`. The message also goes to standard error. Errors in the command line itself, such as an unknown option, are only written to standard error.
+- Errors have the form `{"error": {"code", "message"}}`. The codes are `invalid_query`, `invalid_request`, `not_found`, `semantic_unavailable` and `operation_failed`. The message also goes to standard error. Errors in the command line itself, such as an unknown option, are only written to standard error.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -185,13 +231,17 @@ Add `--json` to `search`, `get`, `evidence`, `sources`, `stats`, `index`, `resou
 | 1 | The operation failed, for example because the index or a file is unreadable |
 | 2 | The request is invalid or names an unknown ID |
 
+A search also returns `mode` (`keyword`, `hybrid`, `semantic` or `browse`) and `match`: `all` or `any` of the words, `meaning` if no words matched, or `browse`.
+
 A search result has these fields:
 
 | Field | Content |
 | --- | --- |
 | `id`, `kind`, `title` | The entry. `kind` is `knowledge` or `resource` |
 | `source_id` | The source to pass to `akb get`. `null` for a resource that is not itself an import |
-| `match` | `field`, `origin` and `excerpt` |
+| `match` | `field`, `origin`, `excerpt`, `found_by` (`words`, `meaning`) and `evidence`, a list of `source_id` and `evidence_id` |
+| `frames` | Only with `--visuals`: up to 3 frames with `visual_id`, `seconds`, `review`, `reasons`, `words`, `found_by`, `description` and `origin` |
+| `reasons` | Only for `related`: a list of `kind` (`resource`, `source`, `meaning`, `tags`, `words`) and `values` |
 | `category`, `tags`, `platform`, `source_type`, `creator`, `url`, `saved_on`, `status`, `relevance`, `review_status` | The source. `null` if `source_id` is `null` |
 | `visuals` | Number of retained frames |
 | `resource` | State of a resource, including `content` |
@@ -216,5 +266,7 @@ Measured on a Windows 11 laptop with an Intel Core i7-12700H, an internal NVMe S
 | `akb sync` without changes | 0.9 s | 6 s | 62 s |
 | `akb index status` | 0.2 s | 1.9 s | 20 s |
 | Database without and with the index | 0.3 / 1.1 MB | 2.3 / 9.1 MB | 22 / 87 MB |
+
+With search by meaning, comparing 90,000 synthetic passages of 10,000 entries took about 0.9 seconds with Python 3.13, and the index of both kinds took 159 MB at 256 dimensions. The time the model needs for the query comes on top. With `qwen3-embedding:0.6b` on this laptop, a search took about 1 second once the model was loaded and 9 to 12 seconds if it had to be loaded first. Indexing took roughly 0.5 to 1.5 seconds per passage on the CPU and 0.3 seconds or less on an RTX 3070 Ti Laptop GPU. The model used about 1.2 GB of memory.
 
 A second run gave similar or shorter times. At 10,000 sources, `akb index status` took 15 to 20 seconds and the first `akb sync` 3.5 to 4 minutes. Both read every stored record file, and the first sync also registers each record. They are the slowest operations at this size and candidates for later optimization. Neither runs during a search. Your figures depend on the disk and on the amount of text.

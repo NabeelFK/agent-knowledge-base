@@ -294,7 +294,7 @@ def sync_command(config: Config, args: argparse.Namespace) -> int:
             if outcome:
                 outcomes[outcome] = outcomes.get(outcome, 0) + 1
         # Entries that cannot be read belong to a source that was reported above.
-        failed += bool(update_index(conn, config))
+        failed += bool(update_index(conn, config, embed_limit=None))
         if not search.available(conn):
             print(search.UNAVAILABLE, file=sys.stderr)
         if args.write_note:

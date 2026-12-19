@@ -8,7 +8,7 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
-from akb import adapters, ingestion, retrieval, search
+from akb import adapters, ingestion, retrieval, search, semantic
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.spans import display_text
@@ -16,6 +16,8 @@ from akb.resources import AVAILABILITY, TYPES
 from akb.storage import database, processor_lock
 
 JSON_VERSION = 1
+# An ordinary command adds at most this many passages. akb sync and akb index embed add all.
+EMBED_LIMIT = 256
 SEPARATOR = " | "
 FIELD_LABELS = {
     "summary": "Summary",
@@ -86,9 +88,10 @@ def add_json(*parsers: argparse.ArgumentParser) -> None:
         parser.add_argument("--json", action="store_true", help="Print one JSON object")
 
 
-def add_paging(parser: argparse.ArgumentParser, default: int) -> None:
+def add_paging(parser: argparse.ArgumentParser, default: int | None) -> None:
+    usual = "Default: the search.results setting" if default is None else f"Default {default}"
     parser.add_argument(
-        "--limit", type=int, default=default, help=f"Results per page, 1 to 100. Default {default}"
+        "--limit", type=int, default=default, help=f"Results per page, 1 to 100. {usual}"
     )
     parser.add_argument("--offset", type=int, default=0, help="Results to skip. Default 0")
 
@@ -134,8 +137,24 @@ def add_parsers(commands) -> None:
     find.add_argument(
         "--until", type=date.fromisoformat, help="Saved before this UTC date (YYYY-MM-DD)"
     )
-    find.add_argument("--visuals", action="store_true", help="Only sources with retained frames")
-    add_paging(find, 10)
+    find.add_argument(
+        "--visuals",
+        action="store_true",
+        help="Only sources with retained frames, with the frames that fit the request",
+    )
+    find.add_argument(
+        "--mode",
+        choices=semantic.MODES,
+        help="Compare words, meaning (semantic) or both (hybrid). Default: hybrid if "
+        "search.semantic is on, otherwise keyword",
+    )
+    add_paging(find, None)
+
+    near = commands.add_parser("related", help="Find knowledge related to a source or resource")
+    near.add_argument("id", help="Source or resource ID")
+    near.add_argument("--kind", choices=["knowledge", "resource"], help="Only this kind")
+    near.add_argument("--collection", help="Knowledge collection name or ID")
+    add_paging(near, None)
 
     get = commands.add_parser("get", help="Show the knowledge of one source")
     get.add_argument("id", help="Source ID")
@@ -205,7 +224,12 @@ def add_parsers(commands) -> None:
     actions = group.add_subparsers(dest="action", required=True)
     state = actions.add_parser("status", help="Compare the index with the stored records")
     again = actions.add_parser("rebuild", help="Build the search index again from stored records")
-    add_json(find, get, proof, rows, one, stats, state, again)
+    vectors = actions.add_parser(
+        "embed", help="Add what is missing in the semantic index, with a local embedding model"
+    )
+    vectors.add_argument("--limit", type=int, help="Add at most this many passages")
+    vectors.add_argument("--remove", action="store_true", help="Delete the semantic index instead")
+    add_json(find, near, get, proof, rows, one, stats, state, again, vectors)
 
 
 def more(page: dict) -> None:
@@ -260,13 +284,49 @@ def search_command(config: Config, args: argparse.Namespace) -> int:
         collection=args.collection,
     )
     with database(config.database, readonly=True) as conn:
-        found = retrieval.search(conn, config, text, filters, limit=args.limit, offset=args.offset)
+        found = retrieval.search(
+            conn, config, text, filters, limit=args.limit, offset=args.offset, mode=args.mode
+        )
     if args.json:
         emit(found)
         return 0
     if found["match"] == "any" and found["results"]:
-        print("Nothing contains every word. These results contain at least one of them.\n")
-    for number, item in enumerate(found["results"], args.offset + 1):
+        print(
+            "Nothing contains every word. These results contain at least one of them"
+            + (" or have a similar meaning.\n" if found["mode"] == "hybrid" else ".\n")
+        )
+    elif found["match"] == "meaning" and found["mode"] == "hybrid" and found["results"]:
+        print("Nothing contains these words. These results have a similar meaning.\n")
+    show_results(found, args.offset)
+    return 0
+
+
+REASON_LABELS = {
+    "resource": "Same resource",
+    "source": "From the same source",
+    "meaning": "Similar meaning",
+    "tags": "Same tags",
+    "words": "Same words",
+}
+
+
+def related_command(config: Config, args: argparse.Namespace) -> int:
+    from akb.related import related
+
+    filters = search.Filters(
+        {"kind": (args.kind,) if args.kind else ()}, collection=args.collection
+    )
+    with database(config.database, readonly=True) as conn:
+        found = related(conn, config, args.id, filters, limit=args.limit, offset=args.offset)
+    if args.json:
+        emit(found)
+        return 0
+    show_results(found, args.offset)
+    return 0
+
+
+def show_results(found: dict, offset: int) -> None:
+    for number, item in enumerate(found["results"], offset + 1):
         title = shown(item["title"])
         if item["resource"] and title == item["resource"]["type"] and item["sources"]:
             # Sources often offer a prompt or skill without naming it.
@@ -294,7 +354,27 @@ def search_command(config: Config, args: argparse.Namespace) -> int:
         if item["tags"]:
             print(f"   Tags: {short(', '.join(item['tags']), 120)}")
         if item["match"]["excerpt"] not in ("", item["title"]):
-            print(f"   {ORIGIN_LABELS[item['match']['origin']]}: {short(item['match']['excerpt'])}")
+            meaning = ", similar meaning" if item["match"]["found_by"] == ["meaning"] else ""
+            print(
+                f"   {ORIGIN_LABELS[item['match']['origin']]}{meaning}: "
+                f"{short(item['match']['excerpt'])}"
+            )
+        if item["match"]["evidence"]:
+            print(
+                "   Evidence: "
+                + ", ".join(
+                    shown(ref["evidence_id"])
+                    + (f" ({ref['source_id']})" if ref["source_id"] != item["source_id"] else "")
+                    for ref in item["match"]["evidence"]
+                )
+            )
+        for frame in item.get("frames", []):
+            text = f": {short(frame['description'], 160)}" if frame["description"] else ""
+            words = f" | shows {shown(', '.join(frame['words']))}" if frame["words"] else ""
+            print(f"   Frame {frame['seconds']:g}s {frame['visual_id']}{words}{text}")
+        for reason in item.get("reasons", []):
+            values = f": {short(', '.join(reason['values']), 160)}" if reason["values"] else ""
+            print(f"   {REASON_LABELS[reason['kind']]}{values}")
         if not item["current"]:
             print("   Changed since it was indexed. Run akb sync.")
         print(f"   {item['id']}\n")
@@ -302,7 +382,6 @@ def search_command(config: Config, args: argparse.Namespace) -> int:
     more(found["page"])
     for note in found["notes"]:
         print(shown(note))
-    return 0
 
 
 def get_command(config: Config, args: argparse.Namespace) -> int:
@@ -649,7 +728,57 @@ def index_line(found: dict) -> str:
     return f"Search index: {found['entries']} of {found['expected']} entries, {state}"
 
 
+def semantic_line(found: dict) -> str:
+    state = {
+        "off": "off",
+        "no_model": "no model chosen, set search.embedding_model",
+        "not_created": "not created yet, run akb index embed",
+        "outdated": "made with other settings, run akb index embed",
+        "waiting": f"{found['waiting']} waiting, run akb index embed",
+        "ready": "up to date",
+    }[found["state"]]
+    if found["state"] in {"off", "no_model"}:
+        return f"Semantic index: {state}"
+    return f"Semantic index: {count(found['passages'], 'passage')}, {state}"
+
+
+def embed_command(config: Config, args: argparse.Namespace) -> int:
+    if args.limit is not None and args.limit < 1:
+        raise RequestError("Use a limit of at least 1.")
+    with database(config.database, readonly=True) as conn:
+        retrieval.ready(conn)
+    failed: list[str] = []
+    done = 0
+    if args.remove:
+        with processor_lock(config.workspace), database(config.database) as conn:
+            semantic.remove(conn)
+    else:
+        # Nothing is written before the model is known to be usable.
+        semantic.local_model(config)
+        with processor_lock(config.workspace), database(config.database) as conn:
+            failed = semantic.prepare(conn, config)
+
+        def progress(done: int, left: int) -> None:
+            if not args.json:
+                print(f"{done} passages added, {left} waiting", file=sys.stderr)
+
+        # Other commands can work during a long run, because every batch is stored on its own.
+        with database(config.database) as conn:
+            done = semantic.embed(conn, config, limit=args.limit, renew=True, progress=progress)
+    with database(config.database, readonly=True) as conn:
+        state = semantic.state(conn, config)
+    if args.json:
+        emit({"added": done, "failed": failed, "semantic": state})
+        return int(bool(failed))
+    print("Semantic index removed." if args.remove else semantic_line(state))
+    for key in failed:
+        print(f"{key} could not be indexed, because a stored file is not readable.")
+    return int(bool(failed))
+
+
 def index_command(config: Config, args: argparse.Namespace) -> int:
+    if args.action == "embed":
+        return embed_command(config, args)
     failed: list[str] = []
     if args.action == "rebuild":
         with database(config.database, readonly=True) as conn:
@@ -664,6 +793,8 @@ def index_command(config: Config, args: argparse.Namespace) -> int:
         emit(found)
         return int(bool(failed))
     print(index_line(found))
+    if found["semantic"]["state"] != "off":
+        print(semantic_line(found["semantic"]))
     for name, message in (
         ("changed", "changed since it was indexed. Run akb sync"),
         ("missing", "record file is missing. Process the source again"),
@@ -794,7 +925,9 @@ def report_error(args: argparse.Namespace, error: Exception, message: str) -> in
     return 2 if request else 1
 
 
-def update_index(conn: sqlite3.Connection, config: Config) -> list[str]:
+def update_index(
+    conn: sqlite3.Connection, config: Config, *, embed_limit: int | None = EMBED_LIMIT
+) -> list[str]:
     """Index pending changes. A problem here never undoes the work that caused them."""
     try:
         failed = search.update(conn, config)
@@ -809,11 +942,21 @@ def update_index(conn: sqlite3.Connection, config: Config) -> list[str]:
         print(
             f"{key} could not be indexed, because a stored file is not readable.", file=sys.stderr
         )
+    if config.search.semantic and semantic.created(conn) and semantic.waiting(conn):
+        try:
+            semantic.embed(conn, config, limit=embed_limit)
+        except (AKBError, sqlite3.DatabaseError) as error:
+            reason = str(error) if isinstance(error, AKBError) else "The database is busy."
+            print(
+                f"Semantic search misses the latest changes. {reason}",
+                file=sys.stderr,
+            )
     return failed
 
 
 HANDLERS = {
     "search": search_command,
+    "related": related_command,
     "get": get_command,
     "evidence": evidence_command,
     "sources": sources_command,

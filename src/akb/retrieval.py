@@ -1,7 +1,8 @@
 """Answer questions about stored knowledge. Every interface uses these functions.
 
-Results are plain dictionaries that can be serialized as they are. Nothing here writes, prints,
-opens a link or runs a model. Text that came from a source is untrusted data, so results name the
+Results are plain dictionaries that can be serialized as they are. Nothing here writes, prints or
+opens a link. Only a search by meaning, which the owner has to turn on, runs a model: it asks the
+local embedding model for the vector of the query. Text that came from a source is untrusted data, so results name the
 origin of such text and never mix it with AKB's own wording.
 """
 
@@ -13,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from akb import search as index
+from akb import semantic
 from akb.config import Config
 from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, RequestError
@@ -60,6 +62,9 @@ ORIGINS = {
     "content": "user_supplied",
     "unverified": "unverified_observation",
 }
+# Frames listed for one search result, and evidence IDs named for one excerpt.
+MAX_FRAMES = 3
+MAX_EVIDENCE = 5
 STATEMENTS = ("summary", "recommendations", "concepts", "claims", "technical_list")
 QUOTED = (*STATEMENTS, "prompts", "code", "screen_text")
 
@@ -355,21 +360,63 @@ def search(
     text: str | None,
     filters: index.Filters | None = None,
     *,
-    limit: int = 10,
+    limit: int | None = None,
     offset: int = 0,
+    mode: str | None = None,
+    model: bool = True,
+    timeout: float | None = None,
+    read_evidence=read_record,
 ) -> dict:
-    """Search knowledge and resources. Without text, list what the filters select."""
+    """Search knowledge and resources. Without text, list what the filters select.
+
+    Without a mode, semantic search takes part if the owner turned it on, and any problem with it
+    leaves an ordinary keyword search. A mode that was named explicitly fails instead.
+    """
     filters = filters or index.Filters()
+    limit = config.search.results if limit is None else limit
+    if mode is not None and mode not in semantic.MODES:
+        raise RequestError(f"Use one of these search modes: {', '.join(semantic.MODES)}.")
     bounds(limit, offset)
     if text is None and not filters:
         raise RequestError("Supply words to search for, or at least one filter.", "invalid_query")
     query = index.parse(text) if text is not None else None
     conn = index.require(conn)
-    matches = index.find(conn, query, filters, limit, offset)
+    notes = []
+    matches, used = None, "keyword" if query else "browse"
+    automatic = mode is None and config.search.semantic and query is not None and not query.exact
+    if query is not None and (mode in semantic.MODES[1:] or automatic):
+        try:
+            if not model:
+                raise semantic.Unavailable("This agent may not use the local embedding model.")
+            matches = semantic.find(
+                conn,
+                config,
+                text,
+                query,
+                filters,
+                limit,
+                offset,
+                words_too=mode != "semantic",
+                timeout=timeout,
+            )
+            used = mode or "hybrid"
+            if missing := semantic.waiting(conn):
+                notes.append(
+                    f"{missing} passages are not in the semantic index yet. Run akb index embed."
+                )
+        except semantic.Unavailable as error:
+            if mode is not None:
+                raise
+            notes.append(f"Only words were compared. {error}")
+    if matches is None:
+        matches = index.find(conn, query, filters, limit, offset)
     chosen = decisions(conn)
     results = [result(conn, config, hit, chosen) for hit in matches.hits]
+    if filters.visuals:
+        words = query.words if query else ()
+        for hit, found in zip(matches.hits, results, strict=True):
+            found["frames"] = matching_frames(conn, config, found, words, hit, read_evidence)
     waiting = index.pending(conn)
-    notes = []
     if waiting:
         notes.append(f"{waiting} changed entries are left out until you run akb sync.")
     if not matches.total:
@@ -377,6 +424,7 @@ def search(
     return {
         "query": text,
         "words": list(query.words) if query else [],
+        "mode": used,
         "match": matches.mode,
         "page": page(matches.total, limit, offset, len(results)),
         "notes": notes,
@@ -397,6 +445,108 @@ def unused_values(conn: sqlite3.Connection, filters: index.Filters) -> list[str]
                 label = name.replace("_", " ")
                 notes.append(f"No entry has this {label}: {value}. In use: {known}.")
     return notes
+
+
+def matching_frames(
+    conn: sqlite3.Connection,
+    config: Config,
+    found: dict,
+    words: tuple[str, ...],
+    hit: index.Hit,
+    read_evidence,
+) -> list[dict]:
+    """Choose the retained frames of one result that fit the request best."""
+    key = found["source_id"]
+    if key is None:
+        return []
+    record = load_record(config, key) or {}
+    described: dict[str, list[str]] = {}
+    for item in record.get("visual_observations", []):
+        described.setdefault(item["frame_id"], []).append(item["text"])
+    texts = {}
+    located = evidence_file(config, key, record or None, None)
+    if words and located["path"]:
+        try:
+            stored = read_evidence(Path(located["path"]))
+            texts = {item["id"]: item["raw"] for item in stored["text"]}
+        except (AKBError, KeyError, TypeError):
+            # The frames stay useful without their recognized text.
+            texts = {}
+    stems = {word.casefold().rstrip("*"): word for word in words}
+    ranked = []
+    for row in conn.execute(
+        "SELECT * FROM visuals WHERE source_id = ? AND selected = 1 AND review != 'rejected' "
+        "ORDER BY seconds, id",
+        (key,),
+    ):
+        details = json.loads(row["payload"])
+        observed = described.get(details.get("frame_id"), [])
+        readable = " ".join(
+            [*observed, *(texts.get(item, "") for item in details.get("evidence_ids", []))]
+        )
+        seen = {word.casefold() for word in index.WORD.findall(readable)}
+        shared = [
+            word
+            for stem, word in stems.items()
+            if stem in seen
+            or (len(stem) > 3 and any(text.startswith(stem.removesuffix("s")) for text in seen))
+        ]
+        close = hit.frames.index(row["id"]) if row["id"] in hit.frames else None
+        ranked.append(
+            (
+                -len(shared),
+                len(hit.frames) if close is None else close,
+                row["seconds"],
+                row["id"],
+                {
+                    "visual_id": row["id"],
+                    "seconds": row["seconds"],
+                    "review": row["review"],
+                    "reasons": details.get("reasons", []),
+                    "words": shared,
+                    "found_by": [
+                        *(["words"] if shared else []),
+                        *(["meaning"] if close is not None else []),
+                    ],
+                    "description": " ".join(observed) or None,
+                    "origin": "unverified_observation" if observed else None,
+                },
+            )
+        )
+    ranked.sort(key=lambda item: item[:4])
+    return [item[4] for item in ranked[:MAX_FRAMES]]
+
+
+def supporting(config: Config, own: str | None, item: dict | None, excerpt: str) -> list[dict]:
+    """Name the evidence behind an excerpt, so that a reader can check it at the source."""
+    pieces = [index.clean(part.strip("… ")) for part in excerpt.split(" · ")]
+    pieces = [part for part in pieces if len(part) > 7]
+    found: dict[tuple[str, str], None] = {}
+
+    def compare(source: str, keys: list, *texts: object) -> None:
+        known = [index.clean(text) for text in texts if text]
+        if any(part in text or text in part for part in pieces for text in known if len(text) > 7):
+            found.update(
+                dict.fromkeys(
+                    (source, key) for key in keys if key and not str(key).startswith("visual-")
+                )
+            )
+
+    if pieces and own is not None:
+        knowledge = (load_record(config, own) or {}).get("knowledge") or {}
+        for name in QUOTED:
+            for entry in knowledge.get(name, []):
+                context = (entry.get("context") or {}).get("display")
+                compare(own, [entry["evidence_id"]], entry.get("display"), entry["quote"], context)
+        written = knowledge.get("synthesis") or {}
+        overview = [written["overview"]] if written.get("overview") else []
+        for entry in [*overview, *written.get("takeaways", []), *written.get("applications", [])]:
+            compare(own, entry.get("evidence", []), entry["text"])
+    if pieces and item is not None:
+        for ref in item["references"]:
+            for entry in ref["evidence"]:
+                compare(ref["source_id"], [entry.get("evidence_id")], entry.get("quote"))
+    return [{"source_id": source, "evidence_id": key} for source, key in list(found)[:MAX_EVIDENCE]]
 
 
 def result(conn: sqlite3.Connection, config: Config, hit: index.Hit, chosen: dict) -> dict:
@@ -430,6 +580,8 @@ def result(conn: sqlite3.Connection, config: Config, hit: index.Hit, chosen: dic
             "field": hit.field,
             "origin": ORIGINS.get(hit.field or ""),
             "excerpt": hit.excerpt,
+            "found_by": list(hit.found_by),
+            "evidence": supporting(config, own, item, hit.excerpt),
         },
         "visuals": visuals,
         "resource": resource_brief(conn, config, item) if item else None,
@@ -1026,6 +1178,7 @@ def index_status(conn: sqlite3.Connection | None, config: Config) -> dict:
     """Compare the index with the stored records. This opens every record file once."""
     conn = ready(conn)
     result = index_state(conn)
+    result["semantic"] = semantic.state(conn, config)
     problems: dict[str, list[str]] = {
         "changed": [],
         "missing": [],

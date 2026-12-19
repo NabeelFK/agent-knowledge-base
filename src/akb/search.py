@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -129,6 +130,8 @@ class Entry:
     active: bool
     text: dict[str, list[str]] = field(default_factory=dict)
     facets: set[tuple[str, str]] = field(default_factory=set)
+    # Retained frames with the unverified description of each.
+    frames: list[tuple[str, str]] = field(default_factory=list)
 
     def add(self, column: str, *values: object) -> None:
         """Add text once. Repetition would otherwise raise the rank of an entry."""
@@ -228,6 +231,19 @@ def describe_knowledge(entry: Entry, post: dict, row: sqlite3.Row, record: dict)
     entry.add("metadata", *creator_names(post), post["url"])
 
 
+def describe_frames(conn: sqlite3.Connection, entry: Entry, key: str, record: dict) -> None:
+    """Connect each description to the retained frame that it belongs to."""
+    texts: dict[str, list[str]] = {}
+    for item in record.get("visual_observations", []):
+        texts.setdefault(item["frame_id"], []).append(clean(item["text"]))
+    for row in conn.execute(
+        "SELECT id, payload FROM visuals WHERE source_id = ? AND selected = 1 ORDER BY seconds, id",
+        (key,),
+    ):
+        if found := texts.get(json.loads(row["payload"]).get("frame_id")):
+            entry.frames.append((row["id"], " ".join(found)))
+
+
 def absorbed(item: dict) -> list[str]:
     """Name the imports that are this resource, so that one thing has one search entry."""
     return [
@@ -273,6 +289,7 @@ def knowledge_entry(
     entry.mark("kind", "knowledge")
     describe_source(entry, post, row, chosen.get(key))
     describe_knowledge(entry, post, row, record)
+    describe_frames(conn, entry, key, record)
     return entry
 
 
@@ -311,6 +328,7 @@ def resource_entry(
         if record is not None:
             entry.mark("kind", "knowledge")
             describe_knowledge(entry, post, row, record)
+            describe_frames(conn, entry, source, record)
         else:
             entry.add("metadata", row["title"], *creator_names(post))
         entry.add("metadata", ref["keyword"])
@@ -371,6 +389,8 @@ def update(conn: sqlite3.Connection, config: Config) -> list[str]:
     Each batch is one transaction. An interruption keeps finished batches and the remaining
     pending list, so the next call continues there.
     """
+    from akb import semantic
+
     if not available(conn):
         return []
     if not created(conn):
@@ -405,6 +425,7 @@ def update(conn: sqlite3.Connection, config: Config) -> list[str]:
                     failed.append(key)
                     continue
                 replace_entry(conn, key, entry)
+                semantic.replace_passages(conn, config, key, entry)
                 conn.execute("DELETE FROM search_pending WHERE entry_id = ?", (key,))
             last = keys[-1]
 
@@ -450,6 +471,8 @@ def discard(conn: sqlite3.Connection) -> None:
 
 def rebuild(conn: sqlite3.Connection, config: Config) -> list[str]:
     """Discard the derived index and build it again. Nothing else in the database changes."""
+    from akb import semantic
+
     if not available(conn):
         raise AKBError(UNAVAILABLE)
     with conn:
@@ -462,6 +485,7 @@ def rebuild(conn: sqlite3.Connection, config: Config) -> list[str]:
     failed = update(conn, config)
     with conn:
         conn.execute(f"INSERT INTO {TABLE}({TABLE}) VALUES ('optimize')")
+        semantic.prune(conn)
     return failed
 
 
@@ -504,6 +528,8 @@ class Query:
     words: tuple[str, ...]
     every: str
     some: str
+    # A phrase or a word beginning asks for that wording, not for something similar.
+    exact: bool = False
 
 
 def parse(text: str) -> Query:
@@ -541,6 +567,7 @@ def parse(text: str) -> Query:
         tuple(dict.fromkeys(word for word, _ in useful)),
         " AND ".join(expressions),
         " OR ".join(expressions),
+        '"' in text or any(word.endswith("*") for word, _ in useful),
     )
 
 
@@ -601,6 +628,9 @@ class Hit:
     kind: str
     field: str | None
     excerpt: str
+    found_by: tuple[str, ...] = ("words",)
+    # Retained frames whose description is close to the request, best first.
+    frames: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -610,40 +640,19 @@ class Matches:
     mode: str
 
 
-def find(
-    conn: sqlite3.Connection, query: Query | None, filters: Filters, limit: int, offset: int
-) -> Matches:
-    """Rank entries by weighted BM25. Equal scores are ordered by ID."""
-    collection_id = resolve(conn, filters.collection) if filters.collection is not None else None
-    conditions, values = filters.conditions(collection_id)
-    where = " AND ".join(conditions)
-    if query is None:
-        total = conn.execute(f"SELECT count(*) FROM documents d WHERE {where}", values)
-        newest = "(SELECT max(value) FROM document_facets WHERE document = d.id AND name = 'date')"
-        rows = conn.execute(
-            f"SELECT d.* FROM documents d WHERE {where} "
-            f"ORDER BY {newest} DESC, d.entry_id LIMIT ? OFFSET ?",
-            [*values, limit, offset],
-        ).fetchall()
-        return Matches(
-            [Hit(row["entry_id"], row["kind"], None, "") for row in rows],
-            total.fetchone()[0],
-            "browse",
-        )
-    source = f"{TABLE} JOIN documents d ON d.id = {TABLE}.rowid WHERE {TABLE} MATCH ? AND {where}"
-    mode, expression = "all", query.every
+@dataclass(frozen=True)
+class Ranked:
+    rows: list[sqlite3.Row]
+    total: int
+    mode: str
+    expression: str
+
+
+@contextmanager
+def readable():
+    """Explain a failed full-text query instead of showing an SQLite message."""
     try:
-        total = conn.execute(f"SELECT count(*) FROM {source}", [expression, *values]).fetchone()[0]
-        if not total and query.some != query.every:
-            mode, expression = "any", query.some
-            total = conn.execute(
-                f"SELECT count(*) FROM {source}", [expression, *values]
-            ).fetchone()[0]
-        rows = conn.execute(
-            f"SELECT d.* FROM {source} ORDER BY {RANK}, d.entry_id LIMIT ? OFFSET ?",
-            [expression, *values, limit, offset],
-        ).fetchall()
-        excerpts = matching_text(conn, expression, [row["id"] for row in rows])
+        yield
     except sqlite3.DatabaseError as error:
         if "syntax error" in str(error):
             raise RequestError(
@@ -655,9 +664,61 @@ def find(
             "The search index could not be read. Run akb index rebuild to create it again. "
             "Your knowledge is not stored in it."
         ) from None
+
+
+def scope(conn: sqlite3.Connection, filters: Filters) -> tuple[str, list[object]]:
+    """Return the condition on documents d that the filters describe."""
+    collection_id = resolve(conn, filters.collection) if filters.collection is not None else None
+    conditions, values = filters.conditions(collection_id)
+    return " AND ".join(conditions), values
+
+
+def find(
+    conn: sqlite3.Connection, query: Query | None, filters: Filters, limit: int, offset: int
+) -> Matches:
+    """Rank entries by weighted BM25. Equal scores are ordered by ID."""
+    if query is None:
+        where, values = scope(conn, filters)
+        total = conn.execute(f"SELECT count(*) FROM documents d WHERE {where}", values)
+        newest = "(SELECT max(value) FROM document_facets WHERE document = d.id AND name = 'date')"
+        rows = conn.execute(
+            f"SELECT d.* FROM documents d WHERE {where} "
+            f"ORDER BY {newest} DESC, d.entry_id LIMIT ? OFFSET ?",
+            [*values, limit, offset],
+        ).fetchall()
+        return Matches(
+            [Hit(row["entry_id"], row["kind"], None, "", ()) for row in rows],
+            total.fetchone()[0],
+            "browse",
+        )
+    found = ranked(conn, query, filters, limit, offset)
+    excerpts = matching_text(conn, found.expression, [row["id"] for row in found.rows])
     return Matches(
-        [Hit(row["entry_id"], row["kind"], *excerpts[row["id"]]) for row in rows], total, mode
+        [Hit(row["entry_id"], row["kind"], *excerpts[row["id"]]) for row in found.rows],
+        found.total,
+        found.mode,
     )
+
+
+def ranked(
+    conn: sqlite3.Connection, query: Query, filters: Filters, limit: int, offset: int
+) -> Ranked:
+    """Return matching documents in order, without excerpts. A limit of -1 returns all of them."""
+    where, values = scope(conn, filters)
+    source = f"{TABLE} JOIN documents d ON d.id = {TABLE}.rowid WHERE {TABLE} MATCH ? AND {where}"
+    mode, expression = "all", query.every
+    with readable():
+        total = conn.execute(f"SELECT count(*) FROM {source}", [expression, *values]).fetchone()[0]
+        if not total and query.some != query.every:
+            mode, expression = "any", query.some
+            total = conn.execute(
+                f"SELECT count(*) FROM {source}", [expression, *values]
+            ).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT d.* FROM {source} ORDER BY {RANK}, d.entry_id LIMIT ? OFFSET ?",
+            [expression, *values, limit, offset],
+        ).fetchall()
+    return Ranked(rows, total, mode, expression)
 
 
 def matching_text(
@@ -672,10 +733,11 @@ def matching_text(
     )
     result: dict[int, tuple[str | None, str]] = {}
     for document in documents:
-        row = conn.execute(
-            f"SELECT {snippets} FROM {TABLE} WHERE {TABLE} MATCH ? AND rowid = ?",
-            (expression, document),
-        ).fetchone()
+        with readable():
+            row = conn.execute(
+                f"SELECT {snippets} FROM {TABLE} WHERE {TABLE} MATCH ? AND rowid = ?",
+                (expression, document),
+            ).fetchone()
         found = [(name, text) for name, text in zip(names, row, strict=True) if text]
         matched = [(name, text) for name, text in found if OPEN in text]
         # A title match is already visible, so prefer text that adds something.

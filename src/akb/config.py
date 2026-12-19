@@ -144,6 +144,22 @@ class WatchConfig:
 
 
 @dataclass(frozen=True)
+class SearchConfig:
+    """Result limits, and search by meaning, which is off until the owner chooses a model."""
+
+    results: int = 10
+    semantic: bool = False
+    embedding_model: str | None = None
+    dimensions: int = 256
+    gpu: bool = False
+    keep_alive: str = "1m"
+    timeout: float = 20
+    candidates: int = 50
+    min_similarity: float = 0.4
+    passages: int = 24
+
+
+@dataclass(frozen=True)
 class CaptureConfig:
     """Folder that receives capture files. Capture is off while it is unset."""
 
@@ -174,6 +190,7 @@ class Config:
     retention: RetentionConfig = RetentionConfig()
     inbox: InboxConfig = InboxConfig()
     watch: WatchConfig = WatchConfig()
+    search: SearchConfig = SearchConfig()
     capture: CaptureConfig = CaptureConfig()
     telegram_user_id: str = ""
     telegram_enabled: bool = False
@@ -254,6 +271,7 @@ def config_from_settings(values: dict) -> Config:
         retention=retention,
         inbox=InboxConfig(**section("inbox")),
         watch=WatchConfig(**section("watch")),
+        search=SearchConfig(**section("search")),
         capture=CaptureConfig(**section("capture")),
         telegram_user_id=values["telegram.user_id"],
         telegram_enabled=values["telegram.enabled"],

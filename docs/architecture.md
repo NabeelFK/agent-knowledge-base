@@ -61,6 +61,7 @@ JSON records under `extractions/` remain the source of truth for derived knowled
 | `attachments` | Material the user obtained for a resource |
 | `visuals` | Retained frames with timestamp, hash, selection and review state |
 | `search_text`, `documents`, `document_facets` | Derived search index: text, entry IDs and filter values |
+| `semantic_index`, `semantic_passages` | Optional: passages with their vectors, and the model that made them. They exist only after `akb index embed` |
 | `search_pending`, `record_files` | Entries waiting to be indexed, and the hash of each indexed record file |
 | `knowledge_collections`, `collection_members` | User collection metadata and stable source or resource links |
 | `extraction_assessments` | Scope and timestamp of an automated decision made during extraction |
@@ -79,6 +80,8 @@ Generated note content carries a hash. AKB replaces it only if the hash still ma
 `retrieval.py` is the one place that answers questions about stored knowledge. Its functions take a read-only connection and return plain dictionaries with stable IDs. They do not print, write, open links or run models. The commands only parse arguments and format the result, so another interface can use the same functions.
 
 `search.py` keeps an FTS5 index with one entry per knowledge record or resource. An import that is itself a registered resource shares one entry. The index holds selected text only. Transcripts and recognized text lines stay in the evidence files. Entry IDs are source and resource IDs, so another kind of index can refer to the same entries.
+
+`semantic.py` adds search by meaning on top, and nothing else depends on it. The full-text update also maintains the passages of each entry, identified by a hash of their text, so removed text disappears at once and unchanged passages keep their vectors. `akb index embed` and later updates fill in missing vectors in separate batches. A search embeds the query through loopback Ollama, compares the signs of all permitted vectors, and then compares the best 2,000 exactly. If entries contain every word, both ranked lists are combined by position (reciprocal rank fusion). Otherwise close meanings come first and partial word matches follow. Vectors are only compared if the model digest, size and prompt wording are the same. `related.py` combines shared resources, tags, words and stored vectors in the same way without a model.
 
 Collection filtering joins live, indexed membership associations during search. Collection edits need no FTS rebuild. An automated reassessment decision updates the affected source and resource facets through the existing pending-index triggers. A later successful extraction decision can supersede it. The latest manual decision always wins, and the reassessment worklist retains the earlier outcome.
 
@@ -128,6 +131,7 @@ The writer serializes the types in the schema and verifies the full edited docum
 | `queries.py` | Reading commands, text and JSON output |
 | `collections.py`, `reassessment.py`, `organization_cli.py` | Collection and reassessment services with a separate CLI adapter |
 | `retrieval.py`, `search.py` | Shared retrieval functions and the full-text index |
+| `semantic.py`, `related.py` | Optional search by meaning, and related knowledge |
 | `records.py`, `resources.py` | Record index, relevance decisions, resource registry |
 | `notes.py`, `retention.py` | Vault updates that respect edits, and bounded cleanup |
 | `processing.py`, `media.py`, `models.py` | Bounded media work, subprocess safety, Whisper model verification |
