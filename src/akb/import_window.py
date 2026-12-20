@@ -28,8 +28,13 @@ def run(path, request):
         if type(limit) is not int or not 1 <= limit <= 10:
             return {"error": "Choose a batch of 1 to 10 sources."}
         args = argparse.Namespace(
-            limit=limit, write_note=False, source_id=None, reprocess=False,
-            fresh=False, retry_errors=False, dry_run=False,
+            limit=limit,
+            write_note=False,
+            source_id=None,
+            reprocess=False,
+            fresh=False,
+            retry_errors=False,
+            dry_run=False,
             no_download=request.get("download") is not True,
         )
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -60,7 +65,9 @@ def run(path, request):
         try:
             result = parse_export(source, collections, since, until)
         except AKBError:
-            return {"error": "Cannot read the saved posts or collections list. Check that both are Instagram JSON exports and selected in the right fields."}
+            return {
+                "error": "Cannot read the saved posts or collections list. Check that both are Instagram JSON exports and selected in the right fields."
+            }
         parsed = len(result.posts)
         groups = len(result.collections)
         counts = result.counts
@@ -74,7 +81,9 @@ def run(path, request):
             try:
                 data = import_tiktok(None, source, dry_run=True, include_liked=liked)
             except AKBError:
-                return {"error": "Cannot read TikTok activity. Choose the original ZIP or an intact UTF-8 favorites JSON or TXT export."}
+                return {
+                    "error": "Cannot read TikTok activity. Choose the original ZIP or an intact UTF-8 favorites JSON or TXT export."
+                }
         else:
             with processor_lock(config.workspace), database(config.database) as conn:
                 data = import_tiktok(conn, source, include_liked=liked)
@@ -84,8 +93,9 @@ def run(path, request):
         raise ValueError
     if not parsed:
         return {"error": "No saved items matched. Check the export sections and date range."}
-    return dict(parsed=parsed, collections=groups, counts=dict(counts),
-                inserted=inserted, merged=merged)
+    return dict(
+        parsed=parsed, collections=groups, counts=dict(counts), inserted=inserted, merged=merged
+    )
 
 
 def main():
@@ -94,9 +104,13 @@ def main():
         request = json.load(sys.stdin)
         result = run(Path(sys.argv[1]), request)
     except (AKBError, OSError, ValueError, KeyError, TypeError):
-        result = {"error": "Check the export format, file access and workspace. Close other active processing jobs before retrying."}
+        result = {
+            "error": "Check the export format, file access and workspace. Close other active processing jobs before retrying."
+        }
         if isinstance(request, dict) and request.get("action") == "process":
-            result = {"error": "Processing could not finish. Check AI setup and workspace access. Wait for active jobs to finish before retrying."}
+            result = {
+                "error": "Processing could not finish. Check AI setup and workspace access. Wait for active jobs to finish before retrying."
+            }
     print(json.dumps(result))
 
 

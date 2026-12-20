@@ -466,22 +466,29 @@ def effective_routes(config, *, mode="existing", external=None, overrides=None):
         model = model_for_provider(
             config, provider, operation=operation, vision=operation == "vision"
         )
-        automatic = external if mode == "hybrid" and operation == "synthesis" else config.providers.default
+        automatic = (
+            external if mode == "hybrid" and operation == "synthesis" else config.providers.default
+        )
         provider_override = (
             getattr(config.providers, operation) if overrides is None else overrides.get(operation)
         )
         model_override = getattr(config.providers, f"{operation}_model")
         blocked = ""
         if spec and spec.locality == "external":
-            if not config.providers.allow_external or provider not in config.providers.allowed_external:
+            if (
+                not config.providers.allow_external
+                or provider not in config.providers.allowed_external
+            ):
                 blocked = "Cloud processing permission required"
-            elif operation == "vision" and not (spec.capabilities.vision and config.providers.allow_external_images):
+            elif operation == "vision" and not (
+                spec.capabilities.vision and config.providers.allow_external_images
+            ):
                 blocked = "Cloud image processing needs a compatible provider and image permission"
             elif operation == "reassessment" and not config.providers.allow_external_reassessment:
                 blocked = "Cloud reassessment permission required"
-        without_override = replace(config, providers=replace(
-            config.providers, **{f"{operation}_model": None}
-        ))
+        without_override = replace(
+            config, providers=replace(config.providers, **{f"{operation}_model": None})
+        )
         routes.append(
             {
                 "operation": operation,
@@ -492,9 +499,12 @@ def effective_routes(config, *, mode="existing", external=None, overrides=None):
                 "model": model or "Set by the provider client",
                 "defaults": {
                     provider_id: model_for_provider(
-                        without_override, provider_id, operation=operation,
+                        without_override,
+                        provider_id,
+                        operation=operation,
                         vision=operation == "vision",
-                    ) or "Client’s default"
+                    )
+                    or "Client’s default"
                     for provider_id in PROVIDER_SPECS
                 },
                 "automatic_provider": automatic,
@@ -560,12 +570,17 @@ def setup_summary_rows(config, draft, routes, discovery, config_file):
             if agent_policy == "inbox-capture"
             else PROFILES[agent_policy]
         )
-        access = [policy[agent_policy], *[". ".join(PERMISSION_COPY[key]) for key in sorted(grants)]]
+        access = [
+            policy[agent_policy],
+            *[". ".join(PERMISSION_COPY[key]) for key in sorted(grants)],
+        ]
     else:
         try:
             _, saved_policy = PolicyStore(config_file, config.workspace).load()
             access = [
-                policy.get(saved_policy.profile, "Custom access") if saved_policy.permissions else "Disabled",
+                policy.get(saved_policy.profile, "Custom access")
+                if saved_policy.permissions
+                else "Disabled",
                 *[". ".join(PERMISSION_COPY[key]) for key in sorted(saved_policy.permissions)],
             ]
         except AKBError:
@@ -700,7 +715,9 @@ def setup_summary_rows(config, draft, routes, discovery, config_file):
             *(
                 [f"Project folder: {draft.get('agent_project', '')}"]
                 if clients and draft.get("agent_scope", "project") == "project"
-                else ["Connection scope: Across your projects"] if clients else []
+                else ["Connection scope: Across your projects"]
+                if clients
+                else []
             ),
         ],
         "tray": [
@@ -711,9 +728,14 @@ def setup_summary_rows(config, draft, routes, discovery, config_file):
 
 
 def selected_agents(draft):
-    return list(dict.fromkeys(
-        [*draft.get("agent_clients", []), *([draft["agent_client"]] if draft.get("agent_client") else [])]
-    ))
+    return list(
+        dict.fromkeys(
+            [
+                *draft.get("agent_clients", []),
+                *([draft["agent_client"]] if draft.get("agent_client") else []),
+            ]
+        )
+    )
 
 
 class SetupSession:
@@ -763,7 +785,9 @@ class SetupSession:
             except AKBError:
                 values["saved_agent_policy"] = "Policy needs review"
         fields = {
-            "agent_grants": [(permission, PERMISSION_COPY[permission][0]) for permission in PERMISSIONS]
+            "agent_grants": [
+                (permission, PERMISSION_COPY[permission][0]) for permission in PERMISSIONS
+            ]
         }
         return {
             "config": str(self.path),
@@ -777,7 +801,8 @@ class SetupSession:
             "agent_help": AGENT_HELP,
             "permission_help": {key: help for key, (_, help) in PERMISSION_COPY.items()},
             "retention_saved": next(
-                (row["configured"] is not None for row in rows if row["key"] == "retention.video"), False
+                (row["configured"] is not None for row in rows if row["key"] == "retention.video"),
+                False,
             ),
             "agent_presets": {
                 **{
@@ -874,7 +899,11 @@ class SetupSession:
                                 else "Use 1 to 128 characters. Start with a letter or digit and use only letters, digits, . _ : / or -."
                             )
                     issues[key] = message
-        if section in (None, "permissions") and draft.get("agent_scope", "project") == "project" and selected_agents(draft):
+        if (
+            section in (None, "permissions")
+            and draft.get("agent_scope", "project") == "project"
+            and selected_agents(draft)
+        ):
             project = Path(draft.get("agent_project") or "")
             if not project.is_absolute() or not project.is_dir():
                 issues["agent_project"] = (
@@ -894,7 +923,9 @@ class SetupSession:
         if scope not in {"project", "user"}:
             raise RequestError("Choose where AKB should connect first.", "invalid_request")
         target = Path(project) if project else None
-        if scope == "project" and (target is None or not target.is_absolute() or not target.is_dir()):
+        if scope == "project" and (
+            target is None or not target.is_absolute() or not target.is_dir()
+        ):
             raise RequestError("Choose an existing project folder.", "invalid_request")
         if not isinstance(clients, list) or any(name not in CLIENTS for name in clients):
             raise RequestError("Choose clients from the list.", "invalid_request")
@@ -902,7 +933,10 @@ class SetupSession:
         for name in clients:
             try:
                 results[name] = registration_status(
-                    name, self.path.absolute(), scope=scope, project=target,
+                    name,
+                    self.path.absolute(),
+                    scope=scope,
+                    project=target,
                     user_root=self.agent_user_root,
                 )
             except (AKBError, OSError):
@@ -947,17 +981,25 @@ class SetupSession:
         prepared, previous = self.prepared, self.draft
         try:
             invalid = self.validate_sections(draft, "intelligence")
-            self.preview({
-                key: value for key, value in draft.items()
-                if key not in invalid and (key in {"mode", "external", "paths.workspace", "intelligence.vision"}
-                or key.startswith(("providers.", "ollama.")))
-            })
+            self.preview(
+                {
+                    key: value
+                    for key, value in draft.items()
+                    if key not in invalid
+                    and (
+                        key in {"mode", "external", "paths.workspace", "intelligence.vision"}
+                        or key.startswith(("providers.", "ollama."))
+                    )
+                }
+            )
             config = self.service.projected(self.prepared)
         finally:
             self.prepared, self.draft = prepared, previous
         suggestions = MODEL_CHOICES[provider]
         available = list_api_model_ids(config, provider, generation_choices=suggestions)
-        return [model for model in suggestions if model in available] + sorted(available - suggestions.keys())
+        return [model for model in suggestions if model in available] + sorted(
+            available - suggestions.keys()
+        )
 
     def resource_suggestion(self, draft):
         from akb.setup_service import detect_hardware, load_or_default_config
@@ -1044,7 +1086,11 @@ class SetupSession:
                 except AKBError:
                     return []
                 values = data.get("capabilities")
-                return [value for value in values if isinstance(value, str)] if isinstance(values, list) else []
+                return (
+                    [value for value in values if isinstance(value, str)]
+                    if isinstance(values, list)
+                    else []
+                )
 
             # Keep checks bounded even when a computer has many downloaded models.
             selected = {
@@ -1053,10 +1099,14 @@ class SetupSession:
             } | {config.ollama.model}
             candidates = sorted(models, key=lambda item: item["id"] not in selected)[:18]
             with ThreadPoolExecutor(max_workers=6) as pool:
-                for item, features in zip(candidates, pool.map(capabilities, candidates), strict=True):
+                for item, features in zip(
+                    candidates, pool.map(capabilities, candidates), strict=True
+                ):
                     item["capabilities"] = features
         ollama_state = (
-            "not_checked" if not uses_ollama else "models_found"
+            "not_checked"
+            if not uses_ollama
+            else "models_found"
             if models
             else "no_models"
             if catalog.get("discovery_mode") == "local_installed"
@@ -1230,7 +1280,9 @@ class SetupSession:
             ):
                 continue
             if value in ("", None) and (
-                key in OPTIONAL_PATHS or key in ROUTE_FIELDS or key.endswith("_model")
+                key in OPTIONAL_PATHS
+                or key in ROUTE_FIELDS
+                or key.endswith("_model")
                 or key == "providers.fallback"
             ):
                 resets.append(key)
@@ -1254,7 +1306,11 @@ class SetupSession:
             if not config.workspace.exists()
             else []
         )
-        if draft.get("capture.directory") and config.capture.directory and not config.capture.directory.exists():
+        if (
+            draft.get("capture.directory")
+            and config.capture.directory
+            and not config.capture.directory.exists()
+        ):
             actions.append(f"Create capture folder: {config.capture.directory}")
         if draft.get("init_vault") and config.vault:
             actions.append(f"Prepare Obsidian vault: {config.vault}")
@@ -1263,7 +1319,8 @@ class SetupSession:
         if "not_configured" in agent_status.values():
             actions.append(
                 "Register the selected agents for your Windows account"
-                if agent_scope == "user" else "Register the selected agents in the selected project"
+                if agent_scope == "user"
+                else "Register the selected agents in the selected project"
             )
         if draft.get("start_at_login"):
             actions.append("Register the monitor at sign-in")
@@ -1279,18 +1336,26 @@ class SetupSession:
         ocr = media.get("ocr", {})
         readiness = {
             name: (
-                "Detected" if tools.get(key, {}).get("available")
-                else "Setup required" if tools else "Not verified"
+                "Detected"
+                if tools.get(key, {}).get("available")
+                else "Setup required"
+                if tools
+                else "Not verified"
             )
             for name, key in (("FFmpeg", "ffmpeg"), ("FFprobe", "ffprobe"), ("yt-dlp", "yt_dlp"))
         }
         readiness["Speech transcription"] = (
-            "Ready" if whisper.get("verified") and tools.get("ffmpeg_whisper", {}).get("available")
-            else "Verified model. FFmpeg setup required" if whisper.get("verified")
-            else "Setup required. Choose or download a verified model." if whisper else "Not verified"
+            "Ready"
+            if whisper.get("verified") and tools.get("ffmpeg_whisper", {}).get("available")
+            else "Verified model. FFmpeg setup required"
+            if whisper.get("verified")
+            else "Setup required. Choose or download a verified model."
+            if whisper
+            else "Not verified"
         )
         readiness["Read text in frames"] = (
-            "Disabled" if not config.ocr.enabled
+            "Disabled"
+            if not config.ocr.enabled
             else "Detected. Compatibility not verified"
             if ocr.get("paddle_available") and ocr.get("models_available")
             else "Setup required"
@@ -1356,7 +1421,9 @@ class SetupSession:
                 if state != "not_configured":
                     raise RequestError("Review the agent’s existing AKB connection first.")
                 install_integration(
-                    client, self.path, scope=scope,
+                    client,
+                    self.path,
+                    scope=scope,
                     target=Path(project) if scope == "project" else self.agent_user_root,
                 )
 
@@ -1478,7 +1545,8 @@ def serve(config):
                     data = known_obsidian_vaults()
                 elif action == "agent_status":
                     data = session.check_agent_connections(
-                        request.get("scope", "project"), request.get("project", ""),
+                        request.get("scope", "project"),
+                        request.get("project", ""),
                         request.get("clients", list(CLIENTS)),
                     )
                 elif action == "capture_check":

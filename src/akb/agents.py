@@ -436,7 +436,8 @@ def registration_status(
         projects = document.get("projects", {})
         if isinstance(projects, dict):
             other_registration |= any(
-                isinstance(entry, dict) and isinstance(entry.get("mcpServers"), dict)
+                isinstance(entry, dict)
+                and isinstance(entry.get("mcpServers"), dict)
                 and "akb" in entry["mcpServers"]
                 for path, entry in projects.items()
                 if scope == "user" or os.path.normcase(path) == os.path.normcase(str(root))
@@ -463,7 +464,9 @@ def registration_status(
         existing = args[args.index("--config") + 1]
     except (IndexError, ValueError):
         return "conflict"
-    if not isinstance(existing, str) or os.path.normcase(existing) != os.path.normcase(str(akb_config)):
+    if not isinstance(existing, str) or os.path.normcase(existing) != os.path.normcase(
+        str(akb_config)
+    ):
         return "different_workspace"
     return "configured"
 

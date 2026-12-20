@@ -208,7 +208,9 @@ def menu_items(status: dict[str, Any]) -> list[dict[str, Any]]:
         {"id": "quit", "label": "Quit AKB Tray", "enabled": True},
     ]
     if _import_gui() is not None:
-        items.insert(-2, {"id": "import_export", "label": "Import saved videos...", "enabled": True})
+        items.insert(
+            -2, {"id": "import_export", "label": "Import saved videos...", "enabled": True}
+        )
     return items
 
 

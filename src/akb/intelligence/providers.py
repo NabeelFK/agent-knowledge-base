@@ -2225,12 +2225,18 @@ def list_api_model_ids(
     endpoints = {
         "openai-api": ("https://api.openai.com/v1/models", "data"),
         "anthropic-api": ("https://api.anthropic.com/v1/models?limit=100", "data"),
-        "gemini-api": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", "models"),
+        "gemini-api": (
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+            "models",
+        ),
     }
     if provider_id not in endpoints:
         raise RequestError("Choose an API provider with model discovery.", "invalid_request")
     if not config.providers.allow_external or provider_id not in config.providers.allowed_external:
-        raise RequestError("Select and enable this cloud provider before checking models.", "external_access_denied")
+        raise RequestError(
+            "Select and enable this cloud provider before checking models.",
+            "external_access_denied",
+        )
     key = build_provider(config, provider_id)._require_key()
     headers = {
         "openai-api": {"Authorization": f"Bearer {key}"},
@@ -2264,8 +2270,10 @@ def list_api_model_ids(
             methods = item.get("supportedGenerationMethods", [])
             name = item.get("name")
             if not (
-                isinstance(methods, list) and "generateContent" in methods
-                and isinstance(name, str) and name.startswith("models/")
+                isinstance(methods, list)
+                and "generateContent" in methods
+                and isinstance(name, str)
+                and name.startswith("models/")
             ):
                 continue
             model = name.removeprefix("models/")

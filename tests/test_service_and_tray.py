@@ -70,7 +70,11 @@ class ServiceAndTrayTests(unittest.TestCase):
         runner.installed_tasks.add(service.windows_task_name(self.workspace))
         for _ in range(2):
             snapshot = tray_state.collect_status(
-                self.config, self.cfg_file, platform_name="win32", runner=runner, check_startup=False
+                self.config,
+                self.cfg_file,
+                platform_name="win32",
+                runner=runner,
+                check_startup=False,
             )
             self.assertEqual(snapshot["monitor"]["state"], "stopped")
         self.assertEqual(runner.commands, [])
@@ -78,7 +82,10 @@ class ServiceAndTrayTests(unittest.TestCase):
             self.config, self.cfg_file, platform_name="win32", runner=runner
         )
         self.assertTrue(snapshot["startup"]["installed"])
-        self.assertEqual(runner.commands, [["schtasks", "/Query", "/TN", service.windows_task_name(self.workspace)]])
+        self.assertEqual(
+            runner.commands,
+            [["schtasks", "/Query", "/TN", service.windows_task_name(self.workspace)]],
+        )
 
     @unittest.skipUnless(sys.platform == "win32", "Windows launch flags")
     def test_windows_service_commands_are_windowless_and_keep_captured_output(self):
@@ -93,7 +100,10 @@ class ServiceAndTrayTests(unittest.TestCase):
         windowless_python = self.root / "pythonw.exe"
         windowless_python.touch()
         with patch.object(sys, "executable", str(console_python)):
-            self.assertIn(str(windowless_python), service.render_windows_task_xml(self.cfg_file, self.workspace))
+            self.assertIn(
+                str(windowless_python),
+                service.render_windows_task_xml(self.cfg_file, self.workspace),
+            )
 
     def test_windows_macos_linux_definitions_are_user_level_workspace_bound_and_bounded(self):
         win_xml = service.render_windows_task_xml(

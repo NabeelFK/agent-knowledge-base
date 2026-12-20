@@ -18,13 +18,37 @@ class ImportWindowTests(unittest.TestCase):
 
     def test_preview_and_repeat(self):
         for platform, data in [
-            ("Instagram", {"saved_saved_media": [{"title": "example", "string_list_data": [
-                {"href": "https://www.instagram.com/reel/SyNTh01/", "timestamp": 1700000000}
-            ]}]}),
-            ("TikTok", {"Activity": {"Favorite Videos": {"FavoriteVideoList": [
-                {"Date": "2026-05-14 15:30:22",
-                 "Link": "https://www.tiktok.com/@dev/video/7000000000000000001"}
-            ]}}}),
+            (
+                "Instagram",
+                {
+                    "saved_saved_media": [
+                        {
+                            "title": "example",
+                            "string_list_data": [
+                                {
+                                    "href": "https://www.instagram.com/reel/SyNTh01/",
+                                    "timestamp": 1700000000,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            ),
+            (
+                "TikTok",
+                {
+                    "Activity": {
+                        "Favorite Videos": {
+                            "FavoriteVideoList": [
+                                {
+                                    "Date": "2026-05-14 15:30:22",
+                                    "Link": "https://www.tiktok.com/@dev/video/7000000000000000001",
+                                }
+                            ]
+                        }
+                    }
+                },
+            ),
         ]:
             with self.subTest(platform=platform):
                 source = self.root / f"{platform}.json"

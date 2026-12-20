@@ -278,7 +278,8 @@ def run(session, only=None, dry_run=False):
             ]
         elif section_id == "permissions":
             fields = [
-                f for f in fields
+                f
+                for f in fields
                 if f["key"] != "agent_client"
                 and (f["key"] != "agent_project" or values["agent_scope"] == "project")
             ]

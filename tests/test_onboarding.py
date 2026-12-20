@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from akb import credentials
 from akb.agents import CLIENTS, client_paths
@@ -82,12 +82,16 @@ class OnboardingTests(unittest.TestCase):
             discover.return_value = {"discovery_mode": "local_installed", "models": []}
             self.assertEqual(session.discover()["ollama"]["state"], "no_models")
             discover.return_value["models"] = [{"id": "fixture-local-model"}]
-            with patch("akb.onboarding.Ollama.request", return_value={"capabilities": ["embedding"]}):
+            with patch(
+                "akb.onboarding.Ollama.request", return_value={"capabilities": ["embedding"]}
+            ):
                 state = session.discover()
                 self.assertEqual(state["ollama"]["state"], "models_found")
                 self.assertEqual(state["models"][0]["capabilities"], ["embedding"])
             self.assertEqual(
-                session.discover({"mode": "fully_external", "external": "openai-api"})["ollama"]["state"],
+                session.discover({"mode": "fully_external", "external": "openai-api"})["ollama"][
+                    "state"
+                ],
                 "not_checked",
             )
 
@@ -238,12 +242,14 @@ class OnboardingTests(unittest.TestCase):
 
     def test_saved_cloud_routes_inherit_and_explicit_overrides_can_be_reset(self):
         session = SetupSession(self.config)
-        session.preview({
-            "mode": "fully_external",
-            "external": "gemini-api",
-            "providers.relevance": "claude-cli",
-            "providers.relevance_model": "sonnet",
-        })
+        session.preview(
+            {
+                "mode": "fully_external",
+                "external": "gemini-api",
+                "providers.relevance": "claude-cli",
+                "providers.relevance_model": "sonnet",
+            }
+        )
         session.apply()
         config = session.service.effective()
         self.assertIsNone(config.providers.synthesis)
@@ -279,12 +285,18 @@ class OnboardingTests(unittest.TestCase):
             response.read.return_value = data
             self.assertEqual(list_api_model_ids(config, "gemini-api"), {"gemini-4-neon"})
             self.assertEqual(
-                session.available_models({"mode": "fully_external", "external": "gemini-api"}, "gemini-api"),
+                session.available_models(
+                    {"mode": "fully_external", "external": "gemini-api"}, "gemini-api"
+                ),
                 ["gemini-4-neon"],
             )
             request = opener.return_value.open.call_args.args[0]
             self.assertEqual(request.get_method(), "GET")
-            self.assertTrue(request.full_url.startswith("https://generativelanguage.googleapis.com/v1beta/models?"))
+            self.assertTrue(
+                request.full_url.startswith(
+                    "https://generativelanguage.googleapis.com/v1beta/models?"
+                )
+            )
             self.assertEqual(request.get_header("X-goog-api-key"), "synthetic-catalog-key")
             self.assertNotIn("synthetic-catalog-key", request.full_url)
             self.assertIsNone(request.data)
@@ -330,17 +342,22 @@ class OnboardingTests(unittest.TestCase):
         for provider, catalog in scenarios.items():
             with (
                 self.subTest(provider=provider),
-                patch.dict(os.environ, {
-                    "OPENAI_API_KEY": "synthetic-openai-key",
-                    "ANTHROPIC_API_KEY": "synthetic-anthropic-key",
-                }),
+                patch.dict(
+                    os.environ,
+                    {
+                        "OPENAI_API_KEY": "synthetic-openai-key",
+                        "ANTHROPIC_API_KEY": "synthetic-anthropic-key",
+                    },
+                ),
                 patch("akb.intelligence.providers.build_opener") as opener,
             ):
                 response = opener.return_value.open.return_value.__enter__.return_value
                 response.read.return_value = json.dumps(catalog).encode()
                 session = SetupSession(self.config)
                 self.assertEqual(
-                    session.available_models({"mode": "fully_external", "external": provider}, provider),
+                    session.available_models(
+                        {"mode": "fully_external", "external": provider}, provider
+                    ),
                     expected[provider],
                 )
                 self.assertFalse(self.config.exists())
@@ -361,7 +378,11 @@ class OnboardingTests(unittest.TestCase):
                 for name, spec in CLIENTS.items():
                     _, path, _ = client_paths(spec, scope, root)
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    sample = '[mcp_servers.elsewhere]\ncommand = "fixture"\n' if spec.config_format == "toml" else '{"mcpServers":{"elsewhere":{"command":"fixture"}}}'
+                    sample = (
+                        '[mcp_servers.elsewhere]\ncommand = "fixture"\n'
+                        if spec.config_format == "toml"
+                        else '{"mcpServers":{"elsewhere":{"command":"fixture"}}}'
+                    )
                     path.write_text(sample, encoding="utf-8")
                     files[name] = path
                 original = {name: path.read_bytes() for name, path in files.items()}
@@ -372,7 +393,9 @@ class OnboardingTests(unittest.TestCase):
                 }
                 report = session.preview(draft)
                 self.assertEqual(set(report["agent_registration"].values()), {"not_configured"})
-                self.assertEqual({name: path.read_bytes() for name, path in files.items()}, original)
+                self.assertEqual(
+                    {name: path.read_bytes() for name, path in files.items()}, original
+                )
                 self.assertEqual(session.apply()["pending_actions"], [])
                 for path in files.values():
                     self.assertIn(b"elsewhere", path.read_bytes())
@@ -381,7 +404,11 @@ class OnboardingTests(unittest.TestCase):
                 )
                 alternate = "project" if scope == "user" else "user"
                 self.assertEqual(
-                    set(session.check_agent_connections(alternate, str(project), list(CLIENTS)).values()),
+                    set(
+                        session.check_agent_connections(
+                            alternate, str(project), list(CLIENTS)
+                        ).values()
+                    ),
                     {"scope_conflict"},
                 )
                 policy = PolicyStore(setup_path, session.service.effective().workspace).load()[1]
@@ -430,7 +457,8 @@ class OnboardingTests(unittest.TestCase):
             provider = build_provider(config, spec.id)
             self.assertEqual(api_credential_status(config, spec), "stored_key_present")
             self.assertEqual(provider._require_key(), "fixture")
-            get.assert_called_with(self.workspace, spec.id)
+            get.assert_called_with(ANY, spec.id)
+            self.assertEqual(get.call_args.args[0].resolve(), self.workspace.resolve())
             self.assertNotIn(spec.auth_env, os.environ)
             os.environ[spec.auth_env] = "explicit-fixture"
             get.reset_mock()

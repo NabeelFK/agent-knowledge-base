@@ -106,47 +106,143 @@ AGENT_HELP = {
 
 PERMISSION_COPY = {
     "knowledge.read": ("Find and read knowledge", "Search notes and view imported sources."),
-    "knowledge.write": ("Save supplied knowledge", "Save text or information given directly to the agent."),
-    "knowledge.import": ("Import approved local files", "Read files only in locations you approved for import."),
-    "evidence.read": ("Read saved evidence", "View retained excerpts and other saved source evidence."),
-    "visuals.read": ("View saved visual references", "Read screenshots and frames that AKB has registered."),
-    "visuals.review": ("Change visual review decisions", "Change which saved visuals have been accepted or rejected."),
-    "resources.read": ("Search saved resources", "Find resources in AKB and read their details and searchable excerpts."),
-    "resources.write": ("Add or update resource details", "Save a resource entry or correct details such as its title and link."),
-    "resources.acquire": ("Attach existing files", "Attach supported material that you already obtained. This cannot download files."),
-    "resources.verify": ("Change resource verification", "Record whether a resource has been verified. This does not check it for you."),
+    "knowledge.write": (
+        "Save supplied knowledge",
+        "Save text or information given directly to the agent.",
+    ),
+    "knowledge.import": (
+        "Import approved local files",
+        "Read files only in locations you approved for import.",
+    ),
+    "evidence.read": (
+        "Read saved evidence",
+        "View retained excerpts and other saved source evidence.",
+    ),
+    "visuals.read": (
+        "View saved visual references",
+        "Read screenshots and frames that AKB has registered.",
+    ),
+    "visuals.review": (
+        "Change visual review decisions",
+        "Change which saved visuals have been accepted or rejected.",
+    ),
+    "resources.read": (
+        "Search saved resources",
+        "Find resources in AKB and read their details and searchable excerpts.",
+    ),
+    "resources.write": (
+        "Add or update resource details",
+        "Save a resource entry or correct details such as its title and link.",
+    ),
+    "resources.acquire": (
+        "Attach existing files",
+        "Attach supported material that you already obtained. This cannot download files.",
+    ),
+    "resources.verify": (
+        "Change resource verification",
+        "Record whether a resource has been verified. This does not check it for you.",
+    ),
     "collections.read": ("View collections", "See collections and which items belong to them."),
-    "collections.write": ("Create or rename collections", "Add collections and change their names or descriptions."),
-    "collections.membership": ("Organize collection items", "Add or remove items from a collection without deleting the items."),
-    "collections.delete": ("Request collection deletion", "Request removal of a collection and its membership links. Deletion still requires approval."),
-    "relevance.read": ("View relevance decisions", "See whether AKB marked an item as relevant and whether you changed that decision."),
-    "relevance.write": ("Change relevance decisions", "Mark content as relevant or irrelevant, or restore AKB’s decision."),
+    "collections.write": (
+        "Create or rename collections",
+        "Add collections and change their names or descriptions.",
+    ),
+    "collections.membership": (
+        "Organize collection items",
+        "Add or remove items from a collection without deleting the items.",
+    ),
+    "collections.delete": (
+        "Request collection deletion",
+        "Request removal of a collection and its membership links. Deletion still requires approval.",
+    ),
+    "relevance.read": (
+        "View relevance decisions",
+        "See whether AKB marked an item as relevant and whether you changed that decision.",
+    ),
+    "relevance.write": (
+        "Change relevance decisions",
+        "Mark content as relevant or irrelevant, or restore AKB’s decision.",
+    ),
     "config.read": ("View AKB settings", "See settings with secrets and private values hidden."),
-    "config.write": ("Change AKB settings", "Edit allowed settings. Protected settings and agent permissions stay under your control."),
-    "reassessment.plan": ("Plan a relevance recheck", "Choose items to recheck and view progress, without running AI."),
-    "reassessment.execute": ("Run a relevance recheck", "Record updated decisions that can change which items are eligible for processing."),
+    "config.write": (
+        "Change AKB settings",
+        "Edit allowed settings. Protected settings and agent permissions stay under your control.",
+    ),
+    "reassessment.plan": (
+        "Plan a relevance recheck",
+        "Choose items to recheck and view progress, without running AI.",
+    ),
+    "reassessment.execute": (
+        "Run a relevance recheck",
+        "Record updated decisions that can change which items are eligible for processing.",
+    ),
     "intelligence.local": ("Use local AI", "Send limited evidence to Ollama on this computer."),
-    "intelligence.external": ("Use cloud AI", "Send limited evidence to a cloud service you separately authorized."),
+    "intelligence.external": (
+        "Use cloud AI",
+        "Send limited evidence to a cloud service you separately authorized.",
+    ),
     "processing.inspect": ("View processing progress", "See the state of content being processed."),
-    "processing.execute": ("Process saved content", "Start media extraction or processing within the configured limits."),
+    "processing.execute": (
+        "Process saved content",
+        "Start media extraction or processing within the configured limits.",
+    ),
     "inbox.read": ("View the inbox", "See what has been submitted and its status."),
-    "inbox.submit": ("Add items to the inbox", "Save a submission for later without downloading it."),
+    "inbox.submit": (
+        "Add items to the inbox",
+        "Save a submission for later without downloading it.",
+    ),
     "queue.read": ("View queued work", "Check pending jobs, scheduling and retry information."),
     "queue.prioritize": ("Change job priority", "Move work up or down the processing queue."),
-    "queue.pause": ("Pause waiting jobs", "Stop selected jobs from starting until they are resumed."),
+    "queue.pause": (
+        "Pause waiting jobs",
+        "Stop selected jobs from starting until they are resumed.",
+    ),
     "queue.resume": ("Resume paused jobs", "Let paused jobs run when resources are available."),
     "queue.cancel": ("Cancel jobs", "Remove waiting jobs or ask a running job to stop."),
     "queue.retry": ("Retry failed jobs", "Retry eligible jobs within their retry limits."),
-    "queue.reprocess": ("Queue an item again", "Add a job to process previously handled content again."),
-    "queue.reassess": ("Queue a relevance recheck", "Schedule a job to recheck whether existing items match your interests."),
-    "queue.download": ("Approve a job’s download", "Allow one download for the specific processing job you approve."),
+    "queue.reprocess": (
+        "Queue an item again",
+        "Add a job to process previously handled content again.",
+    ),
+    "queue.reassess": (
+        "Queue a relevance recheck",
+        "Schedule a job to recheck whether existing items match your interests.",
+    ),
+    "queue.download": (
+        "Approve a job’s download",
+        "Allow one download for the specific processing job you approve.",
+    ),
     "monitor.read": ("Check whether AKB is running", "See if background processing is active."),
-    "resources.inspect": ("Check available system resources", "Measure available memory, disk space or other local resources."),
-    "providers.runtime.read": ("View recent AI service status", "Read saved scheduling information without contacting the service."),
-    "sources.register": ("Save a public link", "Add a public source address without visiting or downloading it."),
-    "sources.acquire": ("Look up public source details", "Contact a public source to expand a short link or retrieve details."),
-    "index.manage": ("Refresh search indexes", "Synchronize or rebuild the indexes AKB uses for search."),
-    "external.fetch": ("Download media or model files", "Retrieve approved files from an external destination. Download limits still apply."),
-    "retention.manage": ("Run storage cleanup", "Inspect and apply your retention settings. Cleanup may delete downloaded files."),
-    "destructive.execute": ("Carry out approved deletions", "Perform destructive actions only when a trusted approval authorizes them."),
+    "resources.inspect": (
+        "Check available system resources",
+        "Measure available memory, disk space or other local resources.",
+    ),
+    "providers.runtime.read": (
+        "View recent AI service status",
+        "Read saved scheduling information without contacting the service.",
+    ),
+    "sources.register": (
+        "Save a public link",
+        "Add a public source address without visiting or downloading it.",
+    ),
+    "sources.acquire": (
+        "Look up public source details",
+        "Contact a public source to expand a short link or retrieve details.",
+    ),
+    "index.manage": (
+        "Refresh search indexes",
+        "Synchronize or rebuild the indexes AKB uses for search.",
+    ),
+    "external.fetch": (
+        "Download media or model files",
+        "Retrieve approved files from an external destination. Download limits still apply.",
+    ),
+    "retention.manage": (
+        "Run storage cleanup",
+        "Inspect and apply your retention settings. Cleanup may delete downloaded files.",
+    ),
+    "destructive.execute": (
+        "Carry out approved deletions",
+        "Perform destructive actions only when a trusted approval authorizes them.",
+    ),
 }
