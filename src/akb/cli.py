@@ -62,8 +62,23 @@ class Parser(argparse.ArgumentParser):
         super().error(redact(message))
 
 
+class VersionAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            installed = version("agent-knowledge-base")
+        except PackageNotFoundError:
+            parser.exit(1, "AKB package metadata is missing. Install AKB to report its version.\n")
+        print(f"akb {installed}")
+        parser.exit()
+
+
 def parser() -> argparse.ArgumentParser:
     cli = Parser(prog="akb", description="Local saved-post import and extraction.")
+    cli.add_argument(
+        "--version", "-V", nargs=0, action=VersionAction, help="Show the installed version"
+    )
     cli.add_argument("--config", type=Path, help="UTF-8 TOML configuration")
     cli.add_argument("--workspace", type=Path, help="Override the local processing workspace")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -291,7 +306,7 @@ def report_held(conn: sqlite3.Connection, *, processor_locked: bool) -> None:
         )
 
 
-def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
+def extract_knowledge(config: Config, args: argparse.Namespace, *, stats=None) -> int:
     if args.write_note and config.vault is None:
         raise AKBError("Configure paths.vault or AKB_VAULT before requesting notes.")
     if args.reprocess and args.source_id is None:
@@ -363,6 +378,8 @@ def extract_knowledge(config: Config, args: argparse.Namespace) -> int:
         for row in rows:
             key = row["id"]
             count += 1
+            if stats is not None:
+                stats["attempted"] = count
             try:
                 post = json.loads(row["payload"])
                 if not isinstance(post, dict) or post.get("id") != key:

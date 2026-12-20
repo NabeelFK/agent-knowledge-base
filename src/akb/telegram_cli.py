@@ -147,6 +147,11 @@ def identify(config, from_stdin):
     token = credentials.prompt_token(
         from_stdin, credentials.parse_telegram_token, "Telegram bot token (hidden): "
     )
+    return identify_owner(config, token)
+
+
+def identify_owner(config, token):
+    telegram_api.require_enabled(config)
     # The receiver's lock keeps this request from competing with a running monitor's poll.
     with _lock(config):
         updates = telegram_api.Client(token, request=telegram_api.live_request).updates(None)
@@ -167,11 +172,22 @@ def _setup(config, from_stdin):
     telegram_api.require_enabled(config)
     if not config.telegram_user_id:
         raise RequestError("Configure telegram.user_id first.", "telegram_not_configured")
-    with _lock(config), database(config.database) as conn:
-        vault = _ready(conn, config)
-        token = credentials.prompt_token(
+
+    def read_token():
+        return credentials.prompt_token(
             from_stdin, credentials.parse_telegram_token, "Telegram bot token (hidden): "
         )
+
+    return pair_bot(config, read_token)
+
+
+def pair_bot(config, read_token):
+    telegram_api.require_enabled(config)
+    if not config.telegram_user_id:
+        raise RequestError("Configure telegram.user_id first.", "telegram_not_configured")
+    with _lock(config), database(config.database) as conn:
+        vault = _ready(conn, config)
+        token = read_token()
         state = telegram_sync.connection(conn)
         if (
             state is not None

@@ -140,6 +140,8 @@ Thumbs.db
 integrations/hivemind/**/bin/
 integrations/hivemind/**/obj/
 integrations/hivemind/**/out/
+installers/windows/**/bin/
+installers/windows/**/obj/
 
 # The fixture directory contains synthetic data only.
 !tests/fixtures/instagram-posts.json

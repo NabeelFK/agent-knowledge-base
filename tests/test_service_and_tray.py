@@ -65,6 +65,36 @@ class ServiceAndTrayTests(unittest.TestCase):
         )
         self.config = load_config(self.cfg_file)
 
+    def test_windows_tray_can_refresh_without_querying_startup(self):
+        runner = FakeRunner()
+        runner.installed_tasks.add(service.windows_task_name(self.workspace))
+        for _ in range(2):
+            snapshot = tray_state.collect_status(
+                self.config, self.cfg_file, platform_name="win32", runner=runner, check_startup=False
+            )
+            self.assertEqual(snapshot["monitor"]["state"], "stopped")
+        self.assertEqual(runner.commands, [])
+        snapshot = tray_state.collect_status(
+            self.config, self.cfg_file, platform_name="win32", runner=runner
+        )
+        self.assertTrue(snapshot["startup"]["installed"])
+        self.assertEqual(runner.commands, [["schtasks", "/Query", "/TN", service.windows_task_name(self.workspace)]])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows launch flags")
+    def test_windows_service_commands_are_windowless_and_keep_captured_output(self):
+        argv = ["schtasks", "/Query", "/TN", service.windows_task_name(self.workspace)]
+        with patch("akb.service.subprocess.run") as run:
+            self.assertIs(service._default_runner(argv), run.return_value)
+        self.assertEqual(run.call_args.args, (argv,))
+        self.assertTrue(run.call_args.kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW)
+        self.assertTrue(run.call_args.kwargs["capture_output"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
+        console_python = self.root / "python.exe"
+        windowless_python = self.root / "pythonw.exe"
+        windowless_python.touch()
+        with patch.object(sys, "executable", str(console_python)):
+            self.assertIn(str(windowless_python), service.render_windows_task_xml(self.cfg_file, self.workspace))
+
     def test_windows_macos_linux_definitions_are_user_level_workspace_bound_and_bounded(self):
         win_xml = service.render_windows_task_xml(
             self.cfg_file, self.workspace, python_executable="C:/Python313/python.exe"

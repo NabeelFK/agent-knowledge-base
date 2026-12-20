@@ -30,6 +30,7 @@ from akb.intelligence.providers import (
 from akb.media import check_tool, executable
 from akb.models import SMALL_EN, configured_model, configured_model_path
 from akb.paths import SOURCE_ID, linked
+from akb.process_control import no_console_options
 from akb.records import current_record, job_path
 from akb.vault import initialize as init_vault
 from akb.watch_resources import MIB, available_memory_mib, free_disk_mib
@@ -235,6 +236,7 @@ def detect_nvidia_gpus() -> list[dict[str, Any]]:
             check=False,
             encoding="utf-8",
             errors="replace",
+            **no_console_options(),
         )
     except (OSError, subprocess.SubprocessError):
         return []

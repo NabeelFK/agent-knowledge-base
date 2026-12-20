@@ -205,6 +205,12 @@ class ConfigurationService:
         require_valid(resolved)
         return config_from_settings(resolved.effective)
 
+    def projected(self, change: PreparedChange) -> Config:
+        """Resolve what a reviewed change would actually use, without publishing it."""
+        resolved = self._resolve(parse_config(change._candidate), change.path)
+        require_valid(resolved)
+        return config_from_settings(resolved.effective)
+
     def inspect(self, key: str | None = None) -> dict:
         if key is not None:
             definition(key)

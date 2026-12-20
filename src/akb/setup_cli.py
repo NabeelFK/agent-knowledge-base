@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -63,6 +65,7 @@ def add_setup_parser(commands) -> None:
         action="store_true",
         help="Apply selected options without interactive prompts (for scripts and coding agents)",
     )
+    setup.add_argument("--plain", action="store_true", help="Use the line-by-line setup prompts")
     setup.add_argument(
         "--only",
         choices=WIZARD_SECTIONS,
@@ -558,9 +561,7 @@ def run_wizard(
                 "Whisper speech model is not yet verified. Download explicitly when ready via "
                 "'akb model download --yes' (~466 MiB) and verify with 'akb model verify'."
             )
-            next_steps.append(
-                "akb model download --yes && akb model verify  # optional speech transcription"
-            )
+            next_steps.extend(("akb model download --yes", "akb model verify"))
         if _ask_yes_no(
             "Enable optional local PaddleOCR on-screen text extraction?",
             updates.get("ocr.enabled", current.ocr.enabled),
@@ -993,6 +994,30 @@ def setup_command(args, overrides: dict[str, Any]) -> int:
             for cmd in output.get("authorization_commands", []):
                 print(f"External workload authorization example: {cmd}")
         return 0
+
+    if (
+        not args.plain
+        and not args.json
+        and os.environ.get("TERM") != "dumb"
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+    ):
+        from akb.onboarding import SECTIONS, SetupSession
+
+        if args.only is None or any(section[0] == args.only for section in SECTIONS):
+            try:
+                from akb.onboarding_terminal import run
+            except ModuleNotFoundError as exc:
+                if exc.name != "prompt_toolkit":
+                    raise
+            else:
+                try:
+                    return run(
+                        SetupSession(args.config, overrides=overrides), args.only, args.dry_run
+                    )
+                except (KeyboardInterrupt, EOFError):
+                    print("Setup closed without saving the current changes.")
+                    return 0
 
     try:
         output = run_wizard(

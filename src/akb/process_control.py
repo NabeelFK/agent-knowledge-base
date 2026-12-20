@@ -20,9 +20,14 @@ def checkpoint() -> None:
         check()
 
 
+def no_console_options() -> dict:
+    """Launch a noninteractive tool without a Windows console."""
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
 def group_options() -> dict:
     if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
     return {"start_new_session": True}
 
 
@@ -147,7 +152,9 @@ def wait_child(proc: subprocess.Popen, timeout: float, *, check: Callable[[], No
 def run_child(args: list[str], *, timeout: float, capture_output: bool = False, **kwargs):
     """Keep the normal direct command behavior and poll only inside a queue attempt."""
     if cancellation_check.get() is None:
-        return subprocess.run(args, timeout=timeout, capture_output=capture_output, **kwargs)
+        return subprocess.run(
+            args, timeout=timeout, capture_output=capture_output, **no_console_options(), **kwargs
+        )
     checkpoint()
     if capture_output:
         kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)

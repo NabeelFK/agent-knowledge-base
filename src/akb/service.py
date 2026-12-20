@@ -21,6 +21,7 @@ from akb import queue_watch, scheduler
 from akb.config import Config, config_path, load_config
 from akb.errors import AKBError, RequestError
 from akb.paths import managed_child
+from akb.process_control import no_console_options
 from akb.storage import database
 
 SUPPORTED_PLATFORMS = ("win32", "darwin", "linux")
@@ -155,6 +156,11 @@ def render_windows_task_xml(
     python_executable: str | None = None,
 ) -> str:
     """Render a least-privilege user-level Windows Task Scheduler XML definition."""
+    if python_executable is None and sys.platform == "win32":
+        console_python = Path(sys.executable)
+        windowless_python = console_python.with_name("pythonw.exe")
+        if console_python.name.lower() == "python.exe" and windowless_python.is_file():
+            python_executable = str(windowless_python)
     argv = service_command_argv(config_file, workspace, python_executable=python_executable)
     exe = xml_escape.escape(argv[0])
     args = xml_escape.escape(subprocess.list2cmdline(argv[1:]))
@@ -284,6 +290,7 @@ def _default_runner(argv: list[str]) -> subprocess.CompletedProcess:
         errors="replace",
         timeout=15,
         check=False,
+        **no_console_options(),
     )
 
 
@@ -307,6 +314,7 @@ def service_status(
     platform_name: str | None = None,
     runner: Callable[[list[str]], subprocess.CompletedProcess] = _default_runner,
     registration_root: Path | None = None,
+    check_startup: bool = True,
 ) -> dict[str, Any]:
     """Inspect user-login registration and live monitor status without mutating OS state."""
     plat = normalize_platform(platform_name)
@@ -318,7 +326,9 @@ def service_status(
     installed = False
     reg_target = ""
 
-    if plat == "win32":
+    if not check_startup:
+        installed = None
+    elif plat == "win32":
         reg_target = windows_task_name(workspace)
         try:
             proc = runner(["schtasks", "/Query", "/TN", reg_target])

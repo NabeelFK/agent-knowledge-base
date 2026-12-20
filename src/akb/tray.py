@@ -358,9 +358,9 @@ def run_windows_tray(
         "pending_notify": None,
     }
 
-    def fetch_status() -> dict[str, Any]:
+    def fetch_status(*, check_startup: bool = False) -> dict[str, Any]:
         cfg = load_config(resolved_cfg if resolved_cfg.exists() else None, overrides=overrides)
-        return tray_state.collect_status(cfg, resolved_cfg)
+        return tray_state.collect_status(cfg, resolved_cfg, check_startup=check_startup)
 
     def update_tray(hwnd, *, add: bool = False, notify: tuple[str, str] | None = None) -> None:
         curr = state["last"] or fetch_status()
@@ -386,7 +386,9 @@ def run_windows_tray(
             user32.DestroyIcon(old_icon)
 
     def show_menu(hwnd) -> None:
-        curr = fetch_status()
+        # Only the menu displays startup registration. Tooltips and notifications
+        # can refresh without launching Task Scheduler on every poll.
+        curr = fetch_status(check_startup=True)
         state["last"] = curr
         hmenu = user32.CreatePopupMenu()
         menu_map: dict[int, str] = {}

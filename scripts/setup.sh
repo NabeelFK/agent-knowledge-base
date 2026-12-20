@@ -1,11 +1,12 @@
 #!/bin/sh
 set -eu
 extras=""
+offer_onboarding=1
 add_extra() {
   case "$1" in
-    dev|mcp|telegram|tray) ;;
+    dev|mcp|telegram|tray|onboarding) ;;
     *)
-      printf '%s\n' "Unsupported extra '$1'. Allowed: dev, mcp, telegram, tray." >&2
+      printf '%s\n' "Unsupported extra '$1'. Allowed: dev, mcp, telegram, tray, onboarding." >&2
       exit 2
       ;;
   esac
@@ -21,8 +22,12 @@ while [ "$#" -gt 0 ]; do
       add_extra dev
       shift
       ;;
+    --skip-onboarding|--non-interactive)
+      offer_onboarding=0
+      shift
+      ;;
     --extra)
-      [ "$#" -ge 2 ] || { printf '%s\n' 'Usage: sh scripts/setup.sh [--dev] [--extra mcp,telegram,tray]' >&2; exit 2; }
+      [ "$#" -ge 2 ] || { printf '%s\n' 'Usage: sh scripts/setup.sh [--dev] [--extra EXTRAS] [--skip-onboarding | --non-interactive]' >&2; exit 2; }
       old_ifs=$IFS
       IFS=','
       for item in $2; do
@@ -32,12 +37,17 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     *)
-      printf '%s\n' 'Usage: sh scripts/setup.sh [--dev] [--extra mcp,telegram,tray]' >&2
+      printf '%s\n' 'Usage: sh scripts/setup.sh [--dev] [--extra EXTRAS] [--skip-onboarding | --non-interactive]' >&2
       exit 2
       ;;
   esac
 done
 
+if [ "$offer_onboarding" -eq 1 ] && [ -t 0 ] && [ -t 1 ]; then
+  add_extra onboarding
+else
+  offer_onboarding=0
+fi
 target="."
 if [ -n "$extras" ]; then
   target=".[$extras]"
@@ -87,6 +97,16 @@ if ! .venv/bin/python -I -m pip --version >/dev/null 2>&1; then
     exit 1
   }
 fi
-.venv/bin/python -I -m pip install --no-user --editable "$target"
+.venv/bin/python -I -m pip install --no-input --no-user --editable "$target"
 .venv/bin/python -m akb doctor
+if [ "$offer_onboarding" -eq 1 ]; then
+  printf '%s' 'Open AKB setup now? [Y/n] '
+  if IFS= read -r answer; then
+    case "$answer" in
+      ''|[Yy]|[Yy][Ee][Ss])
+        .venv/bin/python -m akb setup || printf '%s\n' 'AKB is installed. Setup did not finish.'
+        ;;
+    esac
+  fi
+fi
 printf '%s\n' 'Run .venv/bin/akb setup for guided onboarding, or .venv/bin/akb --help.'

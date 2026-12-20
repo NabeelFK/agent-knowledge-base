@@ -1,7 +1,9 @@
 param(
     [string]$Python = 'python',
     [switch]$Dev,
-    [string[]]$Extra = @()
+    [string[]]$Extra = @(),
+    [switch]$SkipOnboarding,
+    [switch]$NonInteractive
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -51,8 +53,12 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw 'pip is unavailable in the project virtual environment after recovery.' }
 }
 
-$AllowedExtras = @('dev', 'mcp', 'telegram', 'tray')
+$AllowedExtras = @('dev', 'mcp', 'telegram', 'tray', 'onboarding')
 $SelectedExtras = New-Object System.Collections.Generic.List[string]
+$OfferOnboarding = -not ($SkipOnboarding -or $NonInteractive -or
+    [Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or
+    ([Environment]::GetCommandLineArgs() -contains '-NonInteractive'))
+if ($OfferOnboarding) { $SelectedExtras.Add('onboarding') }
 if ($Dev) { $SelectedExtras.Add('dev') }
 foreach ($Item in $Extra) {
     foreach ($Part in ($Item -split ',')) {
@@ -68,11 +74,23 @@ foreach ($Item in $Extra) {
 Push-Location -LiteralPath $Root
 try {
     $InstallTarget = if ($SelectedExtras.Count -gt 0) { ".[$($SelectedExtras -join ',')]" } else { '.' }
-    & $VenvPython -I -m pip install --no-user --editable $InstallTarget
+    & $VenvPython -I -m pip install --no-input --no-user --editable $InstallTarget
     if ($LASTEXITCODE -ne 0) { throw 'AKB installation failed.' }
     & $VenvPython -m akb doctor
     if ($LASTEXITCODE -ne 0) { throw 'AKB doctor failed.' }
 } finally {
     Pop-Location
+}
+if ($OfferOnboarding) {
+    $Reply = Read-Host 'Open AKB setup now? [Y/n]'
+    if ($Reply -match '^(y(es)?)?$') {
+        Push-Location -LiteralPath $Root
+        try {
+            & $VenvPython -m akb setup
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'AKB is installed. Setup did not finish.' }
+        } finally {
+            Pop-Location
+        }
+    }
 }
 Write-Output 'Run .\.venv\Scripts\akb.exe setup for guided onboarding, or .\.venv\Scripts\akb.exe --help.'

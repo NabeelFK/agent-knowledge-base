@@ -84,7 +84,8 @@ The first public release is v0.1.0. The release section includes work still awai
 - External provider consent refinements alongside trusted user approvals
 
 **Setup and documentation**
-- A guided terminal wizard for installation and preferences
+- A guided terminal wizard with keyboard navigation, dependency discovery and a review before saving
+- A per-user Windows installer with standalone graphical setup for new and existing configurations. Uninstall preserves the knowledge workspace and settings
 - Reuse of the CLI and TOML settings through the wizard and authorized agent operations
 - Core, CPU, NVIDIA GPU and custom installation profiles
 - Guides for Windows, macOS and Linux, plus example workflows

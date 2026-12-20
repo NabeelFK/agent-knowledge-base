@@ -380,7 +380,10 @@ def providers_command(config: Config, args) -> int:
             approx_payload_bytes=0,
         )
         valid = bool(detected["installed"] and detected["supported_for_inference"])
-        if spec.provider_type == "api" and detected["authenticated"] != "env_key_present":
+        if spec.provider_type == "api" and detected["authenticated"] not in {
+            "env_key_present",
+            "stored_key_present",
+        }:
             valid = False
         if spec.locality == "external" and not disclosure["authorized"]:
             valid = False

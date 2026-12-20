@@ -4,11 +4,13 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,7 +21,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.ollama import MAX_IMAGE, MAX_RESPONSE, NoRedirect, Ollama, strict_json
-from akb.process_control import checkpoint, start_child, terminate_tree, wait_child
+from akb.process_control import checkpoint, no_console_options, start_child, terminate_tree, wait_child
 from akb.storage import now
 
 MAX_CLI_INPUT = 2 * 1024 * 1024
@@ -123,6 +125,7 @@ def detect_installed_version(provider_id: str, *, use_cache: bool = True) -> str
             timeout=5,
             check=False,
             env=_sanitized_cli_env(),
+            **no_console_options(),
         )
         raw = (proc.stdout or proc.stderr or "").strip()
         if proc.returncode == 0 and raw:
@@ -1061,7 +1064,10 @@ def provider_readiness(
     )
     authenticated = True
     if spec.provider_type == "api":
-        authenticated = bool(spec.auth_env and os.environ.get(spec.auth_env))
+        authenticated = api_credential_status(config, spec) in {
+            "env_key_present",
+            "stored_key_present",
+        }
     is_experimental = spec.support_tier == "experimental_cli"
     expected_token = (
         spec.acknowledgement_token(installed_version=ver, mode="supervised")
@@ -2087,15 +2093,47 @@ class BlockedCLIProvider(BaseProvider):
         )
 
 
+def api_credential_status(config: Config, spec: ProviderSpec) -> str:
+    from akb.credentials import read_rest_key
+
+    if os.environ.get(spec.auth_env or "", "").strip():
+        return "env_key_present"
+    if not config.providers.allow_external or spec.id not in config.providers.allowed_external:
+        return "missing_env_key"
+    try:
+        if read_rest_key(config.workspace, spec.id) is not None:
+            return "stored_key_present"
+    except RequestError:
+        return "credential_store_unavailable"
+    return "missing_env_key"
+
+
 class _HTTPAPIProvider(BaseProvider):
     """Shared stdlib HTTPS client for optional REST API providers (pinned hosts, no redirects)."""
 
     def _require_key(self) -> str:
+        from akb.credentials import read_rest_key
+
         env_name = self.spec.auth_env or ""
         token = os.environ.get(env_name, "").strip()
+        if (
+            not token
+            and self.config.providers.allow_external
+            and (self.spec.id in self.config.providers.allowed_external)
+        ):
+            try:
+                stored = read_rest_key(self.config.workspace, self.spec.id)
+            except RequestError:
+                raise ProviderError(
+                    "The saved API key could not be read. Check Windows Credential Manager.",
+                    "authentication_required",
+                    provider=self.spec.id,
+                ) from None
+            if stored is not None:
+                token = stored.reveal()
         if not token:
             raise ProviderError(
-                f"Missing API credential environment variable '{env_name}'.",
+                f"Set {env_name} or save the API key in Windows setup.",
                 "authentication_required",
                 provider=self.spec.id,
             )
@@ -2172,6 +2210,79 @@ class _HTTPAPIProvider(BaseProvider):
                     "API returned malformed JSON.", "invalid_response", provider=self.spec.id
                 ) from None
         raise ProviderError("API request failed.", "temporary_failure", provider=self.spec.id)
+
+
+def list_api_model_ids(
+    config: Config, provider_id: str, *, generation_choices: Collection[str] | None = None
+) -> set[str]:
+    """Read a single bounded catalog page without transmitting evidence or running inference."""
+    endpoints = {
+        "openai-api": ("https://api.openai.com/v1/models", "data"),
+        "anthropic-api": ("https://api.anthropic.com/v1/models?limit=100", "data"),
+        "gemini-api": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", "models"),
+    }
+    if provider_id not in endpoints:
+        raise RequestError("Choose an API provider with model discovery.", "invalid_request")
+    if not config.providers.allow_external or provider_id not in config.providers.allowed_external:
+        raise RequestError("Select and enable this cloud provider before checking models.", "external_access_denied")
+    key = build_provider(config, provider_id)._require_key()
+    headers = {
+        "openai-api": {"Authorization": f"Bearer {key}"},
+        "anthropic-api": {"x-api-key": key, "anthropic-version": "2023-06-01"},
+        "gemini-api": {"x-goog-api-key": key},
+    }[provider_id]
+    url, field = endpoints[provider_id]
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(Request(url, headers=headers), timeout=6) as response:
+            raw = response.read(MAX_RESPONSE + 1)
+        if len(raw) > MAX_RESPONSE:
+            raise ValueError("Model catalog exceeded size limit")
+        data = json.loads(raw)
+        items = data[field]
+        if not isinstance(items, list):
+            raise ValueError("Expected a model list")
+    except (OSError, ValueError, KeyError, TypeError):
+        raise RequestError(
+            "Could not check available models. Check the API key or try again later.",
+            "model_discovery_failed",
+        ) from None
+    result = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("lifecycle") == "retired":
+            continue
+        model = item.get("id")
+        if provider_id == "gemini-api":
+            methods = item.get("supportedGenerationMethods", [])
+            name = item.get("name")
+            if not (
+                isinstance(methods, list) and "generateContent" in methods
+                and isinstance(name, str) and name.startswith("models/")
+            ):
+                continue
+            model = name.removeprefix("models/")
+        if not isinstance(model, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model
+        ):
+            continue
+        if generation_choices is not None:
+            capabilities = item.get("capabilities")
+            if provider_id == "anthropic-api" and isinstance(capabilities, dict):
+                # The Messages catalog can describe new models directly.
+                if not all(
+                    isinstance(capability, dict) and capability.get("supported") is True
+                    for capability in (
+                        capabilities.get("image_input"),
+                        capabilities.get("structured_outputs"),
+                    )
+                ):
+                    continue
+            elif model not in generation_choices:
+                continue
+        result.add(model)
+    return result
 
 
 class OpenAIAPIProvider(_HTTPAPIProvider):
@@ -2437,11 +2548,7 @@ def detect_providers(config: Config) -> list[dict]:
             authenticated = "cli_session_unchecked" if installed else "unavailable"
         elif spec.provider_type == "api":
             installed = True
-            authenticated = (
-                "env_key_present"
-                if (spec.auth_env and os.environ.get(spec.auth_env))
-                else "missing_env_key"
-            )
+            authenticated = api_credential_status(config, spec)
         readiness = provider_readiness(config, spec.id, operation="synthesis")
         results.append(
             {

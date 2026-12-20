@@ -18,6 +18,7 @@ from types import MappingProxyType
 from akb.config import config_path
 from akb.config_file import reparse
 from akb.errors import RequestError
+from akb.process_control import no_console_options
 from akb.skill_assets import SKILL_NAME, skill_files
 from akb.storage import now
 
@@ -164,15 +165,13 @@ def client_paths(client: ClientSpec, scope: str, root: Path) -> tuple[Path, Path
             root / ".gemini" / "settings.json",
             None,
         )
-    # Antigravity: project-local uses .agents/skills/akb + .agents/plugins/akb/{plugin.json,mcp_config.json}
-    # User scope uses ~/.gemini/config/skills/akb + ~/.gemini/config/mcp_config.json
     if scope == "project":
         plugin_dir = root / ".agents" / "plugins" / SKILL_NAME
-        return (
-            root / ".agents" / "skills" / SKILL_NAME,
-            plugin_dir / "mcp_config.json",
-            plugin_dir / "plugin.json",
-        )
+        skill_dir = root / ".agents" / "skills" / SKILL_NAME
+        # Keep older managed plugins in place. New projects use the documented workspace file.
+        if (skill_dir / MANIFEST_NAME).is_file() and (plugin_dir / "plugin.json").is_file():
+            return skill_dir, plugin_dir / "mcp_config.json", plugin_dir / "plugin.json"
+        return skill_dir, root / ".agents" / "mcp_config.json", None
     return (
         root / ".gemini" / "config" / "skills" / SKILL_NAME,
         root / ".gemini" / "config" / "mcp_config.json",
@@ -303,7 +302,7 @@ def _load_manifest(skill_dir: Path) -> dict | None:
 
 def _has_mcp_entry(client: ClientSpec, mcp_path: Path) -> tuple[bool, bool]:
     """Return (entry_exists, is_managed_by_akb_marker_or_unknown)."""
-    raw = _read_config_bytes(mcp_path)
+    raw = _read_config_bytes(_check_safe_path(mcp_path))
     if raw is None:
         return False, False
     if client.config_format == "json":
@@ -312,10 +311,10 @@ def _has_mcp_entry(client: ClientSpec, mcp_path: Path) -> tuple[bool, bool]:
         exists = isinstance(servers, dict) and "akb" in servers
         return exists, False
     # TOML
-    text = raw.decode("utf-8")
     try:
+        text = raw.decode("utf-8")
         parsed = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         raise RequestError(
             "Existing TOML configuration is malformed.", "unsupported_config_format"
         ) from None
@@ -342,6 +341,7 @@ def detect_clients() -> list[dict]:
                         text=True,
                         timeout=10,
                         check=False,
+                        **no_console_options(),
                     )
                     combined = (proc.stdout or proc.stderr or "").strip().splitlines()
                     version_text = combined[0].strip() if combined else "unknown"
@@ -364,6 +364,7 @@ def inspect_status(client_name: str, *, scope: str = "project", target: Path | N
     spec = resolve_client(client_name)
     root = _scope_root(scope, target)
     skill_dir, mcp_path, plugin_path = client_paths(spec, scope, root)
+    _check_safe_path(skill_dir)
     manifest = _load_manifest(skill_dir)
     skill_exists = skill_dir.exists()
     mcp_exists, toml_marked = _has_mcp_entry(spec, mcp_path)
@@ -371,7 +372,9 @@ def inspect_status(client_name: str, *, scope: str = "project", target: Path | N
     modified_files: list[str] = []
     if manifest is not None:
         for rel, expected_hash in manifest.get("files", {}).items():
-            candidate = skill_dir / rel
+            candidate = _check_safe_path(skill_dir / rel)
+            if not candidate.is_relative_to(skill_dir):
+                raise RequestError("Invalid integration manifest path.", "integration_conflict")
             if not candidate.exists() or _sha256_bytes(candidate.read_bytes()) != expected_hash:
                 modified_files.append(rel)
 
@@ -397,6 +400,72 @@ def inspect_status(client_name: str, *, scope: str = "project", target: Path | N
         "conflicts": conflicts,
         "explicit_invocation_control": spec.explicit_invocation_control,
     }
+
+
+def registration_status(
+    client_name: str,
+    akb_config: Path,
+    *,
+    scope: str,
+    project: Path | None = None,
+    user_root: Path | None = None,
+) -> str:
+    """Inspect settings without launching a client or changing its configuration."""
+    spec = resolve_client(client_name)
+    custom_home = {
+        "claude-code": "CLAUDE_CONFIG_DIR",
+        "codex": "CODEX_HOME",
+        "gemini-cli": "GEMINI_CLI_HOME",
+    }.get(spec.id)
+    if user_root is None and custom_home and os.environ.get(custom_home):
+        return "custom_settings"
+    root = _scope_root(scope, project if scope == "project" else user_root)
+    home = _scope_root("user", user_root)
+    _, mcp_path, _ = client_paths(spec, scope, root)
+    status = inspect_status(client_name, scope=scope, target=root)
+    other_registration = False
+    if scope == "project":
+        _, user_mcp, _ = client_paths(spec, "user", home)
+        other_registration = _has_mcp_entry(spec, user_mcp)[0]
+    elif project is not None and project.is_absolute() and project.is_dir():
+        project_root = _scope_root("project", project)
+        _, project_mcp, _ = client_paths(spec, "project", project_root)
+        other_registration = _has_mcp_entry(spec, project_mcp)[0]
+    if spec.id == "claude-code":
+        document = _parse_json_config(_read_config_bytes(_check_safe_path(home / ".claude.json")))
+        projects = document.get("projects", {})
+        if isinstance(projects, dict):
+            other_registration |= any(
+                isinstance(entry, dict) and isinstance(entry.get("mcpServers"), dict)
+                and "akb" in entry["mcpServers"]
+                for path, entry in projects.items()
+                if scope == "user" or os.path.normcase(path) == os.path.normcase(str(root))
+            )
+    if spec.id == "antigravity" and scope == "project":
+        direct = root / ".agents" / "mcp_config.json"
+        legacy = root / ".agents" / "plugins" / SKILL_NAME / "mcp_config.json"
+        other_registration |= _has_mcp_entry(spec, legacy if mcp_path == direct else direct)[0]
+    if other_registration:
+        return "scope_conflict"
+    if status["conflicts"]:
+        return "conflict"
+    if not status["installed"]:
+        return "not_configured"
+    raw = _read_config_bytes(mcp_path)
+    if spec.config_format == "json":
+        entry = _parse_json_config(raw)["mcpServers"]["akb"]
+    else:
+        entry = tomllib.loads(raw.decode("utf-8"))["mcp_servers"]["akb"]
+    if not isinstance(entry, dict) or not isinstance(entry.get("args"), list):
+        return "conflict"
+    args = entry["args"]
+    try:
+        existing = args[args.index("--config") + 1]
+    except (IndexError, ValueError):
+        return "conflict"
+    if not isinstance(existing, str) or os.path.normcase(existing) != os.path.normcase(str(akb_config)):
+        return "different_workspace"
+    return "configured"
 
 
 def plan_integration(

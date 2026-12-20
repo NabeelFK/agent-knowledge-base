@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 
 [project.optional-dependencies]
+onboarding = ["prompt-toolkit>=3.0.53,<4"]
 dev = ["ruff>=0.11,<1"]
 mcp = ["mcp>=2.3.0,<3"]
 # Telegram capture stores held content only when this is installed. Core AKB never needs it.

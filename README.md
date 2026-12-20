@@ -60,6 +60,14 @@ The sample returns one result, **Focus ring reference**, with the original text 
 
 ## Import your saved content
 
+On Windows, choose **Import saved videos** after saving in Setup, in the AKB tray menu or in the Start Menu. You can skip this during setup. Each entry uses its associated configuration.
+
+1. Choose Instagram or TikTok and follow the official export instructions. For Instagram, unzip the archive and select `saved_posts.json`. Optionally add `saved_collections.json` and a UTC date range. The start date is included and the end date is excluded. For TikTok, choose an activity JSON, favorites TXT or recognized ZIP. Likes are optional.
+2. Select **Preview** to check recognized items without writing sources. **Confirm import** adds links and merges existing sources. Preview counts include items you may already have.
+3. When ready, choose **Process workspace batch** to attempt up to 1, 5 or 10 eligible sources across the entire workspace. Earlier imports may be processed first. Downloads require a separate choice. Review your AI permissions before confirming because processing can send content to configured providers and incur charges. Return to the same window for another batch.
+
+### Command line
+
 Use your own platform exports to bring in links to Instagram Reels, other saved Instagram posts, and TikTok videos you favorited. Extract the Instagram archive first and use its saved posts JSON file. Add `--collections "saved_collections.json"` when your Instagram export includes that file. The TikTok importer accepts JSON, TXT and supported ZIP exports. Add `--include-liked` to include likes.
 
 ```sh

@@ -111,7 +111,15 @@ def request_monitor_stop(workspace: Path) -> dict:
     """Create a cooperative stop marker so a running monitor drains and exits cleanly."""
     workspace.mkdir(parents=True, exist_ok=True)
     marker = managed_child(workspace, "watch.stop")
-    marker.write_text("stop\n", encoding="utf-8")
+    temporary = managed_child(workspace, f".watch.stop.{uuid.uuid4().hex}.tmp")
+    # Publish after closing the file so Windows can remove it as soon as the monitor sees it.
+    handle = temporary.open("x", encoding="utf-8")
+    try:
+        with handle:
+            handle.write("stop\n")
+        temporary.replace(marker)
+    finally:
+        temporary.unlink(missing_ok=True)
     return {
         "stop_requested": True,
         **monitor_status(workspace),

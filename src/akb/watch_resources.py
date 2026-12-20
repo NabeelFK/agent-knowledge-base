@@ -13,6 +13,7 @@ from pathlib import Path
 from akb.config import Config
 from akb.errors import AKBError
 from akb.media import executable
+from akb.process_control import no_console_options
 
 MIB = 1024 * 1024
 
@@ -76,6 +77,7 @@ def free_nvidia_mib() -> int | None:
         timeout=3,
         check=False,
         encoding="ascii",
+        **no_console_options(),
     )
     if result.returncode == 0:
         values = [int(line.strip()) for line in result.stdout.splitlines() if line.strip()]

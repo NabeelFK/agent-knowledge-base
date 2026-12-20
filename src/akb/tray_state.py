@@ -94,6 +94,7 @@ def collect_status(
     platform_name: str | None = None,
     runner: Callable[[list[str]], subprocess.CompletedProcess] | None = None,
     registration_root: Path | None = None,
+    check_startup: bool = True,
 ) -> dict[str, Any]:
     """Return one privacy-safe live snapshot for tray menus, notifications, and CLI inspection."""
     resolved_cfg = config_path(config_file)
@@ -104,7 +105,7 @@ def collect_status(
         svc_kwargs["runner"] = runner
     if registration_root is not None:
         svc_kwargs["registration_root"] = registration_root
-    svc = service.service_status(config, resolved_cfg, **svc_kwargs)
+    svc = service.service_status(config, resolved_cfg, check_startup=check_startup, **svc_kwargs)
     snapshot = svc.get("last_snapshot")
     telegram = _telegram_summary(config, snapshot)
     queue_info = _queue_summary(config, snapshot)
@@ -206,7 +207,17 @@ def menu_items(status: dict[str, Any]) -> list[dict[str, Any]]:
         {"id": "sep_3", "separator": True},
         {"id": "quit", "label": "Quit AKB Tray", "enabled": True},
     ]
+    if _import_gui() is not None:
+        items.insert(-2, {"id": "import_export", "label": "Import saved videos...", "enabled": True})
     return items
+
+
+def _import_gui() -> Path | None:
+    runtime = Path(sys.executable).parent
+    gui = runtime.parent / "gui" / "AKB.Setup.exe"
+    if sys.platform == "win32" and runtime.name == "runtime" and gui.is_file():
+        return gui
+    return None
 
 
 def detect_notifications(
@@ -295,6 +306,10 @@ def perform_action(
         svc_kwargs["runner"] = runner
     if registration_root is not None:
         svc_kwargs["registration_root"] = registration_root
+
+    if action_id == "import_export" and (gui := _import_gui()) is not None:
+        subprocess.Popen([str(gui), "--config", str(resolved_cfg), "--import"])
+        return {"action": action_id}
 
     if action_id == "toggle_pause":
         if queue_watch.monitor_paused(config.workspace):

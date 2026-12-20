@@ -188,6 +188,8 @@ class SecretServiceStore:
 
 
 def label(account: str) -> str:
+    if account.startswith("rest-"):
+        return "AKB provider API key"
     if account.startswith("telegram-key-"):
         return "AKB Telegram encryption key"
     return "AKB Telegram bot" if account.startswith("telegram-bot-") else "AKB Discord bot"
@@ -205,6 +207,34 @@ def account(workspace: Path, *, provider: str) -> str:
     identity = os.path.normcase(str(workspace.resolve()))
     digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()[:24]
     return f"{provider}-bot-{digest}"
+
+
+def _rest_account(workspace: Path, provider: str) -> str:
+    if provider not in {"openai-api", "anthropic-api", "gemini-api"}:
+        raise RequestError("This provider does not use an API key.", "invalid_request")
+    return "rest-" + account(workspace, provider=provider)
+
+
+def read_rest_key(workspace: Path, provider: str) -> Secret | None:
+    if os.name != "nt":
+        return None
+    value = system_store().read(_rest_account(workspace, provider))
+    return Secret(value) if value else None
+
+
+def save_rest_key(workspace: Path, provider: str, value: str) -> None:
+    if os.name != "nt":
+        raise unavailable("Saving provider keys here requires Windows Credential Manager.")
+    value = value.strip()
+    if not 1 <= len(value) <= 1024 or not value.isascii() or not value.isprintable():
+        raise RequestError("Enter the API key as issued by your provider.", "invalid_request")
+    system_store().write(_rest_account(workspace, provider), value)
+
+
+def remove_rest_key(workspace: Path, provider: str) -> None:
+    if os.name != "nt":
+        raise unavailable("This key is managed through Windows Credential Manager.")
+    system_store().delete(_rest_account(workspace, provider))
 
 
 def frameworks():

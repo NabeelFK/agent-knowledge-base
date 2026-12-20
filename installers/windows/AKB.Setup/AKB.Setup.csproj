@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>AKB.Setup</AssemblyName>
+    <ApplicationIcon>../../../assets/brand/akb-icon.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="../../../assets/brand/akb-icon-48.png" Link="AKB.png" />
+    <Resource Include="../../../docs/images/qr-telegram-iphone.svg" Link="Qrs/telegram-iphone.svg" />
+    <Resource Include="../../../docs/images/qr-telegram-android.svg" Link="Qrs/telegram-android.svg" />
+    <Resource Include="../../../docs/images/qr-iphone-shortcut.svg" Link="Qrs/iphone-shortcut.svg" />
+  </ItemGroup>
+</Project>
