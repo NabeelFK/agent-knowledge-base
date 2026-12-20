@@ -23,7 +23,14 @@ from akb.intelligence.providers import (
     model_for_provider,
 )
 from akb.models import SMALL_EN, configured_model_path
-from akb.onboarding_copy import AGENT_HELP, MODE_HELP, OPERATIONS, PAGES, PERMISSION_COPY, TOPIC_GROUPS
+from akb.onboarding_copy import (
+    AGENT_HELP,
+    MODE_HELP,
+    OPERATIONS,
+    PAGES,
+    PERMISSION_COPY,
+    TOPIC_GROUPS,
+)
 from akb.process_control import no_console_options
 from akb.setup_service import (
     build_intelligence_updates,

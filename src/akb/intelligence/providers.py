@@ -21,7 +21,13 @@ from urllib.request import ProxyHandler, Request, build_opener
 from akb.config import Config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.ollama import MAX_IMAGE, MAX_RESPONSE, NoRedirect, Ollama, strict_json
-from akb.process_control import checkpoint, no_console_options, start_child, terminate_tree, wait_child
+from akb.process_control import (
+    checkpoint,
+    no_console_options,
+    start_child,
+    terminate_tree,
+    wait_child,
+)
 from akb.storage import now
 
 MAX_CLI_INPUT = 2 * 1024 * 1024
