@@ -16,11 +16,9 @@ public partial class SetupWindow
         var repeat = SecretField("Confirm passphrase");
         var accounts = new ComboBox { MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 224 };
         AutomationProperties.SetName(accounts, "Your Telegram account");
-        if (ownerId.Length != 0)
-        {
-            accounts.ItemsSource = new[] { ownerId };
-            accounts.SelectedIndex = 0;
-        }
+        int generation = 0;
+        int discovered = -1;
+        bool CurrentAccount() => discovered == generation && accounts.SelectedItem is string;
         var titles = new[] { "Create your bot", "Find your account", "Save a recovery file", "Pair your bot", "Test the connection" };
         var step = 0;
         var paired = false;
@@ -28,8 +26,22 @@ public partial class SetupWindow
         string? policy = null;
         string? recoveryOwner = null;
         var accountMessage = "";
+        TextBlock? accountHint = null;
         Action? accountUpdate = null;
         Action? recoveryUpdate = null;
+
+        void Invalidate()
+        {
+            generation++;
+            discovered = -1;
+            recoveryOwner = null;
+            recoverySaved = false;
+            policy = null;
+            accountMessage = "";
+            if (accountHint is not null) accountHint.Text = "Find your account before continuing.";
+            accounts.ItemsSource = null;
+            accountUpdate?.Invoke();
+        }
 
         void Leave()
         {
@@ -97,8 +109,12 @@ public partial class SetupWindow
                     content.Children.Add(token);
                     var find = ActionButton(content, "Find my account", () => _ = RunStep(async () =>
                     {
+                        Invalidate();
+                        var request = generation;
                         Status.Text = "Looking for your message…";
                         var ids = await client!.CallAsync("telegram_identify", ("token", token.Password));
+                        if (request != generation || step != 1) return;
+                        discovered = request;
                         var values = ids.GetProperty("user_ids").EnumerateArray().Select(v => v.ToString()).ToArray();
                         accounts.ItemsSource = values;
                         accounts.SelectedIndex = values.Length == 1 ? 0 : -1;
@@ -106,18 +122,19 @@ public partial class SetupWindow
                             : values.Length == 1 ? "One account found. Check that it is yours." : "Choose your account from the list.";
                         RenderStep();
                     }));
-                    content.Children.Add(new Label { Content = "Your Telegram account", Target = accounts });
+                    content.Children.Add(RequiredLabel("Your Telegram account", accounts, true));
                     content.Children.Add(accounts);
                     AddHelper(content, accountMessage.Length != 0 ? accountMessage :
-                        ownerId.Length != 0 ? "Your settings already include an account number. Check it again if you need to." :
+                        ownerId.Length != 0 ? "Find your account again to confirm that it belongs to this bot." :
                         "Find your account before continuing.");
+                    accountHint = content.Children[content.Children.Count - 1] as TextBlock;
                     var next = ActionButton(navigation, "Continue to recovery", () => { step = 2; RenderStep(); });
                     next.Style = (Style)FindResource("Primary");
                     void UpdateAccount()
                     {
                         var hasToken = token.Password.Length != 0;
                         find.IsEnabled = hasToken;
-                        next.IsEnabled = hasToken && accounts.SelectedItem is string;
+                        next.IsEnabled = hasToken && CurrentAccount();
                         next.ToolTip = "Enter a token and select your account to continue.";
                         ToolTipService.SetShowOnDisabled(next, true);
                     }
@@ -147,11 +164,11 @@ public partial class SetupWindow
                     content.Children.Add(repeat);
                     var save = ActionButton(navigation, "Save recovery file", () => _ = RunStep(async () =>
                     {
-                        if (accounts.SelectedItem is not string owner || policy is null) return;
+                        if (!CurrentAccount() || accounts.SelectedItem is not string owner || policy is null) return;
                         var dialog = new SaveFileDialog { Title = "Save Telegram recovery file", OverwritePrompt = true };
                         if (dialog.ShowDialog(this) != true) return;
                         Status.Text = "Saving your encrypted recovery file…";
-                        await client!.CallAsync("telegram_recovery", ("owner", owner), ("notice", policy),
+                        await client!.CallAsync("telegram_recovery", ("token", token.Password), ("owner", owner), ("notice", policy),
                             ("file", dialog.FileName), ("passphrase", passphrase.Password));
                         passphrase.Clear();
                         repeat.Clear();
@@ -182,14 +199,14 @@ public partial class SetupWindow
                     var pair = ActionButton(navigation, "Pair bot", () => _ = RunStep(async () =>
                     {
                         Status.Text = "Verifying the bot and pairing your account…";
-                        await client!.CallAsync("telegram_pair", ("token", token.Password));
+                        await client!.CallAsync("telegram_pair", ("owner", recoveryOwner), ("token", token.Password));
                         token.Clear();
                         paired = true;
                         step = 4;
                         RenderStep();
                     }));
                     pair.Style = (Style)FindResource("Primary");
-                    pair.IsEnabled = recoverySaved && token.Password.Length != 0 &&
+                    pair.IsEnabled = CurrentAccount() && recoverySaved && token.Password.Length != 0 &&
                         Equals(accounts.SelectedItem, recoveryOwner);
                     if (!pair.IsEnabled) AddHelper(content, "Check your token and save recovery for the selected account first.");
                     break;
@@ -217,7 +234,7 @@ public partial class SetupWindow
             Page.Children.Add(navigation);
         }
 
-        void RefreshAccount(object sender, RoutedEventArgs args) => accountUpdate?.Invoke();
+        void RefreshAccount(object sender, RoutedEventArgs args) => Invalidate();
         void RefreshSelection(object sender, SelectionChangedEventArgs args) => accountUpdate?.Invoke();
         void RefreshRecovery(object sender, RoutedEventArgs args) => recoveryUpdate?.Invoke();
         RenderStep();

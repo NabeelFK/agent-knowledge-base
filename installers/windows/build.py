@@ -1,6 +1,7 @@
 """Assemble an offline Windows installer from local, prebuilt inputs."""
 
 import argparse
+import csv
 import hashlib
 import json
 import re
@@ -54,6 +55,16 @@ def build(args):
             f"{args.wheel.resolve()}[onboarding,mcp,telegram]",
         ]
     )
+    # pip records the local build path for direct wheel installs. Keep the
+    # installed RECORD accurate without shipping the builder's private paths.
+    site = runtime / "Lib/site-packages"
+    for origin in site.glob("*.dist-info/direct_url.json"):
+        record = origin.with_name("RECORD")
+        with record.open(encoding="utf-8", newline="") as fp:
+            rows = list(csv.reader(fp))
+        origin.unlink()
+        with record.open("w", encoding="utf-8", newline="") as fp:
+            csv.writer(fp).writerows(r for r in rows if r[0] != origin.relative_to(site).as_posix())
     # Run before bundled .pth initializers, which can import packages before sitecustomize.
     (runtime / "Lib/site-packages/00-akb-settings.pth").write_text(
         "import sys; sys.dont_write_bytecode = True\n", encoding="ascii"
@@ -79,6 +90,20 @@ def build(args):
     shutil.copyfile(ROOT / "assets/brand/akb-icon.ico", payload / "akb-icon.ico")
     (payload / "akb-install.marker").write_text("AKB installer payload\n", encoding="ascii")
     shutil.copyfile(HERE / "retire_payload.py", payload / "retire_payload.py")
+    shutil.copyfile(HERE / "lock_owners.py", payload / "lock_owners.py")
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copyfile(ROOT / name, payload / name)
+    frameworks = json.loads((payload / "gui/AKB.Setup.runtimeconfig.json").read_bytes())
+    for framework in frameworks["runtimeOptions"]["includedFrameworks"]:
+        package = framework["name"].lower() + ".runtime.win-x64"
+        pack = args.nuget_packages / package / framework["version"]
+        for name in ("LICENSE", "LICENSE.TXT", "THIRD-PARTY-NOTICES.TXT"):
+            if (pack / name).is_file():
+                shutil.copyfile(pack / name, payload / f"{package}-{name}")
+        if not list(payload.glob(f"{package}-LICENSE*")):
+            raise ValueError(f"Missing license for {package}")
+    if not list(payload.glob("*-THIRD-PARTY-NOTICES.TXT")):
+        raise ValueError("Missing .NET notices")
     owned = sorted(
         p.relative_to(payload).as_posix()
         for p in payload.rglob("*")
@@ -126,6 +151,7 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--nuget-packages", type=Path, default=Path.home() / ".nuget/packages")
     for option in ("python", "wheel", "wheelhouse", "gui", "output"):
         parser.add_argument(f"--{option}", type=Path, required=True)
     parser.add_argument("--makensis", type=Path)

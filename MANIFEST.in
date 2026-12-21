@@ -1,0 +1,17 @@
+include LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md CONTRIBUTING.md SECURITY.md ROADMAP.md config.example.toml
+recursive-include docs *.md *.svg
+recursive-include assets *.ico *.svg *.png
+recursive-include scripts *.ps1 *.sh *.py
+recursive-include integrations/hivemind *.cs *.csproj *.json *.md *.ps1
+recursive-include installers/windows *.cs *.csproj *.xaml *.py *.nsi *.md *.bmp
+prune installers/windows/AKB.Setup/bin
+prune installers/windows/AKB.Setup/obj
+prune integrations/hivemind/AKB/bin
+prune integrations/hivemind/AKB/obj
+prune integrations/hivemind/AKB/out
+prune integrations/hivemind/AKB.Tests/bin
+prune integrations/hivemind/AKB.Tests/obj
+recursive-include tests *.py *.json *.cs *.csproj
+prune tests/windows/bin
+prune tests/windows/obj
+global-exclude *.py[cod]

@@ -20,7 +20,13 @@ from akb.storage import agent_execution_enabled, database, processor_lock, queue
 RECOVERY_BATCH = 20
 # A result with one of these flags already tried to obtain the media and could not.
 ACQUISITION_FAILED = frozenset(
-    {"access_unavailable", "video_missing", "media_type_unsupported", "source_identity_unresolved"}
+    {
+        "access_unavailable",
+        "download_auth_required",
+        "video_missing",
+        "media_type_unsupported",
+        "source_identity_unresolved",
+    }
 )
 
 

@@ -27,17 +27,17 @@ The full wizard walks through:
 1. Knowledge base workspace location (`paths.workspace`)
 2. Hardware, tool, provider, and agent client detection
 3. Installation profile selection (`core`, `local-cpu`, `nvidia-gpu`, `custom`)
-4. Knowledge domains and interests (multi-domain examples beyond software development)
+4. Knowledge domains and interests, including a broad editable preset for both lists
 5. Custom knowledge topics and optional extraction categories
-6. Relevance filtering, default search scope (`effective` vs. `completed`), and whether scope changes apply only to future imports or also plan reassessment of earlier imports
+6. Relevance filtering, default search scope (`effective` vs. `completed`), optional [local search by meaning](search.md#search-by-meaning) and whether to plan reassessment of earlier imports
 7. Local, cloud or hybrid model routing. For external providers, the wizard covers models, image consent, unattended dispatch limits and manual authorization commands. Cloud-only mode can run without Ollama. A daily request allowance counts dispatches and cannot cap billing
-8. Local model and OCR verification guidance (skipped automatically for `core` or `fully_external` cloud-only setups; never downloads models automatically)
+8. [Local media, speech and OCR checks](installation.md#reusing-an-existing-setup). These tools can work alongside cloud processing. Use `akb setup --only models` to revisit them.
 9. Storage retention and hardware-recommended `[watch]` resource thresholds
 10. Obsidian vault location and scaffold setup if you want vault notes
 11. Continuous capture mode (manual runs, foreground monitor, or opt-in user-login service), local capture folder, browser extension, and separate opt-in consent for automatic video downloads (`media.automatic_download`)
 12. Telegram setup and phone sharing if enabled
 13. MCP client discovery (`akb agents detect`)
-14. Local MCP permission preset (`disabled`, `read-only`, `inbox-capture`, or `knowledge-editor`)
+14. Local MCP permission preset (`disabled`, `read-only`, `inbox-capture`, `knowledge-editor` or [`knowledge-worker`](permissions.md))
 15. Tray notification preferences, a review of the changes, and validation diagnostics
 
 ## Where to get the setup values
@@ -46,10 +46,11 @@ The full wizard walks through:
 | --- | --- |
 | Workspace path and config | Pick a private folder for AKB data. The default config is `config.toml` in the current directory when present. If you use `--config`, keep passing the same file to later commands and integrations. [Installation](installation.md#quick-installation-by-operating-system) |
 | Ollama model or cloud route | Use the exact local tag shown by `ollama list`, or the model ID your cloud account can use. [Install local models](installation.md#ollama-local-models-for-fully_local-or-hybrid-mode) · [Set up provider credentials](providers.md#set-up-a-cloud-provider) |
-| Whisper or OCR | Install the needed tools and model files first, then select their actual local paths where required. [Transcription and OCR setup](installation.md#media-tools-and-model-verification) |
+| Embedding model | Choose a detected local Ollama embedding model or enter its exact tag. Build the index after saving. Leave search by meaning off for word search alone. |
+| Whisper or OCR | Review detected files, choose a trusted installation or enter your own paths. [Transcription and OCR setup](installation.md#media-tools-and-model-verification) |
 | Obsidian vault | Select the folder opened as a vault in Obsidian. [Create or connect a vault](knowledge.md#set-up-an-obsidian-vault) |
 | Capture folder | Save the browser extension's options first and use the full folder path it prints. [Browser capture setup](desktop.md#add-the-browser-button) |
-| Telegram account ID | Create your own bot and use `akb telegram identify` after sending it a private message. Leave the ID blank if you will discover it later. Enabling capture here saves config settings. Consent, key setup and bot pairing follow in the owner CLI. [Create and pair a bot](telegram.md#create-your-personal-bot) |
+| Telegram account ID | Send your bot a private message. Use **Find my account** in Windows Setup after saving, or `akb telegram identify` in the owner CLI. Changing tokens or repeating discovery clears the selection. Save recovery for the current account before pairing. [Create and pair a bot](telegram.md#create-your-personal-bot) |
 | Agent client and permissions | Install and sign in to the client, install AKB with `mcp`, and choose the access profile before registering and testing the client. [First connection](agent-integrations.md#connect-your-first-client) |
 | Monitor, tray, or login startup | Start with a foreground monitor if you want to watch the first job. Follow your OS's tray or login instructions when ready. [Monitor and startup setup](service-and-tray.md) |
 

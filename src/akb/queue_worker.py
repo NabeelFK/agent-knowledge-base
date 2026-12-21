@@ -1881,7 +1881,7 @@ def run_queue(
                 continue
             res = _execute_claimed_job(
                 db,
-                config,
+                scheduler.local_fallback_config(config, ev.get("local_fallback_operations", [])),
                 claim,
                 owner_id=worker_id,
                 no_download=no_download,

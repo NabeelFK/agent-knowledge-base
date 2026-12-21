@@ -56,7 +56,7 @@ Ask the user to confirm these choices.
 - Knowledge domains and custom topics (AKB supports arbitrary user-defined domains)
 - Intelligence mode: local Ollama (default), cloud provider (`fully_external`), or `hybrid`
 - Whether to set up a capture folder, Telegram, automatic video downloads, login startup or tray notifications. Telegram is experimental. Telegram, automatic downloads and login startup begin disabled
-- Desired local MCP permission level (`disabled`, `read-only`, `inbox-capture`, or `knowledge-editor`)
+- Desired local MCP permission level (`disabled`, `read-only`, `inbox-capture`, `knowledge-editor` or [`knowledge-worker`](permissions.md) for explicitly authorized local processing)
 
 ### 4. Preview and apply setup
 

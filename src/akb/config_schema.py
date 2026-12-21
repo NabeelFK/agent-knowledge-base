@@ -112,7 +112,7 @@ CONSTRAINTS = {
     "provider_model": {"format": "Provider model identifier", "max_length": 128},
     "topics": {
         "min_items": 1,
-        "max_items": 20,
+        "max_items": 50,
         "max_item_length": 100,
         "duplicates": "First spelling wins after trimming and case folding",
     },
@@ -984,11 +984,15 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
                 ):
                     raise ValueError
             case "topics":
-                if not 1 <= len(value) <= 20:
+                limits = CONSTRAINTS["topics"]
+                if not limits["min_items"] <= len(value) <= limits["max_items"]:
                     raise ValueError
                 topics = {}
                 for topic in value:
-                    if not isinstance(topic, str) or not 1 <= len(topic.strip()) <= 100:
+                    if (
+                        not isinstance(topic, str)
+                        or not 1 <= len(topic.strip()) <= limits["max_item_length"]
+                    ):
                         raise ValueError
                     if any(ord(char) < 32 or ord(char) == 127 for char in topic.strip()):
                         raise ValueError
@@ -1015,7 +1019,10 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
         constraint = CONSTRAINTS.get(spec.kind, {})
         detail = constraint.get("format") or constraint.get("pattern")
         if spec.kind == "topics":
-            detail = "1 to 20 nonempty topics, up to 100 characters each"
+            detail = (
+                f"{constraint['min_items']} to {constraint['max_items']} nonempty entries, "
+                f"up to {constraint['max_item_length']} characters each"
+            )
         raise RequestError(
             f"Invalid value for {key}" + (f". Expected {detail}." if detail else "."),
             "invalid_configuration",

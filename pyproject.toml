@@ -7,6 +7,9 @@ name = "agent-knowledge-base"
 version = "0.1.0"
 description = "A personal knowledge base for AI agents."
 readme = "README.md"
+license = {file = "LICENSE"}
+authors = [{name = "Nabeel Furqan"}]
+classifiers = ["License :: OSI Approved :: MIT License"]
 requires-python = ">=3.11"
 
 [project.optional-dependencies]
@@ -22,6 +25,13 @@ tray = ["pystray>=0.19,<1", "Pillow>=10"]
 akb = "akb.cli:main"
 akb-mcp = "akb.mcp_server:main"
 akb-tray = "akb.tray:main"
+
+[project.urls]
+Homepage = "https://github.com/NabeelFK/agent-knowledge-base"
+Issues = "https://github.com/NabeelFK/agent-knowledge-base/issues"
+
+[tool.setuptools]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

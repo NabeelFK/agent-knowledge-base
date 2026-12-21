@@ -87,6 +87,18 @@ PROFILES = MappingProxyType(
             "collections.write",
             "collections.membership",
         },
+        "knowledge-worker": READ_ONLY
+        | {
+            "knowledge.write",
+            "resources.write",
+            "collections.write",
+            "collections.membership",
+            "inbox.submit",
+            "sources.register",
+            "relevance.write",
+            "processing.execute",
+            "intelligence.local",
+        },
         "custom": frozenset(),
     }
 )

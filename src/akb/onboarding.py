@@ -1,5 +1,6 @@
 """Owner setup shared by the terminal and Windows onboarding app."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -32,7 +33,10 @@ from akb.onboarding_copy import (
     TOPIC_GROUPS,
 )
 from akb.process_control import no_console_options
+from akb.setup_discovery import embedding_models, media_candidates, paddle_build
 from akb.setup_service import (
+    BROAD_CATEGORIES,
+    BROAD_INTERESTS,
     build_intelligence_updates,
     recommend_watch_thresholds,
 )
@@ -157,6 +161,29 @@ SECTIONS = (
                     ("effective", "Show relevant knowledge only"),
                     ("completed", "Show all processed knowledge"),
                 ),
+            ),
+            Field(
+                "search.semantic",
+                "Search by meaning",
+                "bool",
+                help="Optional. Use a local Ollama embedding model to find related wording instead of generating answers.",
+            ),
+            Field(
+                "search.embedding_model",
+                "Local embedding model ID",
+                help="Use the exact installed Ollama name and tag. Install the model separately if missing.",
+            ),
+            Field(
+                "search.gpu",
+                "Allow GPU acceleration for embeddings",
+                "bool",
+                help="Optional. Leave off to reserve graphics memory for processing.",
+            ),
+            Field(
+                "search.dimensions",
+                "Embedding dimensions",
+                "number",
+                help="Use 0 for the full model output. The default of 256 saves space and may reduce accuracy.",
             ),
         ),
     ),
@@ -337,6 +364,7 @@ SECTIONS = (
                     ("read-only", "Read only"),
                     ("inbox-capture", "Read and capture"),
                     ("knowledge-editor", "Read and edit knowledge"),
+                    ("knowledge-worker", "Capture, organize and process locally"),
                 ),
             ),
             Field(
@@ -389,6 +417,24 @@ SECTIONS = (
     ),
 )
 FIELDS = {field.key: field for _, _, fields in SECTIONS for field in fields}
+FIELD_HINTS = {
+    "paths.workspace": "Required. Choose a writable local folder for the database, evidence and processing files. The suggested folder can be changed.",
+    "paths.vault": "Choose the root folder for Markdown notes. An existing vault must already exist. For a new vault you can keep the suggested location.",
+    "agent_project": "Select the existing project root to limit client registration to that project.",
+    "tools.ffmpeg": "For audio and frame extraction, keep the detected command or browse to ffmpeg.exe.",
+    "tools.ffprobe": "For media details, keep the detected command or choose ffprobe.exe from the same FFmpeg package.",
+    "tools.yt_dlp": "For supported downloads, keep the detected command or select yt-dlp.exe. This does not authorize downloads.",
+    "whisper.model": "Optional for text-only use. Choose a whisper.cpp GGML .bin file for speech recognition. PyTorch .pt files cannot be used.",
+    "whisper.sha256": "Paste the publisher's 64-digit SHA-256 for a custom model. AKB knows the checksum for ggml-small.en.bin.",
+    "ocr.python": "Select python.exe in the trusted environment with PaddlePaddle and PaddleOCR. Leave blank only if the bundled interpreter has both.",
+    "ocr.detection_dir": "Folder containing inference.yml and inference.pdiparams for finding text. Leave blank to use the detected PaddleX cache.",
+    "ocr.recognition_dir": "Folder containing inference.yml and inference.pdiparams for reading text. Leave blank to use the detected PaddleX cache.",
+    "telegram.user_id": "Optional numeric account ID. Pairing still requires a current private message from that account.",
+    "ollama.keep_alive": "Use 0 to release memory immediately or a duration such as 5m to keep a local model ready.",
+    "watch.min_memory_mib": "Keep this much RAM free before starting a background job.",
+    "watch.min_disk_mib": "Pause background processing below this much free workspace disk space.",
+    "watch.min_gpu_mib": "Reserve this much free graphics memory. Use 0 to skip the GPU memory check.",
+}
 FIELDS["start_at_login"] = Field("start_at_login", "Start when I sign in", "bool")
 SPECIAL = {
     "mode",
@@ -614,7 +660,12 @@ def setup_summary_rows(config, draft, routes, discovery, config_file):
             ", ".join(config.intelligence.scope) or "No interests selected",
             "Categories: " + ", ".join(config.intelligence.categories),
         ],
-        "relevance": [dict(FIELDS["search.scope"].choices)[config.search.scope]],
+        "relevance": [
+            dict(FIELDS["search.scope"].choices)[config.search.scope],
+            f"Search by meaning with {config.search.embedding_model} ({'GPU allowed' if config.search.gpu else 'CPU'}, {config.search.dimensions or 'full'} dimensions)"
+            if config.search.semantic
+            else "Search by meaning off",
+        ],
         "intelligence": [
             dict(MODES).get(mode, "Saved processing routes"),
             *(
@@ -747,6 +798,8 @@ class SetupSession:
         self.prepared = None
         self.draft = {}
         self.discovery = {}
+        self.telegram_discovery = None
+        self.recovered_owner = None
 
     def describe(self, only=None):
         exists = self.path.is_file()
@@ -795,6 +848,10 @@ class SetupSession:
             "values": values,
             "interests": INTERESTS,
             "topic_groups": TOPIC_GROUPS,
+            "broad_topics": {
+                "intelligence.scope": list(BROAD_INTERESTS),
+                "intelligence.categories": list(BROAD_CATEGORIES),
+            },
             "mode_help": MODE_HELP,
             "provider_model_fields": PROVIDER_MODEL_FIELDS,
             "model_choices": MODEL_CHOICES,
@@ -807,7 +864,7 @@ class SetupSession:
             "agent_presets": {
                 **{
                     key: sorted(PROFILES[key])
-                    for key in ("disabled", "read-only", "knowledge-editor")
+                    for key in ("disabled", "read-only", "knowledge-editor", "knowledge-worker")
                 },
                 "inbox-capture": sorted(DELEGATED_INBOX_PERMISSIONS),
             },
@@ -829,7 +886,11 @@ class SetupSession:
                     "intro": PAGES[key][0],
                     "help": PAGES[key][1],
                     "fields": [
-                        {**asdict(f), "choices": fields.get(f.key, f.choices)}
+                        {
+                            **asdict(f),
+                            "help": FIELD_HINTS.get(f.key, f.help),
+                            "choices": fields.get(f.key, f.choices),
+                        }
                         for f in section_fields
                     ],
                 }
@@ -850,7 +911,10 @@ class SetupSession:
                 if key not in draft or key in SPECIAL:
                     continue
                 if (
-                    draft.get("vault_mode") == "skip"
+                    draft.get("search.semantic") is False
+                    and key.startswith("search.")
+                    and key not in {"search.semantic", "search.scope"}
+                    or draft.get("vault_mode") == "skip"
                     and key == "paths.vault"
                     or draft.get("telegram.enabled") is False
                     and key == "telegram.user_id"
@@ -878,7 +942,11 @@ class SetupSession:
                         )
                 except (AKBError, OSError, ValueError):
                     if field.kind == "topics":
-                        message = "Select 1 to 20 entries. Each can contain up to 100 characters."
+                        limits = CONSTRAINTS["topics"]
+                        message = (
+                            f"Select {limits['min_items']} to {limits['max_items']} entries. "
+                            f"Each can contain up to {limits['max_item_length']} characters."
+                        )
                     elif spec.bounds:
                         lo, hi = spec.bounds
                         message = f"Enter a whole number from {lo:,} to {hi:,}."
@@ -917,6 +985,152 @@ class SetupSession:
                 present = False
             if not present:
                 issues["paths.vault"] = "Choose the folder of an existing Obsidian vault."
+        if section in (None, "relevance") and (
+            "search.semantic" in draft or "search.embedding_model" in draft
+        ):
+            saved = self.describe()["values"]
+            if draft.get("search.semantic", saved["search.semantic"]) and not draft.get(
+                "search.embedding_model", saved["search.embedding_model"]
+            ):
+                issues["search.embedding_model"] = (
+                    "Choose an installed Ollama embedding model or turn off search by meaning."
+                )
+        return issues
+
+    def feature_config(self, draft):
+        """Project only the fields needed for read-only prerequisite checks."""
+        updates = {}
+        resets = []
+        for key, value in draft.items():
+            if key not in FIELDS or not (
+                key.startswith(("ocr.", "tools.", "whisper.", "search."))
+                or key in {"ollama.endpoint", "paths.workspace"}
+            ):
+                continue
+            if (
+                draft.get("search.semantic") is False
+                and key.startswith("search.")
+                and key != "search.semantic"
+            ):
+                continue
+            if (
+                draft.get("ocr.enabled") is False
+                and key.startswith("ocr.")
+                and key != "ocr.enabled"
+            ):
+                continue
+            if value in ("", None):
+                resets.append(key)
+            else:
+                updates[key] = value
+        return self.service.projected(self.service.prepare(updates=updates, resets=tuple(resets)))
+
+    def prerequisites(self, draft, section=None):
+        from akb.intelligence import ocr
+        from akb.media import check_tool
+        from akb.models import configured_model
+        from akb.semantic import local_model
+        from akb.setup_service import detect_hardware
+
+        issues = {}
+        if section not in (None, "models", "relevance", "capture"):
+            return issues
+        if section == "relevance":
+            draft = {
+                key: value
+                for key, value in draft.items()
+                if key.startswith("search.") or key == "ollama.endpoint"
+            }
+        elif section is not None:
+            draft = {
+                key: value
+                for key, value in draft.items()
+                if key.startswith(("ocr.", "whisper.", "tools."))
+                or key in {"paths.workspace", "media.automatic_download"}
+            }
+        config = self.feature_config(draft)
+        if (
+            section in (None, "relevance")
+            and config.search.semantic
+            and any(
+                k.startswith("search.") and k != "search.scope" or k == "ollama.endpoint"
+                for k in draft
+            )
+        ):
+            try:
+                local_model(config, timeout=3)
+            except AKBError:
+                issues["search.embedding_model"] = (
+                    "Start local Ollama and select an installed embedding model, or switch off search by meaning."
+                )
+        if section in (None, "models", "capture"):
+            required = set()
+            if config.ocr.enabled and any(k.startswith(("ocr.", "tools.ff")) for k in draft):
+                required.update(("ffmpeg", "ffprobe"))
+                interpreter = config.ocr.python or sys.executable
+                if not self.check_paddle(interpreter):
+                    issues["ocr.python"] = (
+                        "Choose a trusted Python with PaddleOCR and PaddlePaddle installed or turn off on-screen text."
+                    )
+                try:
+                    ocr.model_paths(config.ocr)
+                except AKBError:
+                    issues["ocr.detection_dir"] = (
+                        "Select both local PaddleOCR inference folders or turn off on-screen text."
+                    )
+                if config.ocr.device.startswith("gpu:"):
+                    devices = detect_hardware(config.workspace)["nvidia_gpus"]
+                    if (
+                        int(config.ocr.device.split(":")[1]) >= len(devices)
+                        or paddle_build(interpreter) == "CPU"
+                    ):
+                        issues["ocr.device"] = (
+                            "Select CPU or choose a GPU PaddlePaddle environment and a detected NVIDIA device."
+                        )
+                if not issues.keys() & {"ocr.python", "ocr.device", "ocr.detection_dir"}:
+                    try:
+                        ocr.invoke(config.ocr, config.ocr.device, [], check=True)
+                    except AKBError:
+                        issues["ocr.python"] = (
+                            "The selected environment failed its Paddle package check. Verify the Python path and CPU or GPU build."
+                        )
+            if any(k.startswith("whisper.") and draft[k] for k in draft) or (
+                config.model is not None and "tools.ffmpeg" in draft
+            ):
+                required.update(("ffmpeg", "ffprobe"))
+                try:
+                    configured_model(config)
+                except (AKBError, OSError):
+                    issues["whisper.model"] = (
+                        "Choose a valid GGML file and its trusted checksum or clear the custom model."
+                    )
+                try:
+                    check_tool(
+                        config.ffmpeg, ["-hide_banner", "-h", "filter=whisper"], "Filter whisper"
+                    )
+                except AKBError:
+                    issues["tools.ffmpeg"] = (
+                        "Choose an FFmpeg build with the Whisper filter for speech recognition."
+                    )
+            if draft.get("media.automatic_download", config.automatic_download) and (
+                "media.automatic_download" in draft or any(k.startswith("tools.") for k in draft)
+            ):
+                required.update(("ffmpeg", "ffprobe", "yt_dlp"))
+            for tool in ("ffmpeg", "ffprobe", "yt_dlp"):
+                key = "tools." + tool
+                if tool in required or key in draft:
+                    try:
+                        check_tool(
+                            getattr(config, tool),
+                            ["--ignore-config", "--no-plugin-dirs", "--version"]
+                            if tool == "yt_dlp"
+                            else ["-version"],
+                            None if tool == "yt_dlp" else tool + " version",
+                        )
+                    except AKBError:
+                        issues[key] = (
+                            f"Select a working {FIELDS[key].label} on Media tools or disable the feature that needs it."
+                        )
         return issues
 
     def check_agent_connections(self, scope, project, clients):
@@ -1050,6 +1264,11 @@ class SetupSession:
         interpreter = config.ocr.python or sys.executable
         environment["ocr"]["interpreter"] = str(interpreter)
         environment["ocr"]["paddle_available"] = self.check_paddle(interpreter)
+        from akb.intelligence import ocr
+
+        environment["ocr"]["build"] = paddle_build(interpreter)
+        if environment["ocr"].get("models_available"):
+            environment["ocr"]["folders"] = [str(path) for path in ocr.model_paths(config.ocr)]
         endpoint = config.ollama.endpoint
         ollama_installed = bool(shutil.which("ollama"))
         local_app_data = os.environ.get("LOCALAPPDATA")
@@ -1186,6 +1405,9 @@ class SetupSession:
                         f"{field.label}: choose from the listed options.", "invalid_request"
                     )
         draft = draft.copy()
+        if draft.get("search.semantic") is False:
+            for key in ("search.embedding_model", "search.dimensions", "search.gpu"):
+                draft.pop(key, None)
         agent_scope = draft.get("agent_scope", "project")
         clients = selected_agents(draft) if agent_scope != "skip" else []
         if clients:
@@ -1198,6 +1420,8 @@ class SetupSession:
             agent_status = {}
         if draft.get("mode") == "offline":
             for key in tuple(draft):
+                if key == "ollama.endpoint" and draft.get("search.semantic"):
+                    continue
                 if key.startswith(("providers.", "ollama.")) or key == "intelligence.vision":
                     del draft[key]
             draft["intelligence.vision"] = False
@@ -1295,6 +1519,12 @@ class SetupSession:
             resets=tuple(dict.fromkeys(key for key in resets if key not in updates)),
         )
         config = self.service.projected(prepared)
+        if (
+            config.search.semantic
+            and not config.search.embedding_model
+            and ("search.semantic" in draft or "search.embedding_model" in draft)
+        ):
+            raise RequestError("Select a local embedding model before enabling search by meaning.")
         if config.workspace.is_file():
             raise RequestError("Choose a folder for the workspace.", "invalid_request")
         if draft.get("vault_mode") == "existing" and (
@@ -1379,10 +1609,14 @@ class SetupSession:
     def apply(self):
         if self.prepared is None:
             raise RequestError("Review your settings before saving.", "confirmation_required")
+        initial_setup = not self.path.exists()
         report = self.service.apply(self.prepared)
         self.prepared = None
         config = self.service.effective()
+        from akb.service import SchedulerError
+
         failures = []
+        explanations = {}
         actions = {"Workspace folder": lambda: config.workspace.mkdir(parents=True, exist_ok=True)}
         if self.draft.get("capture.directory") and config.capture.directory is not None:
             actions["Capture folder"] = lambda: config.capture.directory.mkdir(
@@ -1395,7 +1629,7 @@ class SetupSession:
             from akb.setup_cli import _apply_agent_policy
 
             def update_policy():
-                if self.draft.get("agent_policy"):
+                if self.draft.get("agent_policy") and "agent_grants" not in self.draft:
                     _apply_agent_policy(self.path, config.workspace, self.draft["agent_policy"])
                 if "agent_grants" in self.draft:
                     store = PolicyStore(self.path, config.workspace)
@@ -1412,7 +1646,7 @@ class SetupSession:
         project = self.draft.get("agent_project", "")
         schedule = self.draft.get("processing_schedule")
         if self.draft.get("start_at_login") or clients or schedule in {"manual", "demand"}:
-            from akb.cli import main
+            from akb.service import install_service
 
             def register_agent(client):
                 state = self.check_agent_connections(scope, project, [client])[client]
@@ -1428,13 +1662,23 @@ class SetupSession:
                 )
 
             def start_at_login():
-                if main(["--config", str(self.path), "service", "install"]):
-                    raise RequestError("Open AKB Setup and try the login registration again.")
+                install_service(config, self.path)
 
             for client in clients:
                 actions[f"Connect {client}"] = lambda client=client: register_agent(client)
             if self.draft.get("start_at_login"):
                 actions["Login registration"] = start_at_login
+                if initial_setup:
+                    from akb.service import start_service
+
+                    def start_monitor():
+                        if (
+                            "Login registration" not in failures
+                            and "Workspace folder" not in failures
+                        ):
+                            start_service(config, self.path)
+
+                    actions["Start background monitor"] = start_monitor
             elif schedule in {"manual", "demand"}:
                 from akb.service import service_status, uninstall_service
 
@@ -1446,12 +1690,21 @@ class SetupSession:
         for label, perform in actions.items():
             try:
                 perform()
-            except (AKBError, OSError):
+            except (AKBError, OSError, subprocess.TimeoutExpired) as error:
                 failures.append(label)
+                if isinstance(error, SchedulerError):
+                    explanations[label] = str(error)
+                elif isinstance(error, subprocess.TimeoutExpired):
+                    explanations[label] = (
+                        "The operation timed out. Check its status before retrying."
+                    )
         return {
             "saved": True,
+            "initial_setup": initial_setup,
             "report": report,
             "pending_actions": failures,
+            "action_errors": explanations,
+            "semantic_enabled": config.search.semantic,
             "telegram_enabled": config.telegram_enabled,
             "telegram_owner": config.telegram_user_id,
             "api_providers": [
@@ -1496,23 +1749,48 @@ def telegram_setup_action(session, action, request):
     if action == "telegram_notice":
         return disclosure()
     if action == "telegram_identify":
-        return identify_owner(config, parse_telegram_token(request["token"]))
-    if action == "telegram_pair":
-        return pair_bot(config, lambda: parse_telegram_token(request["token"]))
+        session.telegram_discovery = session.recovered_owner = None
+        token = parse_telegram_token(request["token"])
+        found = identify_owner(config, token)
+        session.telegram_discovery = (
+            hashlib.sha256(token.reveal().encode()).digest(),
+            {str(user) for user in found["user_ids"]},
+        )
+        return found
+    if action in {"telegram_pair", "telegram_recovery"}:
+        token = parse_telegram_token(request["token"])
+        owner = str(request["owner"])
+        discovery = session.telegram_discovery
+        if (
+            not discovery
+            or discovery[0] != hashlib.sha256(token.reveal().encode()).digest()
+            or owner not in discovery[1]
+        ):
+            raise RequestError("Find your account again.", "telegram_discovery_required")
+        if action == "telegram_pair":
+            if owner != session.recovered_owner or owner != str(config.telegram_user_id):
+                raise RequestError(
+                    "Save recovery for this account first.", "telegram_discovery_required"
+                )
+            result = pair_bot(config, lambda: token)
+            session.telegram_discovery = session.recovered_owner = None
+            return result
     if action != "telegram_recovery":
         raise RequestError("Unknown Telegram setup action.", "invalid_request")
     if request["notice"] != NOTICE:
         raise RequestError(
             "Review the current Telegram notice before accepting.", "invalid_request"
         )
-    owner = request["owner"]
+    session.recovered_owner = None
     prepared = session.service.prepare(updates={"telegram.user_id": owner})
     session.service.apply(prepared)
     config = session.service.effective()
     with _lock(config), database(config.database) as connection:
         accept(connection, config.telegram_user_id, NOTICE, time.time())
         init_key(connection, time.time())
-        return export_key(connection, config, Path(request["file"]), request["passphrase"])
+        result = export_key(connection, config, Path(request["file"]), request["passphrase"])
+        session.recovered_owner = owner
+        return result
 
 
 def serve(config):
@@ -1539,6 +1817,17 @@ def serve(config):
                     data = session.locations(request.get("draft", {}))
                 elif action == "validate":
                     data = session.validate_sections(request["draft"], request.get("section"))
+                    if not data and request.get("prerequisites"):
+                        data = session.prerequisites(request["draft"], request.get("section"))
+                elif action == "embeddings":
+                    data = embedding_models(session.feature_config(request["draft"]))
+                elif action == "media_candidates":
+                    inputs = request["draft"].copy()
+                    for key in session.validate_sections(inputs):
+                        inputs.pop(key, None)
+                    data = media_candidates(
+                        session.feature_config(inputs), session.discovery["environment"]
+                    )
                 elif action == "resources":
                     data = session.resource_suggestion(request["draft"])
                 elif action == "obsidian_vaults":

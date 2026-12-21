@@ -194,6 +194,30 @@ class SetupTests(unittest.TestCase):
             {"core", "local-cpu", "nvidia-gpu", "custom"},
         )
 
+    def test_wizard_topic_limits_do_not_truncate(self):
+        def run(interests, categories):
+            answers = iter(["1", ",".join(interests), "y", ",".join(categories), "y"])
+            return setup_cli.run_wizard(
+                self.cfg_file,
+                overrides={"paths.workspace": self.workspace},
+                only="topics",
+                input_fn=lambda _: next(answers),
+                output_fn=lambda _: None,
+            )
+
+        # The first preset supplies one interest in addition to the custom ones.
+        interests = [f"Interest {i}" for i in range(49)]
+        categories = [f"Category {i}" for i in range(50)]
+        with self.assertRaisesRegex(RequestError, "1 to 50"):
+            run([*interests, "Extra"], categories)
+        with self.assertRaisesRegex(RequestError, "1 to 50"):
+            run(interests, [*categories, "Extra"])
+        self.assertFalse(self.cfg_file.exists())
+        self.assertTrue(run(interests, categories)["applied"])
+        settings = load_config(self.cfg_file).intelligence
+        self.assertEqual(settings.scope, ("software development", *interests))
+        self.assertEqual(settings.categories, tuple(categories))
+
     def test_interactive_wizard_full_and_single_section_rerun(self):
         # Drive a single-section rerun for topics + confirmation.
         answers = iter(
@@ -220,13 +244,14 @@ class SetupTests(unittest.TestCase):
         )
 
         # Cancel path writes nothing.
-        cancel_answers = iter(["2", "n"])  # completed search scope, then cancel
-        canceled = setup_cli.run_wizard(
-            self.cfg_file,
-            only="relevance",
-            input_fn=lambda _prompt: next(cancel_answers),
-            output_fn=lines.append,
-        )
+        cancel_answers = iter(["2", "", "n"])  # completed scope, keep embeddings, then cancel
+        with patch("akb.setup_discovery.embedding_models", return_value=[]):
+            canceled = setup_cli.run_wizard(
+                self.cfg_file,
+                only="relevance",
+                input_fn=lambda _prompt: next(cancel_answers),
+                output_fn=lines.append,
+            )
         self.assertFalse(canceled["applied"])
         self.assertEqual(load_config(self.cfg_file).search.scope, "effective")
 

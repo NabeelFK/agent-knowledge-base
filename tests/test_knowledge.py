@@ -22,9 +22,10 @@ from akb.intelligence.evidence import KNOWLEDGE_SCHEMA, OFF_TOPIC
 from akb.intelligence.ocr import Frame
 from akb.intelligence.ollama import Ollama
 from akb.intelligence.pipeline import run_source, selected
+from akb.intelligence.presentation import Citations, visual_sections
 from akb.intelligence.visuals import choose, retain, save_visuals
 from akb.library import read_file, validate_url
-from akb.notes import note_paths, publish, refresh
+from akb.notes import note_path, note_paths, publish, refresh
 from akb.processing import completed_artifact
 from akb.records import decide, read_record, save_record
 from akb.resources import canonical_url, listing, register
@@ -1089,7 +1090,8 @@ class SynthesisTests(KnowledgeCase):
         )
         self.assertIn("## Suggestions from AKB", headings)
         self.assertIn("The source does not state them.", text)
-        self.assertIn("- Keep this menu animation under 300ms. · caption-1", text)
+        self.assertIn("- Keep this menu animation under 300ms.[^1]", text)
+        self.assertIn("[^1]: Source caption 1 <!-- caption-1 -->", text)
         self.assertIn('source_id: "' + post["id"] + '"', text)
 
     def test_agents_and_search_see_the_synthesis(self):
@@ -1144,6 +1146,47 @@ class SynthesisTests(KnowledgeCase):
 
 
 class NoteNamingTests(KnowledgeCase):
+    def test_category_aliases_and_safe_custom_names(self):
+        def folder(category):
+            record = {"title": "Reference", "knowledge": {"category": category}}
+            return note_path(self.vault, record).parent
+
+        root = self.vault / "01 - Knowledge"
+        for name, variants in [
+            ("UI and UX", ["UI/UX", "ui & ux", "UI-UX"]),
+            ("Music Production", ["music:production", "Music / Production"]),
+        ]:
+            (root / name).mkdir(parents=True)
+            for alias in variants:
+                self.assertEqual(folder(alias), root / name)
+        self.assertEqual(folder("New: project?"), root / "New project")
+        self.assertEqual(folder("other"), root)
+
+    def test_independent_stills_and_citation_identity(self):
+        cite = Citations({"ocr-2": {"kind": "ocr", "frame_id": "b", "raw": "Magnetic button"}})
+        frames = [
+            dict(
+                seconds=65.5,
+                sequence=None,
+                frame_id="b",
+                embed="second",
+                review="automatic",
+                evidence_ids=["ocr-2"],
+            ),
+            dict(seconds=2, sequence=1, frame_id="a", embed="first", review="automatic"),
+        ]
+        observations = [
+            {"frame_id": "a", "text": "A desk with shelves"},
+            {"frame_id": "a", "text": "A toggle slides into view"},
+        ]
+        text = "\n".join(visual_sections(frames, observations, cite))
+        self.assertLess(text.index("Toggle (00:02)"), text.index("Magnetic button (01:05.5)"))
+        self.assertIn("Unverified visual detail", text)
+        for absent in ("desk", "slides", "Interaction sequence", "ocr-2"):
+            self.assertNotIn(absent, text)
+        self.assertEqual(cite("ocr-2"), "[^1]")
+        self.assertIn("<!-- ocr-2 -->", cite.definitions()[0])
+
     def test_readable_names_avoid_collisions_and_keep_identity(self):
         taken = self.vault / "01 - Knowledge" / "UI and UX"
         taken.mkdir(parents=True)

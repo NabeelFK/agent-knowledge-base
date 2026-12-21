@@ -149,6 +149,45 @@ def service_command_argv(
     ]
 
 
+def _windows_user_sid() -> str:
+    """Read TokenUser from the registering process, including for domain accounts."""
+    import ctypes
+    from ctypes import wintypes
+
+    api = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    query = api.GetTokenInformation
+    query.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    convert = api.ConvertSidToStringSidW
+    convert.argtypes = [wintypes.LPVOID, ctypes.POINTER(wintypes.LPWSTR)]
+    kernel.LocalFree.argtypes = [wintypes.LPVOID]
+    kernel.LocalFree.restype = wintypes.LPVOID
+    token = wintypes.HANDLE(-4)  # GetCurrentProcessToken pseudo-handle, never closed.
+    token_user = 1
+    size = wintypes.DWORD()
+    query(token, token_user, None, 0, ctypes.byref(size))
+    if not size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    buf = ctypes.create_string_buffer(size.value)
+    if not query(token, token_user, buf, size.value, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    # TOKEN_USER starts with SID_AND_ATTRIBUTES.Sid, valid while buf is alive.
+    sid = wintypes.LPVOID.from_buffer(buf)
+    text = wintypes.LPWSTR()
+    if not convert(sid, ctypes.byref(text)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return text.value
+    finally:
+        kernel.LocalFree(text)
+
+
 def render_windows_task_xml(
     config_file: Path,
     workspace: Path,
@@ -156,6 +195,14 @@ def render_windows_task_xml(
     python_executable: str | None = None,
 ) -> str:
     """Render a least-privilege user-level Windows Task Scheduler XML definition."""
+    try:
+        user_sid = _windows_user_sid()
+    except OSError:
+        raise SchedulerError(
+            "Could not identify the Windows account. Retry from your own signed-in session."
+        ) from None
+    if not user_sid:
+        raise SchedulerError("A Windows user SID is required for sign-in startup.")
     if python_executable is None and sys.platform == "win32":
         console_python = Path(sys.executable)
         windowless_python = console_python.with_name("pythonw.exe")
@@ -176,10 +223,12 @@ def render_windows_task_xml(
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
+      <UserId>{user_sid}</UserId>
     </LogonTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
+      <UserId>{user_sid}</UserId>
       <LogonType>InteractiveToken</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
@@ -373,6 +422,39 @@ def service_status(
     }
 
 
+class SchedulerError(RequestError):
+    """Safe to display without exposing process output or arguments."""
+
+    def __init__(self, message):
+        super().__init__(message, "service_operation_failed")
+
+
+def _register_task(runner, target, xml_path):
+    try:
+        proc = runner(["schtasks", "/Create", "/TN", target, "/XML", str(xml_path), "/F"])
+    except subprocess.TimeoutExpired:
+        raise SchedulerError(
+            "Task Scheduler timed out. Check whether the task was created before retrying."
+        ) from None
+    except OSError as error:
+        raise SchedulerError(
+            f"Cannot start schtasks (OS error {error.errno}). Check Windows task permissions and availability."
+        ) from None
+    if proc.returncode:
+        details = f"{proc.stderr} {proc.stdout}".casefold()
+        if "access is denied" in details or "0x80070005" in details or proc.returncode == 5:
+            reason = "Access denied. Ask your administrator to check task creation policy."
+        elif "xml" in details:
+            reason = "Task XML rejected. Check Task Scheduler history and report the error to AKB."
+        elif "service" in details or "0x80041315" in details:
+            reason = "Check that the Windows Task Scheduler service is running."
+        else:
+            reason = "Check Task Scheduler history or choose manual startup."
+        raise SchedulerError(
+            f"Task Scheduler registration failed (exit {proc.returncode}). {reason}"
+        )
+
+
 def install_service(
     config: Config,
     config_file: Path,
@@ -413,12 +495,7 @@ def install_service(
                 tmp.write(definition)
                 xml_path = Path(tmp.name)
             try:
-                proc = runner(["schtasks", "/Create", "/TN", target, "/XML", str(xml_path), "/F"])
-                if proc.returncode != 0:
-                    raise RequestError(
-                        f"Task Scheduler registration failed: {proc.stderr.strip() or proc.stdout.strip()}",
-                        "service_operation_failed",
-                    )
+                _register_task(runner, target, xml_path)
             finally:
                 xml_path.unlink(missing_ok=True)
     elif plat == "darwin":
@@ -554,6 +631,8 @@ def start_service(
     plat = status["platform"]
     sid = status["service_id"]
     if plat == "win32":
+        if status["running"]:
+            return {"service_id": sid, "started": False, "platform": plat}
         proc = runner(["schtasks", "/Run", "/TN", status["registration_target"]])
     elif plat == "darwin":
         uid = getattr(os, "getuid", lambda: 0)()

@@ -5,6 +5,9 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.1.0</Version>
+    <Copyright>Copyright (c) 2026 Nabeel Furqan</Copyright>
+    <DebugType>none</DebugType>
     <AssemblyName>AKB.Setup</AssemblyName>
     <ApplicationIcon>../../../assets/brand/akb-icon.ico</ApplicationIcon>
   </PropertyGroup>

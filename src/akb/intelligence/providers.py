@@ -1439,6 +1439,60 @@ class OllamaProvider(BaseProvider):
         self._client.unload(model)
 
 
+_CLAUDE_LIMIT = re.compile(
+    r"(?:api error:\s*(?:429\s*)?)?(?:you['\u2019]ve hit your "
+    r"(?:(?:weekly|session|claude|subscription) )?(?:usage )?limit"
+    r"|(?:weekly (?:usage )?limit|rate limit|usage limit|quota) (?:reached|exceeded|exhausted))"
+    r"(?:[.!]|(?:\s*[\u00b7,.-]?\s*resets?\b.*))?",
+    re.I,
+)
+
+
+def claude_denial(stdout: str, stderr: str, exit_code: int) -> str:
+    """Only accept provider errors. Never scan assistant content or retry events."""
+    for stream in (stdout, stderr):
+        lines = stream.strip().splitlines()
+        if len(lines) > 1 and stream.lstrip().startswith("{"):
+            try:
+                strict_json(stream)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                lines = [stream]
+        for line in reversed(lines):
+            try:
+                event = strict_json(line)
+            except (ValueError, RecursionError):
+                if exit_code and len(lines) == 1 and _CLAUDE_LIMIT.fullmatch(line.strip()):
+                    return "limit_message"
+                break
+            if not isinstance(event, dict):
+                break
+            kind = event.get("type")
+            if kind == "result" and event.get("is_error") is not True:
+                return ""
+            if kind == "assistant" and not event.get("error"):
+                return ""
+            if not (
+                event.get("is_error") is True
+                or (exit_code and kind in ("assistant", "error", None))
+            ):
+                continue
+            error = event.get("error")
+            code = (error.get("type") or error.get("code")) if isinstance(error, dict) else error
+            code = code or event.get("error_category") or event.get("code")
+            if code in ("rate_limit", "rate_limit_error", "subscription_limit"):
+                return code
+            if code == "authentication_failed":
+                return code
+            if code or kind == "assistant":
+                continue
+            message = event.get("result") or event.get("message")
+            if isinstance(message, str) and _CLAUDE_LIMIT.fullmatch(message.strip()):
+                return "limit_message"
+    return ""
+
+
 class ClaudeCLIProvider(BaseProvider):
     """Restricted inference-only adapter for Claude Code CLI (`claude -p --tools ''`)."""
 
@@ -1547,24 +1601,31 @@ class ClaudeCLIProvider(BaseProvider):
                 max_stdin=max_stdin,
             )
         duration = round(time.perf_counter() - started, 4)
-        if returncode != 0:
-            low = (stderr + "\n" + stdout).lower()
-            if "rate limit" in low or "quota" in low or "usage limit" in low:
-                raise ProviderError(
-                    "Claude Code CLI quota or rate limit reached.",
-                    "quota_exhausted",
-                    provider=self.spec.id,
-                )
-            if "login" in low or "auth" in low or "unauthorized" in low:
-                raise ProviderError(
-                    "Claude Code CLI authentication is required.",
-                    "authentication_required",
-                    provider=self.spec.id,
-                )
-            first_err = next((ln.strip() for ln in stderr.splitlines() if ln.strip()), "")
-            detail = f" ({first_err[:160]})" if first_err else ""
+        denial = claude_denial(stdout, stderr, returncode)
+        if denial == "authentication_failed" or (
+            returncode
+            and re.fullmatch(
+                r"(?:please (?:log in|run /login)|unauthorized|authentication (?:failed|required))\.?",
+                stderr.strip(),
+                re.I,
+            )
+        ):
             raise ProviderError(
-                f"Claude Code CLI exited with code {returncode}.{detail}",
+                "Claude Code CLI authentication is required.",
+                "authentication_required",
+                provider=self.spec.id,
+            )
+        if denial:
+            raise ProviderError(
+                f"Claude Code CLI quota or rate limit reached ({denial}, exit {returncode}).",
+                "quota_exhausted",
+                provider=self.spec.id,
+            )
+        if returncode:
+            raise ProviderError(
+                f"Claude Code CLI exited with code {returncode}. "
+                f"Output lines: {len(stdout.splitlines())}, error lines: {len(stderr.splitlines())}. "
+                "No confirmed denial. Check request history before retrying.",
                 "ambiguous_transport" if self.bounded_dispatch else "provider_error",
                 provider=self.spec.id,
             )

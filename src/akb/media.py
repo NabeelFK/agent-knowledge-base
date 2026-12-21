@@ -153,9 +153,26 @@ def download(tool: str, ffmpeg: str, url: str, directory: Path) -> Path:
         diagnostic = result.stderr.lower()
         if re.search(r"\b429\b|rate.limit|too many requests", diagnostic):
             raise ProcessingError("rate_limited", retryable=True)
+        if re.search(
+            r"could not resolve|failed to resolve|name resolution|getaddrinfo|"
+            r"name or service not known|nodename nor servname|curl:\s*\(?6\b|c-ares.*timeout|"
+            r"dns (?:lookup|resolution|timeout)|winerror 11001",
+            diagnostic,
+        ):
+            raise ProcessingError("download_dns", retryable=True)
+        if re.search(r"timed? ?out|curl:\s*\(?28\b|winerror 10060", diagnostic):
+            raise ProcessingError("download_read_timeout", retryable=True)
+        if re.search(
+            r"winerror 100(?:51|54|61|65)|connection (?:refused|reset|aborted)|"
+            r"network is unreachable|no route to host|failed to connect|curl:\s*\(?7\b",
+            diagnostic,
+        ):
+            raise ProcessingError("download_network", retryable=True)
+        if re.search(r"(?:login|authentication) required|sign in to|log in to|\b401\b", diagnostic):
+            raise ProcessingError("download_auth_required")
         if re.search(r"login|private|deleted|not available|unavailable|\b40[134]\b", diagnostic):
             raise ProcessingError("access_unavailable")
-        if re.search(r"timed? ?out|temporar|connection|network|\b50[0-4]\b", diagnostic):
+        if re.search(r"temporar|connection|network|\b50[0-4]\b", diagnostic):
             raise ProcessingError("download_transient", retryable=True)
         raise ProcessingError("download_failed")
     media = [path for path in directory.glob("input.*") if path.suffix in {".mp4", ".webm", ".mkv"}]

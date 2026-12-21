@@ -7,6 +7,7 @@ import sqlite3
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -524,18 +525,22 @@ def unattended_external_budget(
     used_today = 0
     failures_hour = 0
     if conn is not None and checkpointed(conn):
+        # Count both bare task names and the worker's external_<task> markers.
+        # Downloads and other side effects share this table for reconciliation.
+        inference = """operation IN ('relevance', 'synthesis', 'vision', 'reassessment',
+                       'external_relevance', 'external_synthesis', 'external_vision',
+                       'external_reassessment')
+                       AND provider_id NOT IN ('', 'ollama')"""
         used_today = int(
             conn.execute(
-                """SELECT COUNT(*) FROM job_dispatch_markers
-                WHERE provider_id != '' AND provider_id != 'ollama' AND created_at >= ?""",
+                f"SELECT COUNT(*) FROM job_dispatch_markers WHERE {inference} AND created_at >= ?",
                 (day_start,),
             ).fetchone()[0]
         )
         failures_hour = int(
             conn.execute(
-                """SELECT COUNT(*) FROM job_dispatch_markers
-                WHERE provider_id != '' AND provider_id != 'ollama'
-                AND status IN ('failed', 'uncertain') AND created_at >= ?""",
+                f"""SELECT COUNT(*) FROM job_dispatch_markers
+                WHERE {inference} AND status IN ('failed', 'uncertain') AND created_at >= ?""",
                 (hour_ago,),
             ).fetchone()[0]
         )
@@ -800,6 +805,15 @@ def active_cooldown_for(
     return None
 
 
+def local_fallback_config(config: Config, operations: list[str]) -> Config:
+    """Resolve a job-local route without carrying cloud model IDs over to Ollama."""
+    if not operations:
+        return config
+    updates = {op: "ollama" for op in operations}
+    updates.update({f"{op}_model": None for op in operations})
+    return replace(config, providers=replace(config.providers, **updates))
+
+
 def evaluate_job_schedule(
     conn: sqlite3.Connection,
     config: Config,
@@ -967,6 +981,33 @@ def evaluate_job_schedule(
         "video_media": video,
     }
 
+    unattended_budget = (
+        unattended_external_budget(conn, config, now_iso=stamp)
+        if unattended
+        and (workload_auth is None or config.providers.fallback == "local_only")
+        and config.providers.allow_external
+        and config.providers.allow_unattended_external
+        else None
+    )
+    if (
+        unattended_budget
+        and unattended_budget["failure_limit_reached"]
+        and (workload_auth is None or not workload_auth.revoked)
+        and config.providers.fallback == "local_only"
+    ):
+        # Decide before provider cooldowns, admission and authorization. The worker
+        # uses the same routes for this claim only, including optional pipeline calls.
+        routes = [
+            op
+            for op, pid in mode["operations"].items()
+            if pid in unattended_budget["allowed_providers"]
+            and (op != "vision" or config.providers.allow_external_images)
+            and (op != "reassessment" or config.providers.allow_external_reassessment)
+        ]
+        base["local_fallback_operations"] = routes
+        config = local_fallback_config(config, routes)
+        mode = intelligence_mode(config)
+
     req_providers: list[str] = []
     eff_models: dict[str, str] = {}
     auth_reqs: list[str] = []
@@ -1045,19 +1086,12 @@ def evaluate_job_schedule(
                 }
 
     # Check live authorization & readiness per required operation
-    unattended_budget = (
-        unattended_external_budget(conn, config, now_iso=stamp)
-        if unattended
-        and workload_auth is None
-        and config.providers.allow_external
-        and config.providers.allow_unattended_external
-        else None
-    )
     for op in req_ops:
         prov_id = mode["operations"].get(op, config.providers.default)
         spec = PROVIDER_SPECS.get(prov_id)
         if (
             unattended_budget is not None
+            and workload_auth is None
             and prov_id != "ollama"
             and spec is not None
             and "unattended" in spec.supported_modes

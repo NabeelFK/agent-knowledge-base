@@ -159,6 +159,8 @@ def add_entries(title, values):
 
 
 def run(session, only=None, dry_run=False):
+    from akb.setup_discovery import embedding_models, media_candidates
+
     description = session.describe(only)
     sections = description["sections"]
     original = description["values"]
@@ -172,6 +174,16 @@ def run(session, only=None, dry_run=False):
 
     def changes():
         draft = {key: value for key, value in values.items() if original.get(key) != value}
+        if values["agent_policy"]:
+            if set(values["agent_grants"]) == set(
+                description["agent_presets"][values["agent_policy"]]
+            ):
+                draft.pop("agent_grants", None)
+            else:
+                draft["agent_grants"] = values["agent_grants"]
+        if not values["search.semantic"]:
+            for key in ("search.embedding_model", "search.dimensions", "search.gpu"):
+                draft.pop(key, None)
         if values["agent_client"] or values["agent_clients"]:
             draft["agent_scope"] = values["agent_scope"]
         if not description["existing"] and only is None:
@@ -181,7 +193,22 @@ def run(session, only=None, dry_run=False):
     while True:
         if position == len(sections):
             try:
-                report = session.preview(changes())
+                draft = changes()
+                errors = session.validate_sections(draft) or session.prerequisites(draft)
+                if errors:
+                    message_dialog(
+                        title="Check prerequisites", text="\n".join(errors.values())
+                    ).run()
+                    position = next(
+                        (
+                            i
+                            for i, section in enumerate(sections)
+                            if any(field["key"] in errors for field in section["fields"])
+                        ),
+                        len(sections) - 1,
+                    )
+                    continue
+                report = session.preview(draft)
             except AKBError as exc:
                 message_dialog(title="Review settings", text=str(exc)).run()
                 position -= 1
@@ -212,7 +239,9 @@ def run(session, only=None, dry_run=False):
                         continue
                     print("Settings saved.")
                     for pending in result["pending_actions"]:
-                        print(f"Still to do: {pending}")
+                        print(f"Still to do: {pending}", result["action_errors"].get(pending, ""))
+                    if result["semantic_enabled"]:
+                        print("Run akb index embed to index existing notes for search by meaning.")
                 return 0
             if action == "details":
                 section_id = choice(
@@ -285,7 +314,17 @@ def run(session, only=None, dry_run=False):
             ]
         elif section_id == "telegram" and not values["telegram.enabled"]:
             fields = [f for f in fields if f["key"] == "telegram.enabled"]
+        if section_id == "relevance" and not values["search.semantic"]:
+            fields = [f for f in fields if f["key"] in {"search.scope", "search.semantic"}]
         choices = []
+        if section_id == "topics":
+            choices.append(
+                ("@broad", "Replace both lists with editable broad interests and categories")
+            )
+        if section_id == "relevance" and values["search.semantic"]:
+            choices.append(("@embed", "Choose a detected local embedding model"))
+        if section_id == "models" and discovery:
+            choices.append(("@reuse", "Reuse detected media files and environments"))
         for field in fields:
             value = values.get(field["key"])
             summary = (
@@ -334,6 +373,40 @@ def run(session, only=None, dry_run=False):
                 advanced.add(section_id)
         elif chosen == "@review":
             position = len(sections)
+        elif chosen in ("@embed", "@reuse"):
+            try:
+                config = session.feature_config(changes())
+                if chosen == "@embed":
+                    options = [
+                        (n, {"search.embedding_model": n}) for n in embedding_models(config) or []
+                    ]
+                else:
+                    options = [
+                        (
+                            item["label"] + " - " + next(iter(item["updates"].values())),
+                            item["updates"],
+                        )
+                        for item in media_candidates(config, discovery["environment"])
+                    ]
+                if not options:
+                    message_dialog(
+                        title="Detection",
+                        text="No compatible suggestions found. Enter the settings manually.",
+                    ).run()
+                    continue
+                pick = choice(
+                    "Choose a trusted local resource",
+                    options=[(i, label) for i, (label, _) in enumerate(options)],
+                )
+                if pick is not None:
+                    values.update(options[pick][1])
+                    if "ocr.python" in options[pick][1]:
+                        values["ocr.enabled"] = True
+                    discovery = {}
+            except AKBError as exc:
+                message_dialog(title="Check settings", text=str(exc)).run()
+        elif chosen == "@broad":
+            values.update(description["broad_topics"])
         elif chosen == "@discover":
             try:
                 discovery = session.discover(changes())
@@ -344,6 +417,7 @@ def run(session, only=None, dry_run=False):
             environment = discovery["environment"]
             ollama = discovery["ollama"]
             detail = {
+                "not_checked": "Local AI skipped.",
                 "models_found": ", ".join(models),
                 "no_models": "Connected. No models listed.",
                 "unreachable": f"No response from {ollama['endpoint']}. Start Ollama or check its address.",
@@ -386,4 +460,13 @@ def run(session, only=None, dry_run=False):
             value = edit(field, values.get(chosen), heading, description["interests"], models)
             if value is not None:
                 values[chosen] = value
+                if chosen == "agent_policy":
+                    values["agent_grants"] = description["agent_presets"].get(
+                        value, original["agent_grants"]
+                    )
+                    if value:
+                        message_dialog(
+                            title="Preset grants",
+                            text=", ".join(values["agent_grants"]) or "No grants",
+                        ).run()
                 discovery = {}

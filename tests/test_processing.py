@@ -305,7 +305,12 @@ class MediaCommandTests(unittest.TestCase):
         for message, expected in [
             ("HTTP Error 429: Too Many Requests", "rate_limited"),
             ("This account is private", "access_unavailable"),
-            ("Connection timed out", "download_transient"),
+            ("Connection timed out", "download_read_timeout"),
+            ("curl: (6) c-ares timeout", "download_dns"),
+            ("[WinError 10051] private_url", "download_network"),
+            ("Login required", "download_auth_required"),
+            ("HTTP Error 404", "access_unavailable"),
+            ("unknown secret_url", "download_failed"),
         ]:
             with (
                 self.subTest(message=message),

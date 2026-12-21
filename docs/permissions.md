@@ -1,5 +1,9 @@
 # Agent permissions
 
+The optional **Capture, organize and process locally** preset (`knowledge-worker`) includes the read-only profile and adds `knowledge.write`, `resources.write`, `collections.write`, `collections.membership`, `inbox.submit`, `sources.register`, `relevance.write`, `processing.execute` and `intelligence.local`. This allows agents to submit links, edit knowledge and start eligible local jobs. It leaves external AI, fetching, per-job downloads, configuration writes and destructive actions ungranted. Existing job, consent and workspace restrictions still apply.
+
+Select the preset explicitly in Setup or with `akb setup --non-interactive --agent-profile knowledge-worker`. Review the grants before saving. Individual permission edits override the preset. Use the disabled profile to revoke access. Registering a client alone grants no permissions.
+
 Use `akb permissions` to control what agents can do in a workspace. The Python gateway checks the same policy for local MCP (`akb mcp` or `akb-mcp`). The client installer and packaged skill help connect an agent. Trusted human approval is not available through MCP. [Local MCP server](mcp.md) · [Agent skills](agent-skills.md) · [Agent integrations](agent-integrations.md)
 
 ## Threat model
@@ -33,6 +37,7 @@ akb permissions reset --yes
 | Disabled | The default when no policy exists. Agent requests are denied. |
 | Read-only | Search, source discovery, stored knowledge and evidence, visual references, resource and collection inspection, processing status, and inspection of the inbox, queue, owner monitor and cached provider state. |
 | Knowledge editor | Read-only access plus supplied text and resource URLs, collection metadata, and membership changes. |
+| Knowledge worker | Knowledge editor plus inbox submissions, offline source registration, relevance edits and scoped local processing. |
 | Custom | An explicit set of supported grants. Selecting the profile starts with no grants, and grant/revoke operations retain the selected set. |
 
 The policy is a versioned JSON file named `<config-file>.permissions.json`. It binds to the effective workspace directory and its filesystem identity. The administrative writer uses the same atomic replacement and revision checks as configuration editing. Unknown versions, unsupported capabilities, malformed files and a missing or disabled policy fail closed. A reset can deliberately recover from malformed policy. A changed policy invalidates earlier approvals. Ordinary TOML edits leave policy unchanged.
@@ -79,12 +84,12 @@ Future MCP work must validate schemas and negotiate a trusted approval path for 
 
 | Permission | Allows | In built-in profiles |
 | --- | --- | --- |
-| `inbox.read` | Inspect submissions and counts | Read-only, knowledge editor |
-| `queue.read` | Inspect jobs, attempts, checkpoints and plans | Read-only, knowledge editor |
-| `monitor.read` | Check whether the owner's monitor runs | Read-only, knowledge editor |
-| `providers.runtime.read` | Inspect cached provider cooldowns and failures | Read-only, knowledge editor |
+| `inbox.read` | Inspect submissions and counts | Read-only, knowledge editor, knowledge worker |
+| `queue.read` | Inspect jobs, attempts, checkpoints and plans | Read-only, knowledge editor, knowledge worker |
+| `monitor.read` | Check whether the owner's monitor runs | Read-only, knowledge editor, knowledge worker |
+| `providers.runtime.read` | Inspect cached provider cooldowns and failures | Read-only, knowledge editor, knowledge worker |
 | `resources.inspect` | Measure available memory, disk and configured GPU memory | No |
-| `inbox.submit` | Register a submission and queue its job | No |
+| `inbox.submit` | Register a submission and queue its job | Knowledge worker |
 | `queue.prioritize`, `queue.pause`, `queue.resume`, `queue.cancel`, `queue.retry` | Make that one change to one job | No |
 | `queue.reprocess`, `queue.reassess` | Queue that work for an existing source, together with `inbox.submit` | No |
 

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/NabeelFK/agent-knowledge-base/discussions
+    about: Ask for help or discuss workflows.
+  - name: Private security reports
+    url: https://github.com/NabeelFK/agent-knowledge-base/security/advisories/new
+    about: Report vulnerabilities privately.

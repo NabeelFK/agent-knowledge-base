@@ -29,6 +29,7 @@ public partial class SetupWindow
 
     private static string RequestFeedback(SetupRequestException error) => error.Code switch
     {
+        "telegram_discovery_required" => "Go back and find your account again before saving recovery.",
         "telegram_passphrase_weak" => "Use a recovery passphrase of at least 12 characters.",
         "telegram_rate_limited" => "Telegram requested a pause. Try again later.",
         "telegram_token_invalid" or "telegram_unauthorized" => "Check the bot token in BotFather.",

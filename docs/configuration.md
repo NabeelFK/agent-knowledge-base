@@ -42,7 +42,7 @@ akb config topics replace "Education" "Photography" "Copywriting"
 akb config topics reset
 ```
 
-The scope accepts 1 to 20 topics in the user's own words, with up to 100 characters each. AKB trims surrounding whitespace, matches duplicates and removals case-insensitively, and keeps the first spelling and original order. Removing the last topic is invalid. Reset restores the built-in topics. A scope change affects future classification and explicit reprocessing. It leaves existing knowledge, original sources, evidence, acquired resources and manual relevance decisions in place.
+Knowledge interests (`intelligence.scope`) and categories (`intelligence.categories`) each accept 1 to 50 entries, with up to 100 characters per entry. Short labels leave more room for source evidence in the model's context window. AKB trims surrounding whitespace, matches duplicates and removals case-insensitively, and keeps the first spelling and original order. Removing the last topic is invalid. Reset restores the built-in topics. A scope change affects future classification and explicit reprocessing. It leaves existing knowledge, original sources, evidence, acquired resources and manual relevance decisions in place.
 
 Set `intelligence.categories` to the category labels for newly extracted knowledge. For example, use `categories = ["Field notes", "Methods", "References"]` under `[intelligence]` in the TOML file. Categories organize records. The scope controls relevance. Use `search.scope` to choose whether searches respect current relevance or include every completed record. [Search guide](search.md#search)
 
@@ -63,6 +63,8 @@ Writes target a regular local file in an existing directory. AKB refuses links, 
 An actual write uses a directory-local lock, checks the file again and publishes a flushed same-directory staging file. An existing file is atomically replaced. Saving an identical assignment leaves the file untouched. A concurrent edit detected after preview requires a fresh preview. If an interrupted process leaves a `.akb-config-*.tmp` file, the complete configuration is still the selected TOML file. Remove the staging file only after confirming no configuration writer is active.
 
 ## Workspace and tools
+
+Windows Setup can reuse [existing processing tools and models](installation.md#reusing-an-existing-setup). Reopen **Media tools** or run `akb setup --only models` to check local resources. For optional semantic indexing, reopen **Search preferences** or use `akb setup --only relevance`. These settings are independent of the provider used to write notes.
 
 - `[media].frame_rate` accepts 0.01 to 10 frames per second. The default is 1 and frames retain the decoded video dimensions.
 - `[media].pace_seconds` accepts 2 to 300 seconds between downloader operations. The default is 3.

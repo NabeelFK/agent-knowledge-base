@@ -25,6 +25,8 @@ public partial class SetupWindow : Window
     private bool editingReview;
     private JsonElement preview;
     private JsonElement discovery;
+    private JsonElement embeddings;
+    private JsonElement mediaCandidates;
     private string? discoveryInputs;
     private JsonElement locations;
     private JsonElement[] routes = [];
@@ -99,6 +101,7 @@ public partial class SetupWindow : Window
         aiIssues.Clear();
         reviewTab = 0;
         discovery = default;
+        embeddings = mediaCandidates = default;
         discoveryInputs = null;
         locations = default;
         routes = [];
@@ -136,11 +139,15 @@ public partial class SetupWindow : Window
         else
         {
             var id = Text(sections[index], "id");
+            if (id == "relevance" && Value("search.semantic").ValueKind == JsonValueKind.True)
+                await FindEmbeddings();
             if (id is "paths" or "capture" or "storage")
                 locations = await client!.CallAsync("locations", ("draft", draft));
             if (id is "models" or "storage" or "permissions" ||
                 id == "intelligence" && Current("mode") != "offline")
                 await LoadDiscovery();
+            if (id == "models")
+                mediaCandidates = await client!.CallAsync("media_candidates", ("draft", MediaInputs()));
             if (id == "intelligence")
             {
                 async Task<JsonElement[]> ReadRoutes() =>
@@ -161,7 +168,7 @@ public partial class SetupWindow : Window
 
     private async Task<bool> ValidatePage(string? section)
     {
-        var issues = (await client!.CallAsync("validate", ("draft", draft), ("section", section)))
+        var issues = (await client!.CallAsync("validate", ("draft", draft), ("section", section), ("prerequisites", true)))
             .EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!);
         foreach (var (key, error) in localErrors)
             if (section is null || fieldControls.ContainsKey(key))
@@ -292,7 +299,13 @@ public partial class SetupWindow : Window
         var key = Text(field, "key");
         var label = Text(field, "label");
         var kind = Text(field, "kind");
-        var required = kind == "number" || key is "paths.workspace" or "agent_project" or "ollama.endpoint" ||
+        var required = kind == "number" || key is "paths.workspace" or "ollama.endpoint" or "search.embedding_model" ||
+            key == "agent_project" && Strings(Value("agent_clients")).Length > 0 ||
+            key == "whisper.sha256" && Current("whisper.model").Length > 0 && Path.GetFileName(Current("whisper.model")) != "ggml-small.en.bin" ||
+            key.StartsWith("tools.") && (Value("media.automatic_download").ValueKind == JsonValueKind.True ||
+                key != "tools.yt_dlp" && (Value("ocr.enabled").ValueKind == JsonValueKind.True || Current("whisper.model").Length > 0)) ||
+            key == "ocr.python" && !discovery.GetProperty("environment").GetProperty("ocr").GetProperty("paddle_available").GetBoolean() ||
+            (key is "ocr.detection_dir" or "ocr.recognition_dir") && !discovery.GetProperty("environment").GetProperty("ocr").GetProperty("models_available").GetBoolean() ||
             key == "paths.vault" && Current("vault_mode") == "existing";
         if (key is "capture.directory" or "telegram.user_id")
             label += " (optional)";
@@ -309,7 +322,23 @@ public partial class SetupWindow : Window
             target = check;
             row.Children.Add(check);
             readFields.Add(() => Remember(key, check.IsChecked == true));
-            if (key is "ocr.enabled" or "telegram.enabled" or "providers.allow_unattended_external" or "providers.allow_external_images" or "providers.allow_external_reassessment" or "intelligence.vision")
+            if (key is "search.semantic" or "ocr.enabled")
+            {
+                // Run after the visible children have collected their final values.
+                check.Unchecked += (_, _) => readFields.Add(() =>
+                {
+                    var hidden = key == "search.semantic"
+                        ? new[] { "search.embedding_model", "search.gpu", "search.dimensions" }
+                        : new[] { "ocr.device", "ocr.python", "ocr.detection_dir", "ocr.recognition_dir" };
+                    foreach (var child in hidden)
+                    {
+                        draft.Remove(child);
+                        localErrors.Remove(child);
+                        invalidText.Remove(child);
+                    }
+                });
+            }
+            if (key is "search.semantic" or "ocr.enabled" or "telegram.enabled" or "providers.allow_unattended_external" or "providers.allow_external_images" or "providers.allow_external_reassessment" or "intelligence.vision")
                 check.Click += async (_, _) => await Execute(() => Navigate(shown));
         }
         else if (kind == "choice")
@@ -399,7 +428,7 @@ public partial class SetupWindow : Window
         AutomationProperties.SetName(target, required ? $"{label}, required" : label);
         RegisterField(key, target, row);
         var help = Text(field, "help");
-        if (help.Length > 0 && key is not ("telegram.enabled" or "capture.directory"))
+        if (help.Length > 0 && key is not ("telegram.enabled" or "capture.directory" or "search.semantic"))
             AddHelper(row, help);
     }
 
@@ -448,9 +477,23 @@ public partial class SetupWindow : Window
         {
             var attention = Card(Page, "Needs attention");
             foreach (var action in pending)
-                AddHelper(attention, $"{action}. Reopen the relevant settings to retry.");
+                AddHelper(attention, result.GetProperty("action_errors").TryGetProperty(action, out var detail)
+                    ? $"{action}. {detail.GetString()}" : $"{action}. Reopen the relevant settings to retry.");
         }
 
+        if (result.GetProperty("semantic_enabled").GetBoolean())
+        {
+            var search = Card(Page, "Search index");
+            AddHelper(search, "Semantic search finds notes by meaning, even when the words differ.\n" +
+                "Build the index after adding knowledge notes or changing your embedding settings.");
+            ActionButton(search, "Build search index", () => _ = Execute(async () =>
+            {
+                Status.Text = "Indexing existing notes locally…";
+                var code = await RunChild(python, ["-m", "akb", "--config", config, "index", "embed"]);
+                Status.Text = code == 0 ? "Search index updated." :
+                    "Could not finish indexing. Add processed notes, check Ollama and retry. Word search remains available.";
+            }));
+        }
         var ready = Card(Page, "Next steps");
         var launch = new WrapPanel();
         ready.Children.Add(launch);
@@ -458,11 +501,7 @@ public partial class SetupWindow : Window
             new ImportWindow(python, config) { Owner = this }.ShowDialog());
         ActionButton(launch, "Open AKB Tray", () => _ = Execute(() =>
         {
-            var tray = Path.Combine(Path.GetDirectoryName(python)!, "pythonw.exe");
-            var start = new ProcessStartInfo(tray) { UseShellExecute = false, CreateNoWindow = true };
-            foreach (var argument in new[] { "-m", "akb", "--config", config, "tray" })
-                start.ArgumentList.Add(argument);
-            Process.Start(start)?.Dispose();
+            LaunchTray();
             Status.Text = "Look for the AKB icon in the system tray.";
             return Task.CompletedTask;
         }));
@@ -557,10 +596,28 @@ public partial class SetupWindow : Window
         credentialCard.Children.Add(buttons);
     }
 
+    private void CompleteSave(JsonElement result, Action launchTray)
+    {
+        Finish(result);
+        if (result.GetProperty("initial_setup").GetBoolean())
+            launchTray();
+    }
+
+    private void LaunchTray()
+    {
+        var tray = Path.Combine(Path.GetDirectoryName(python)!, "pythonw.exe");
+        var start = new ProcessStartInfo(tray) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { "-m", "akb", "--config", config, "tray" })
+            start.ArgumentList.Add(argument);
+        Process.Start(start)?.Dispose();
+    }
+
     private async void NextClicked(object sender, RoutedEventArgs e) => await Execute(async () =>
     {
         if (shown == sections.Length)
-            Finish(await client!.CallAsync("apply"));
+        {
+            CompleteSave(await client!.CallAsync("apply"), LaunchTray);
+        }
         else
         {
             foreach (var read in readFields) read();

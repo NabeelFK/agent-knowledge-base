@@ -1,5 +1,11 @@
 # Security and privacy
 
+## Windows release
+
+The v0.1.0 installer is unsigned. Use the official GitHub Release and compare the SHA-256 digest before running it. A security product flagged behavior during setup of an earlier build. Subsequent installation, upgrade, pairing and media processing succeeded. The cause remains unresolved. If protection blocks AKB, stop and keep protection enabled. Do not add exclusions. Report the version, digest and alert name privately.
+
+## Data and trust boundaries
+
 Place exports, the vault, and processing state in user-controlled storage. The SQLite database and artifacts contain private source data in plain text. Keep them in an access-controlled directory, and use encrypted storage or backups when needed. The workspace and the configured tool paths are local trust boundaries. Use executables from trusted distributors.
 
 Keep personal inputs outside the checkout. The ignore rules cover AKB's layout and common export, artifact, and credential names. Review staged files before publishing, especially when private files have custom names.
@@ -26,7 +32,7 @@ Keep the configuration file in a directory writable only by trusted users. AKB r
 
 Deleting a collection requires confirmation and leaves its sources, resources and evidence in place. A reassessment plan reads local metadata and stored evidence. Direct local reassessment sends bounded stored text to Ollama. The owner may authorize external reassessment separately. Agent reassessment uses local inference. Reassessment does not fetch media, and a model failure leaves the prior decision in place. [Reassessment](docs/knowledge.md#reassess-imported-sources) · [Provider authorization](docs/providers.md)
 
-Report vulnerabilities privately to the repository owner. Share the affected version, impact, and a minimal synthetic example. Remove private export contents, URLs, credentials, and vault paths from public issue reports.
+Use [GitHub private vulnerability reporting](https://github.com/NabeelFK/agent-knowledge-base/security/advisories/new) for security issues. If unavailable, ask the owner for a private channel without posting any details. Never disclose vulnerabilities, credentials or private data in public issues or discussions. Share the affected version, impact, and a minimal synthetic example. Remove private export contents, URLs, credentials, and vault paths from public issue reports.
 
 The agent gateway and local stdio MCP server deny unknown operations and requests with missing or invalid policy. They check permission combinations before dispatch, constrain approved file imports, and withhold `collections.delete` until a trusted approval workflow is verified.
 

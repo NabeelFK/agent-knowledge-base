@@ -12,7 +12,7 @@ from akb.paths import managed_child
 CATEGORY_FOLDERS = {
     "design": ("01 - Knowledge", "UI and UX"),
     "ai": ("01 - Knowledge", "AI Engineering"),
-    "development": ("01 - Knowledge",),
+    "development": ("01 - Knowledge", "Development"),
     "tools": ("06 - Resources", "Tools"),
     "other": ("01 - Knowledge",),
 }
@@ -231,34 +231,166 @@ def registry_sections(registry: list[dict]) -> list[str]:
     return parts
 
 
-def visual_sections(visuals: list[dict]) -> list[str]:
+def timestamp(seconds: float) -> str:
+    minutes, rest = divmod(seconds, 60)
+    return f"{int(minutes):02}:{rest:06.3f}".rstrip("0").rstrip(".")
+
+
+def evidence_index(root: Path | None, name: str) -> dict:
+    if root is None:
+        return {}
+    try:
+        raw = json.loads(managed_child(root, name).read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    rows = raw.get("text") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return {}
+    return {
+        row["id"]: row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+    }
+
+
+class Citations:
+    """Number sources on first use, keeping exact IDs in non-rendered comments."""
+
+    def __init__(self, index: dict):
+        self.index = index
+        self.numbers: dict[str, int] = {}
+
+    def __call__(self, *keys: str) -> str:
+        return "".join(
+            f"[^{self.numbers.setdefault(key, len(self.numbers) + 1)}]"
+            for key in dict.fromkeys(keys)
+        )
+
+    def statement(self, entry: dict) -> str:
+        for key, frame in zip(
+            (key for key in entry.get("evidence", []) if key.startswith("visual-")),
+            entry.get("frames", []),
+        ):
+            self.index[key] = {"kind": "visual", "seconds": frame["seconds"]}
+        return self(*entry.get("evidence", []))
+
+    def definitions(self) -> list[str]:
+        rows = []
+        for key, number in self.numbers.items():
+            item = self.index.get(key, {})
+            label = {
+                "caption": "Source caption",
+                "transcript": "Transcript",
+                "speech_group": "Spoken passage",
+                "ocr": "On-screen text (verify)",
+                "visual": "Visual observation (unverified)",
+            }.get(item.get("kind") or key.split("-")[0], "Source excerpt")
+            if isinstance(seconds := item.get("seconds"), (int, float)):
+                label += f" at {timestamp(seconds)}"
+            elif key.rpartition("-")[2].isdigit():
+                label += " " + key.rpartition("-")[2]
+            if item.get("kind") == "ocr" and item.get("raw"):
+                label += " (" + markdown(shorten(item["raw"])) + ")"
+            suffix = f" <!-- {key} -->" if re.fullmatch(r"[\w.-]+", key) and "--" not in key else ""
+            rows.append(f"[^{number}]: {label}{suffix}")
+        return rows
+
+
+# Name visible elements only. A repeated label across frames cannot establish motion.
+ELEMENT = re.compile(
+    r"\b(toggle|button|slider|switch|menu|dialog|navigation|search|skeleton|"
+    r"chart|diagram|layout|grid|form|table|toolbar|panel|modal|card|sidebar|"
+    r"terminal|editor|code|function|query|dashboard|timeline|icon)s?\b",
+    re.I,
+)
+
+
+def element_label(element: str, text: str) -> str:
+    """Use adjacent words only when they occur together in this frame."""
+    related = {
+        "skeleton": ("handoff", "skeleton handoff"),
+        "card": ("image", "card and image layout"),
+        "icon": ("button", "button icon placement"),
+        "menu": ("menu", "menu layout"),
+    }
+    if element in related:
+        other, label = related[element]
+        if re.search(rf"\b{other}s?\b", text, re.I):
+            return label
+    match = re.search(
+        rf"\b(?:(?:magnetic|toggle|search|loading|navigation|context|action|radio|"
+        rf"dropdown|primary|secondary|squash)\s+)?{element}s?"
+        rf"(?:\s+(?:handoff|field|switch|bar|state|expansion|squash|panel|layout))?\b",
+        text,
+        re.I,
+    )
+    return match[0].lower() if match else element
+
+
+READING_CUES = {
+    "toggle": "Use the track as a reference when checking the shape and position of the toggle.",
+    "button": "Check the space around the button to see where it could move without covering nearby controls.",
+    "skeleton": "Compare placeholder and content dimensions to check for possible layout shifts.",
+    "card": "Check the spacing inside the card to see which elements read as a group.",
+    "menu": "Compare the spacing of menu items to check whether the choices are easy to distinguish.",
+    "icon": "Use the edges of the control to check the alignment of its icon.",
+}
+
+
+def visual_sections(visuals: list[dict], observations: list[dict], cite: Citations) -> list[str]:
     if not visuals:
         return []
     parts = [
         "",
         "## Visual references",
         "",
-        "Still frames from the source. Each one shows a single moment, not timing or motion.",
+        "These stills were selected automatically. Each shows a single moment, not timing or motion. "
+        "Use the headings as viewing cues and verify the readings against each image.",
     ]
-    ordered = [item for item in visuals if item["sequence"] is None]
-    sequence = sorted(
-        (item for item in visuals if item["sequence"] is not None),
-        key=lambda item: item["seconds"],
-    )
-    for heading, items in ((None, ordered), ("### Interaction sequence", sequence)):
-        if items and heading:
-            parts.extend(["", heading, "", "These frames are in chronological order."])
-        for item in items:
-            state = "verified by you" if item["review"] == "verified" else "selected automatically"
-            parts.extend(
-                [
-                    "",
-                    item["embed"],
-                    "",
-                    f"{item['seconds']:g}s · {', '.join(item['reasons'])} · {state} · "
-                    f"{item['frame_id']} · \x60{item['id']}\x60",
-                ]
+    seen = set()
+    for item in sorted(visuals, key=lambda row: row["seconds"]):
+        frame = item["frame_id"]
+        readings = []
+        for key in item.get("evidence_ids", []):
+            row = cite.index.get(key, {})
+            if row.get("frame_id") == frame and row.get("kind") == "ocr":
+                words = " ".join(str(row.get("raw", "")).split())
+                if 4 <= len(words) <= 72 and len(re.findall(r"[^\W\d_]", words)) >= 4:
+                    readings.append((words, key))
+        observations_here = [o["text"] for o in observations if o.get("frame_id") == frame]
+        labels = {}
+        for words, key in readings + [(text, "") for text in observations_here]:
+            for match in ELEMENT.finditer(words):
+                labels.setdefault(match[1].lower(), (words, key))
+        fresh = [label for label in labels if label not in seen]
+        if labels:
+            element = (fresh or list(labels))[0]
+            seen.add(element)
+            words, key = labels[element]
+            title = element_label(element, words).capitalize()
+            cue = READING_CUES.get(element, "Check its placement in the surrounding layout.")
+            if key:
+                detail = cue + cite(key)
+            else:
+                detail = f"Unverified visual detail. {cue}"
+        elif readings:
+            words, key = readings[0]
+            title = shorten(words)
+            detail = "Use the still to check the wording and context of the on-screen text." + cite(
+                key
             )
+        else:
+            title = "Source still"
+            detail = "No reliable label was available. Check the image before using it."
+        state = "Verified by you." if item["review"] == "verified" else ""
+        parts.extend(
+            [
+                "",
+                f"### {markdown(title)} ({timestamp(item['seconds'])})",
+                "",
+                item["embed"],
+                "",
+                f"{detail} {state}".strip(),
+            ]
+        )
     return parts
 
 
@@ -291,7 +423,8 @@ def render(
         "source_id": key,
         "evidence": record["evidence"],
     }
-    parts = [f"# {markdown(title)}"]
+    cite = Citations(evidence_index(evidence_root, record["evidence"]))
+    parts: list[str] = []
     if status in {"irrelevant", "needs_review"} and decision:
         wording = "irrelevant" if status == "irrelevant" else "for review"
         parts.extend(
@@ -307,23 +440,23 @@ def render(
     inferred = not imported or record.get("extraction") == "inference"
     written = record["knowledge"].get("synthesis") if inferred else None
     if written:
-        parts.extend(synthesis_sections(written))
-        parts.extend(artifact_sections(record))
+        parts.extend(synthesis_sections(written, cite))
+        parts.extend(artifact_sections(record, cite))
     elif inferred:
-        parts.extend(knowledge_sections(record))
-    parts.extend(visual_sections(visuals or []))
+        parts.extend(knowledge_sections(record, cite))
+    parts.extend(visual_sections(visuals or [], record.get("visual_observations", []), cite))
     parts.extend(
         registry_sections(registry)
         if registry is not None
-        else resource_sections(record["knowledge"])
+        else resource_sections(record["knowledge"], cite)
     )
     if written:
-        quotes = statement_sections(record, SUPPORT_HEADERS, level=3)
+        quotes = statement_sections(record, SUPPORT_HEADERS, cite, level=3)
         if quotes:
             parts.extend(
                 ["", "## Supporting evidence", "", "Exact excerpts from the source.", *quotes]
             )
-    parts.extend(review_sections(record))
+    parts.extend(review_sections(record, cite, visuals or []))
     parts.extend(["", "## Source evidence", ""])
     if evidence_root is not None:
         for name, label in (
@@ -334,26 +467,19 @@ def render(
             parts.append(f"- [{label}]({target.resolve().as_uri()})")
     else:
         parts.append(f"- Evidence file: {markdown(record['evidence'])}")
-    return meta, "\n".join(parts)
+    return meta, "\n".join([*parts, "", *cite.definitions()]).strip()
 
 
-def cited(entry: dict) -> str:
-    """Name the evidence behind a synthesized statement. Frames are marked as unverified."""
-    names = [key for key in entry.get("evidence", []) if not key.startswith("visual-")]
-    names += [f"frame at {item['seconds']:g}s, unverified" for item in entry.get("frames", [])]
-    return f" · {markdown(', '.join(names))}" if names else ""
-
-
-def synthesis_sections(written: dict) -> list[str]:
+def synthesis_sections(written: dict, cite: Citations) -> list[str]:
     parts: list[str] = []
     if overview := written.get("overview"):
-        parts.extend(["", "## Overview", "", markdown(overview["text"]) + cited(overview)])
+        parts.extend(["", "## Overview", "", markdown(overview["text"]) + cite.statement(overview)])
         if overview["basis"] == "inferred":
             parts.extend(["", "> [!note] AKB could not link this overview to specific evidence."])
     for field, heading in (("takeaways", "Key takeaways"), ("applications", "How to apply it")):
         if rows := written.get(field):
             parts.extend(["", f"## {heading}", ""])
-            parts.extend(f"- {markdown(entry['text'])}{cited(entry)}" for entry in rows)
+            parts.extend(f"- {markdown(entry['text'])}{cite.statement(entry)}" for entry in rows)
     if rows := written.get("suggestions"):
         parts.extend(
             [
@@ -368,7 +494,7 @@ def synthesis_sections(written: dict) -> list[str]:
     return parts
 
 
-def statement_sections(record: dict, headers: dict, level: int = 2) -> list[str]:
+def statement_sections(record: dict, headers: dict, cite: Citations, level: int = 2) -> list[str]:
     parts: list[str] = []
     knowledge = record["knowledge"]
     displayed: set[str] = set()
@@ -382,18 +508,18 @@ def statement_sections(record: dict, headers: dict, level: int = 2) -> list[str]
                 if context := item.get("context"):
                     # Lead with the sentence that a pronoun refers to.
                     wording = f"{context['display'].strip()} {wording}"
-                rows.append(f"- {markdown(wording)} · {markdown(item['evidence_id'])}")
+                rows.append(f"- {markdown(wording)}{cite(item['evidence_id'])}")
         if rows:
             heading = headers.get(field, "Source technical list")
             parts.extend(["", f"{'#' * level} {heading}", "", *rows])
     return parts
 
 
-def knowledge_sections(record: dict) -> list[str]:
-    return [*statement_sections(record, HEADERS), *artifact_sections(record)]
+def knowledge_sections(record: dict, cite: Citations) -> list[str]:
+    return [*statement_sections(record, HEADERS, cite), *artifact_sections(record, cite)]
 
 
-def artifact_sections(record: dict) -> list[str]:
+def artifact_sections(record: dict, cite: Citations) -> list[str]:
     parts: list[str] = []
     knowledge = record["knowledge"]
     for field, heading in (("prompts", "Exact prompts"), ("code", "Code and commands")):
@@ -401,9 +527,7 @@ def artifact_sections(record: dict) -> list[str]:
         if items:
             parts.extend(["", f"## {heading}", ""])
             for item in items:
-                parts.extend(
-                    [fence(item["quote"]), f"Evidence: {markdown(item['evidence_id'])}", ""]
-                )
+                parts.extend([fence(item["quote"]), f"Source{cite(item['evidence_id'])}", ""])
 
     reviewable_code = [
         item
@@ -424,7 +548,7 @@ def artifact_sections(record: dict) -> list[str]:
             parts.extend(
                 [
                     fence(item["text"]),
-                    f"Evidence: {markdown(item['references'][0]['evidence_id'])}",
+                    f"Source{cite(item['references'][0]['evidence_id'])}",
                     "",
                 ]
             )
@@ -433,7 +557,7 @@ def artifact_sections(record: dict) -> list[str]:
     return parts
 
 
-def resource_sections(knowledge: dict) -> list[str]:
+def resource_sections(knowledge: dict, cite: Citations) -> list[str]:
     parts: list[str] = []
     for visible, heading in ((True, "Tools and repositories"), (False, "Missing resources")):
         items = [
@@ -450,30 +574,38 @@ def resource_sections(knowledge: dict) -> list[str]:
                     if visible
                     else markdown(item["availability"].replace("_", " "))
                 )
-                + f" · {markdown(item['evidence_id'])}"
+                + f"{cite(item['evidence_id'])}"
                 for item in items
             )
     return parts
 
 
-def review_sections(record: dict) -> list[str]:
+def review_sections(record: dict, cite: Citations, visuals: list[dict]) -> list[str]:
     parts: list[str] = []
     knowledge = record["knowledge"]
     labels = knowledge.get("screen_text", [])
     if labels:
         parts.extend(["", "## On-screen text to verify", ""])
         parts.extend(
-            f"- {markdown(item['display'])} · {markdown(item['evidence_id'])}"
-            for item in labels[:10]
+            f"- {markdown(item['display'])}{cite(item['evidence_id'])}" for item in labels[:10]
         )
-    observations = record.get("visual_observations", [])
+    shown = {item["frame_id"] for item in visuals}
+    observations = [
+        item for item in record.get("visual_observations", []) if item.get("frame_id") not in shown
+    ]
     if observations:
         parts.extend(["", "## Visual observations to verify", ""])
         parts.extend(f"- {item['seconds']:g}s · {markdown(item['text'])}" for item in observations)
     if record.get("review_flags") or record.get("spelling_conflicts"):
         parts.extend(["", "## Review", ""])
+        reasons = {
+            "ocr_frame_sample_limited": "Only a sample of frames was checked for text.",
+            "unlinked_resource_omitted": "A resource was omitted because it had no link.",
+            "visual_observations_need_review": "Check visual observations against the source.",
+        }
         parts.extend(
-            f"- {markdown(flag.replace('_', ' '))}" for flag in record.get("review_flags", [])
+            f"- {reasons.get(flag) or markdown(flag.replace('_', ' '))}"
+            for flag in record.get("review_flags", [])
         )
         for item in record.get("spelling_conflicts", []):
             parts.append(

@@ -31,6 +31,34 @@ class OnboardingTests(unittest.TestCase):
         self.config = self.root / "akb.toml"
         self.workspace = self.root / "workspace"
 
+    def test_first_save_starts_only_registered_automatic_monitor(self):
+        for schedule in ("manual", "demand", "login", "failed"):
+            with (
+                self.subTest(schedule=schedule),
+                patch("akb.service.install_service") as install,
+                patch("akb.service.start_service") as start,
+                patch("akb.service.service_status", return_value={"installed": False}),
+            ):
+                path = self.root / f"{schedule}.toml"
+                session = SetupSession(path)
+                if schedule == "failed":
+                    install.side_effect = OSError("registration failed")
+                draft = {
+                    "paths.workspace": str(self.workspace),
+                    "mode": "offline",
+                    "processing_schedule": "login" if schedule == "failed" else schedule,
+                }
+                session.preview(draft)
+                start.assert_not_called()
+                start.side_effect = lambda *_: self.assertTrue(path.is_file())
+                result = session.apply()
+                self.assertTrue(result["initial_setup"])
+                self.assertEqual(start.call_count, int(schedule == "login"))
+                session = SetupSession(path)
+                session.preview(draft)
+                self.assertFalse(session.apply()["initial_setup"])
+                self.assertEqual(start.call_count, int(schedule == "login"))
+
     def test_preview_and_cancel_do_not_create_workspace_or_config(self):
         session = SetupSession(self.config)
         self.assertFalse(session.describe()["existing"])
@@ -114,12 +142,35 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(session.validate_sections(draft, "paths"), {})
         self.assertIsNone(session.prepared)
         self.assertFalse(self.config.exists())
-        self.assertEqual(
-            session.validate_sections(
-                {"intelligence.scope": [f"Topic {i}" for i in range(21)]}, "topics"
-            ).keys(),
-            {"intelligence.scope"},
+
+    def test_topic_limits_and_reopening_existing_setup(self):
+        entries = [f"{i:03}" + "x" * 97 for i in range(50)]
+        self.config.write_text(
+            f'[intelligence]\nscope = {json.dumps(entries[:20])}\ncategories = ["Original"]\n',
+            encoding="utf-8",
         )
+        session = SetupSession(self.config)
+        description = session.describe()
+        self.assertEqual(description["topic_limits"]["max_items"], 50)
+        self.assertEqual(description["topic_limits"]["max_item_length"], 100)
+        self.assertEqual(description["values"]["intelligence.scope"], entries[:20])
+        self.assertEqual(description["values"]["intelligence.categories"], ["Original"])
+        draft = {"intelligence.scope": entries, "intelligence.categories": entries[::-1]}
+        self.assertEqual(session.validate_sections(draft, "topics"), {})
+        for key in draft:
+            for invalid in (entries + ["Extra"], ["x" * 101]):
+                with self.subTest(key=key, count=len(invalid)):
+                    bad = {**draft, key: invalid}
+                    issues = session.validate_sections(bad, "topics")
+                    self.assertEqual(set(issues), {key})
+                    self.assertIn("1 to 50", issues[key])
+                    with self.assertRaises(RequestError):
+                        session.preview(bad)
+        session.preview({**draft, "paths.workspace": str(self.workspace)})
+        self.assertTrue(session.apply()["saved"])
+        values = SetupSession(self.config).describe()["values"]
+        for key, expected in draft.items():
+            self.assertEqual(values[key], expected)
 
     def test_resource_suggestion_ignores_an_invalid_retention_draft(self):
         session = SetupSession(self.config)

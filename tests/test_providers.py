@@ -41,6 +41,7 @@ from akb.intelligence.providers import (
     check_model_capabilities,
     discover_models,
     intelligence_mode,
+    model_for_provider,
     provider_readiness,
     resolve_spec,
 )
@@ -284,6 +285,32 @@ class MockedCLIProviderTests(unittest.TestCase):
             self.assertEqual(provider.last_usage.input_tokens, 42)
             self.assertEqual(provider.last_provenance["provider"], "claude-cli")
             self.assertEqual(provider.last_provenance["locality"], "external")
+
+    def test_bounded_claude_denials_and_redaction(self):
+        with tempfile.TemporaryDirectory() as td, patch("shutil.which", return_value="claude"):
+            cfg = _make_config(Path(td), allow_external=True, allowed_external=("claude-cli",))
+            provider = ClaudeCLIProvider(cfg)
+            provider.bounded_dispatch = True
+            for code, output, error, expected in [
+                (1, "", "You've hit your weekly limit \u00b7 resets Friday", "quota_exhausted"),
+                (1, '{"type":"assistant","error":"rate_limit"}', "", "quota_exhausted"),
+                (1, '{"error":{"code":"subscription_limit"}}', "", "quota_exhausted"),
+                (0, '{"is_error":true,"error_category":"rate_limit"}', "", "quota_exhausted"),
+                (1, '{"type":"system","error":"rate_limit"}', "", "ambiguous_transport"),
+                (1, "", "private prompt about quota", "ambiguous_transport"),
+                (1, "", "", "ambiguous_transport"),
+            ]:
+                with (
+                    self.subTest(output=output),
+                    patch(
+                        "akb.intelligence.providers._run_bounded_subprocess",
+                        return_value=(code, output, error),
+                    ),
+                    self.assertRaises(ProviderError) as caught,
+                ):
+                    provider.chat("sys", {}, topic_schema(("UI and UX",)))
+                self.assertEqual(caught.exception.code, expected)
+                self.assertNotIn("private", str(caught.exception))
 
     def test_claude_cli_error_normalization(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1709,6 +1736,48 @@ class HybridRoutingAndFallbackTests(unittest.TestCase):
             self.assertEqual(router.last_provenance["provider"], "ollama")
             self.assertEqual(router.last_provenance["fallback_from"], "claude-cli")
             self.assertEqual(len(router.provenance_history), 1)
+
+            with (
+                patch("shutil.which", return_value="claude"),
+                patch(
+                    "akb.intelligence.providers._run_bounded_subprocess",
+                    return_value=(1, "", "You've hit your weekly limit"),
+                ) as dispatch,
+            ):
+                auth = WorkloadAuthorization(
+                    provider="claude-cli",
+                    model=model_for_provider(cfg, "claude-cli", operation="synthesis")
+                    or "(client-default)",
+                    operations=("synthesis",),
+                    evidence_categories=("caption",),
+                    source_ids=("example",),
+                    max_sources=1,
+                    max_requests=1,
+                    expires_at="2099-01-01T00:00:00+00:00",
+                    acknowledgement_token="",
+                )
+                router = ProviderRouter(cfg, ollama_client=fake_ollama, workload_authorization=auth)
+                router.chat("sys", {}, {"type": "object"}, source_id="example")
+                dispatch.assert_called_once()
+                self.assertEqual(fake_ollama.chat.call_count, 2)
+                self.assertEqual(router.last_provenance["fallback_from"], "claude-cli")
+                self.assertEqual(router._workload_requests_used, 1)
+                self.assertEqual(router._workload_failures_seen, 1)
+                for policy, stderr, expected in [
+                    ("none", "Weekly usage limit reached", "quota_exhausted"),
+                    ("local_only", "interrupted", "ambiguous_transport"),
+                ]:
+                    restricted = replace(cfg, providers=replace(cfg.providers, fallback=policy))
+                    router = ProviderRouter(
+                        restricted, ollama_client=fake_ollama, workload_authorization=auth
+                    )
+                    dispatch.return_value = (1, "", stderr)
+                    with self.assertRaises(ProviderError) as caught:
+                        router.chat("sys", {}, {"type": "object"}, source_id="example")
+                    self.assertEqual(caught.exception.code, expected)
+                    self.assertEqual(fake_ollama.chat.call_count, 2)
+                    self.assertEqual(router._workload_requests_used, 1)
+                    self.assertEqual(router._workload_failures_seen, 1)
 
     def test_no_silent_fallback_from_local_to_external_when_fallback_none_or_local_only(self):
         with tempfile.TemporaryDirectory() as td:

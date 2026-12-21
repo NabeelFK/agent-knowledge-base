@@ -17,9 +17,33 @@ public partial class SetupWindow
     private static string WinGetLinks => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links");
 
+    private Dictionary<string, object?> MediaInputs() => draft.Where(x => x.Key == "paths.workspace" ||
+        x.Key.StartsWith("tools.") || x.Key.StartsWith("whisper.") || x.Key.StartsWith("ocr."))
+        .ToDictionary(x => x.Key, x => x.Value);
+
     private void MediaPage()
     {
-        AddHelper(Page, "Install tools for the media features you use. You can save settings and finish media setup later.");
+        AddHelper(Page, "Only enabled features require their tools. Choose trusted files and check again after editing. A red * marks required settings.");
+        if (mediaCandidates.ValueKind == System.Text.Json.JsonValueKind.Array && mediaCandidates.GetArrayLength() > 0)
+        {
+            var found = Card(Page, "Reuse detected files");
+            AddHelper(found, "Review the paths before using them. Python suggestions are based on installed package files. Select a trusted environment to check it. GPU operation still depends on CUDA and drivers.");
+            foreach (var item in mediaCandidates.EnumerateArray())
+            {
+                var updates = item.GetProperty("updates").EnumerateObject().ToArray();
+                foreach (var entry in updates.Where(x => x.Name != "whisper.sha256"))
+                    PathValue(found, entry.Value.GetString()!, Text(item, "label"));
+                var enableOcr = updates.Any(x => x.Name == "ocr.python");
+                ActionButton(found, (enableOcr ? "Enable OCR with " : "Use ") + Text(item, "label"), () => _ = Execute(async () =>
+                {
+                    foreach (var read in readFields) read();
+                    readFields.Clear();
+                    foreach (var entry in updates) Remember(entry.Name, entry.Value.GetString());
+                    if (enableOcr) Remember("ocr.enabled", true);
+                    await Navigate(shown);
+                }));
+            }
+        }
         var environment = discovery.GetProperty("environment");
         var tools = environment.GetProperty("tools");
         var resolved = environment.GetProperty("resolved_tools");
@@ -83,18 +107,6 @@ public partial class SetupWindow
                 AddField(Field($"tools.{item.Key}"), area);
                 var choices = new WrapPanel();
                 area.Children.Add(choices);
-                if (item.Name == "FFprobe" && !detected && resolved.GetProperty("FFmpeg").GetString() is string ffmpeg)
-                {
-                    var companion = Path.Combine(Path.GetDirectoryName(ffmpeg)!, "ffprobe.exe");
-                    if (File.Exists(companion))
-                        ActionButton(choices, "Use FFprobe beside FFmpeg", () => _ = Execute(async () =>
-                        {
-                            foreach (var read in readFields) read();
-                            Remember("tools.ffprobe", companion);
-                            await LoadDiscovery(force: true);
-                            Render();
-                        }));
-                }
                 WebLink(choices, $"{item.Name} downloads", item.Guide);
             });
         }
@@ -140,6 +152,13 @@ public partial class SetupWindow
                 AddHelper(ocr, discovery.GetProperty("hardware").GetProperty("nvidia_gpus").GetArrayLength() == 0
                     ? "No NVIDIA GPU detected. Select CPU if this computer has no compatible GPU."
                     : "NVIDIA GPU detected. CUDA compatibility still needs to be checked in your OCR environment.");
+            if (worker.TryGetProperty("folders", out var folders))
+            {
+                PathValue(ocr, folders[0].GetString()!, "Detected text detection model");
+                PathValue(ocr, folders[1].GetString()!, "Detected recognition model");
+            }
+            if (Text(worker, "build") == "GPU" && discovery.GetProperty("hardware").GetProperty("nvidia_gpus").GetArrayLength() > 0)
+                AddHelper(ocr, "GPU PaddlePaddle and an NVIDIA device detected. Choose NVIDIA GPU above to request acceleration.");
             AddHelper(ocr, worker.GetProperty("models_available").GetBoolean()
                 ? "Both model folders found. The models have not been tested."
                 : "Setup required. Select both model folders to read on-screen text.");

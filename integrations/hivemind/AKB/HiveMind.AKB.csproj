@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
     <RootNamespace>HiveMind.AKB</RootNamespace>
     <AssemblyName>HiveMind.AKB</AssemblyName>
+    <DebugType>none</DebugType>
     <Version>0.1.0</Version>
     <!-- Required by HiveMind ABI v1 so dotnet publish emits HiveMind.AKB.deps.json. -->
     <EnableDynamicLoading>true</EnableDynamicLoading>

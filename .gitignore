@@ -163,3 +163,6 @@ installers/windows/**/obj/
 !src/akb/browser/icons/icon-32.png
 !src/akb/browser/icons/icon-48.png
 !src/akb/browser/icons/icon-128.png
+
+# Public GitHub issue routing
+!.github/ISSUE_TEMPLATE/config.yml

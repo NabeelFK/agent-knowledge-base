@@ -28,6 +28,7 @@ Built-in profiles:
 - `disabled`: Default when no policy exists. Denies all MCP requests.
 - `read-only`: Search, knowledge/source/evidence/visual/resource/collection inspection, statistics, processing status, and inspection of the inbox, queue, owner monitor and cached provider state.
 - `knowledge-editor`: `read-only` plus adding supplied text, registering resource URLs, updating resource metadata, creating/updating collections, and editing collection memberships.
+- `knowledge-worker` adds capture, manual relevance edits and scoped local processing to the editor profile. External AI and downloads still require separate grants and consent.
 - `custom`: Explicit grants managed with `akb permissions grant` / `revoke` (for example, `knowledge.import`, `config.read`, `config.write`, `reassessment.plan`, `reassessment.execute`, `intelligence.local`, `inbox.submit`, `queue.cancel`).
 
 See [Agent permissions](permissions.md) for full policy administration details.
@@ -159,6 +160,6 @@ Error categories separate the next step: `owner_action` (for example `reconcilia
 ## Troubleshooting
 
 - **`Optional MCP support is not installed`**: Install the `mcp` extra in the Python environment launching the server as shown above.
-- **`agent_disabled` or empty tool list**: Run `akb --config <file> permissions show --json` and enable a profile (`read-only`, `knowledge-editor`, or `custom`).
+- For **`agent_disabled` or an empty tool list**, run `akb --config <file> permissions show --json` and select an appropriate profile (`read-only`, `knowledge-editor`, `knowledge-worker` or `custom`).
 - **`invalid_policy` or `resource_outside_scope`**: Run `akb --config <file> permissions validate --json`. If the workspace directory moved, run `permissions reset --yes` and re-apply your profile and approved import paths.
 - **Protocol parse errors in a client**: Ensure the client invokes `akb-mcp` or `akb mcp` directly without shell wrappers that print banners to stdout.

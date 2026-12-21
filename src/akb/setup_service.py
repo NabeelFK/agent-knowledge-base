@@ -53,6 +53,33 @@ DOMAIN_PRESETS: tuple[tuple[str, str], ...] = (
     ("Education and research", "education and research"),
 )
 
+BROAD_INTERESTS = tuple(topic for _, topic in DOMAIN_PRESETS) + (
+    "science and nature",
+    "history",
+    "health and wellbeing",
+    "art and culture",
+    "food and cooking",
+    "travel",
+    "language and literature",
+    "sports",
+    "music",
+    "home and practical skills",
+    "society and politics",
+    "philosophy and psychology",
+)
+BROAD_CATEGORIES = (
+    "Technology",
+    "Science",
+    "Society",
+    "Arts",
+    "Business",
+    "Health",
+    "Education",
+    "Everyday life",
+    "Recreation",
+    "Other",
+)
+
 INTELLIGENCE_MODES = ("fully_local", "hybrid", "fully_external")
 PROCESSING_MODES = ("manual", "monitor", "login_service")
 RELEVANCE_PRESETS = ("skip_irrelevant", "review_uncertain", "all_completed")
@@ -305,8 +332,8 @@ def _check_optional_tool(command: str, flags: list[str], expected: str | None = 
 def detect_environment(config: Config) -> dict[str, Any]:
     """Detect local tools, models, optional extras, intelligence providers, and agent clients."""
     tools = {
-        "ffmpeg": _check_optional_tool(config.ffmpeg, ["-version"]),
-        "ffprobe": _check_optional_tool(config.ffprobe, ["-version"]),
+        "ffmpeg": _check_optional_tool(config.ffmpeg, ["-version"], "ffmpeg version"),
+        "ffprobe": _check_optional_tool(config.ffprobe, ["-version"], "ffprobe version"),
         "ffmpeg_whisper": _check_optional_tool(
             config.ffmpeg, ["-hide_banner", "-h", "filter=whisper"], "Filter whisper"
         ),

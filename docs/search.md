@@ -117,6 +117,12 @@ Each result says why it is related: the same resource, the same tags, the same w
 
 ## Search by meaning
 
+In Windows Setup, open **Search preferences** and turn on **Search by meaning**. An embedding model converts text into numbers that let AKB compare related ideas even when the words differ. It runs locally and does not generate answers. Word search stays available.
+
+Choose a detected embedding model or enter an installed Ollama model ID. Setup checks metadata for up to 24 local models, prioritizing the selected model and names containing “embed”. If none appear, start Ollama and check again. You can install a model separately if needed. Under **Embedding options**, choose GPU use and dimensions. Save and use **Build search index** on the completion screen once you have processed notes. Revisit the same section to change settings. Rebuild after changing the model or dimensions.
+
+In the terminal, use `akb setup --only relevance` and then `akb index embed`. In the line-by-line wizard, a blank model keeps existing settings and `off` disables semantic search.
+
 Semantic search starts disabled. It can find entries with a similar meaning, such as “animation” for “motion”. Keyword search works without a model.
 
 You need a running [local Ollama installation](installation.md#ollama-local-models-for-fully_local-or-hybrid-mode) and an embedding model. A text-generation model is unnecessary for search by meaning alone. AKB never downloads one. `qwen3-embedding:0.6b` (639 MB, Apache 2.0), `embeddinggemma` (622 MB, Gemma terms) and `nomic-embed-text` (274 MB, Apache 2.0) have built-in prompt wording. Other local embedding models receive plain text.

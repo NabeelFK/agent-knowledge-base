@@ -16,6 +16,8 @@ from akb.permissions import PROFILES as PERMISSION_PROFILES
 from akb.permissions import PolicyStore
 from akb.queries import add_json, emit
 from akb.setup_service import (
+    BROAD_CATEGORIES,
+    BROAD_INTERESTS,
     DOMAIN_PRESETS,
     INTELLIGENCE_MODES,
     PROFILES,
@@ -141,7 +143,7 @@ def add_setup_parser(commands) -> None:
     )
     setup.add_argument(
         "--agent-profile",
-        choices=("disabled", "read-only", "knowledge-editor", "inbox-capture"),
+        choices=("disabled", "read-only", "knowledge-editor", "inbox-capture", "knowledge-worker"),
         help="Optional local MCP agent permission preset",
     )
     setup.add_argument(
@@ -326,8 +328,17 @@ def run_wizard(
         output_fn(
             "Enter comma-separated numbers to replace your scope, or press Enter to keep current."
         )
+        output_fn(
+            "Enter broad for an editable mix of interests and categories across many subjects."
+        )
         raw_picks = _ask("Domains", "", input_fn=input_fn)
         chosen_topics: list[str] = []
+        if raw_picks.strip().lower() == "broad":
+            topics = _ask(
+                "Interests (comma-separated)", ", ".join(BROAD_INTERESTS), input_fn=input_fn
+            )
+            chosen_topics = [t.strip() for t in topics.split(",") if t.strip()]
+            updates["intelligence.categories"] = list(BROAD_CATEGORIES)
         if raw_picks:
             for part in raw_picks.split(","):
                 part = part.strip()
@@ -344,16 +355,16 @@ def run_wizard(
                     base.append(cleaned)
             chosen_topics = base
         if chosen_topics:
-            updates["intelligence.scope"] = chosen_topics[:20]
+            updates["intelligence.scope"] = chosen_topics
         if _ask_yes_no("Customize knowledge categories too?", False, input_fn=input_fn):
             cat_raw = _ask(
                 "Categories (comma-separated)",
-                ", ".join(current.intelligence.categories),
+                ", ".join(updates.get("intelligence.categories", current.intelligence.categories)),
                 input_fn=input_fn,
             )
             cats = [c.strip() for c in cat_raw.split(",") if c.strip()]
             if cats:
-                updates["intelligence.categories"] = cats[:20]
+                updates["intelligence.categories"] = cats
 
     # 4. Relevance filtering & search preferences
     if "relevance" in selected_sections:
@@ -370,6 +381,36 @@ def run_wizard(
         )
         if rel_choice != current.search.scope:
             updates["search.scope"] = rel_choice
+        output_fn(
+            "Optional search by meaning matches related wording. A local Ollama embedding model converts text to numbers instead of writing answers."
+        )
+        from akb.setup_discovery import embedding_models
+
+        models = embedding_models(current)
+        output_fn(
+            "Detected embedding models: "
+            + (
+                ", ".join(models)
+                if models
+                else "none verified. Start Ollama or install an embedding model separately."
+            )
+        )
+        model = _ask(
+            "Installed embedding model ID (blank keeps settings, off disables)",
+            "",
+            input_fn=input_fn,
+        )
+        if model.lower() == "off":
+            updates["search.semantic"] = False
+        elif model:
+            from akb.semantic import local_model
+
+            candidate = replace(
+                current, search=replace(current.search, semantic=True, embedding_model=model)
+            )
+            local_model(candidate, timeout=3)
+            updates.update({"search.semantic": True, "search.embedding_model": model})
+            next_steps.append("akb index embed  # index existing notes for search by meaning")
         if "intelligence.scope" in updates:
             apply_choice = _ask_choice(
                 "How should updated topic preferences apply to previously imported sources?",
@@ -544,9 +585,19 @@ def run_wizard(
             updates.setdefault(key, value)
 
     # 6. Local models & OCR (skipped when core-only or cloud-only)
-    if "models" in selected_sections and chosen_profile != "core":
+    if "models" in selected_sections and (only == "models" or chosen_profile != "core"):
         output_fn("")
         output_fn("Step: Local media, OCR, and model verification")
+        from akb.setup_discovery import media_candidates
+
+        accepted = set()
+        for suggestion in media_candidates(current, env):
+            if accepted.intersection(suggestion["updates"]):
+                continue
+            output_fn(suggestion["label"] + " - " + ", ".join(suggestion["updates"].values()))
+            if _ask_yes_no("Use these detected settings?", False, input_fn=input_fn):
+                updates.update(suggestion["updates"])
+                accepted.update(suggestion["updates"])
         if chosen_mode != "fully_external":
             output_fn(
                 f"Local Ollama model: {updates.get('ollama.model', current.ollama.model)} "
@@ -556,7 +607,7 @@ def run_wizard(
                 output_fn("Tip: Keep ollama.keep_alive = '0' so VRAM is freed for GPU OCR.")
         else:
             output_fn("Cloud mode selected: no local Ollama installation or local LLM is required.")
-        if not env["whisper"]["verified"]:
+        if not env["whisper"]["verified"] and "whisper.model" not in updates:
             output_fn(
                 "Whisper speech model is not yet verified. Download explicitly when ready via "
                 "'akb model download --yes' (~466 MiB) and verify with 'akb model verify'."
@@ -750,6 +801,11 @@ def run_wizard(
                 ("read-only", "Read-only knowledge retrieval"),
                 ("inbox-capture", "Read-only + delegated inbox/URL submission"),
                 ("knowledge-editor", "Read and knowledge write access"),
+                (
+                    "knowledge-worker",
+                    "Read, capture, organize and process locally. Grants "
+                    + ", ".join(sorted(PERMISSION_PROFILES["knowledge-worker"])),
+                ),
             ],
             1,
             input_fn=input_fn,
@@ -777,6 +833,15 @@ def run_wizard(
         if tray_notif != current.tray.notifications:
             updates["tray.notifications"] = tray_notif
         next_steps.append("akb tray  # optional system tray / menu bar status utility")
+
+    if "media.automatic_download" in updates or (
+        "models" in selected_sections and (only == "models" or chosen_profile != "core")
+    ):
+        from akb.onboarding import SetupSession
+
+        checks = SetupSession(config_file, overrides=overrides).prerequisites(updates, "models")
+        if checks:
+            raise RequestError(" ".join(checks.values()))
 
     # 13. Preview and confirm before writing
     preview = apply_setup_plan(

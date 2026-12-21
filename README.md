@@ -3,6 +3,10 @@
   <img alt="AKB. Agent Knowledge Base. A personal knowledge base for AI agents." src="assets/brand/akb-readme-header-light.svg">
 </picture>
 
+[![Checks](https://github.com/NabeelFK/agent-knowledge-base/actions/workflows/checks.yml/badge.svg)](https://github.com/NabeelFK/agent-knowledge-base/actions/workflows/checks.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[Download v0.1.0](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.0) | [Discussions](https://github.com/NabeelFK/agent-knowledge-base/discussions) | [Release notes](CHANGELOG.md)
+
 AKB gives you and your AI agents a searchable library of what you’ve saved. Import saved Instagram Reels and TikTok videos, capture new links from your phone or browser, and keep notes, prompts and files in the same workspace. AKB can transcribe supported videos, read text in frames, and turn that material into notes you can trace back to the source.
 
 [AI agent setup](#if-you-are-an-ai-agent) · [How it works](#how-it-works) · [Features](#features) · [Quick start](#quick-start)
@@ -33,7 +37,9 @@ AKB gives you and your AI agents a searchable library of what you’ve saved. Im
 
 ## Quick start
 
-Use Python 3.11 or newer with pip and venv. From an AKB checkout, run the installer and setup wizard for your platform.
+**Windows x64** users can download the [unsigned installer and checksums](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.0). It includes Python, the setup wizard, MCP and Telegram support. Read the [installation and security guidance](docs/installation.md#windows-x64-installer) before running it.
+
+For a source checkout, use Python 3.11 or newer with pip and venv. Run the setup script for your platform.
 
 **Windows PowerShell**
 
@@ -167,4 +173,4 @@ Open **Store → Install from folder…** in HiveMind and select the package dir
 
 ## Contributing and license
 
-See [contribution and verification guidelines](CONTRIBUTING.md), the [security policy](SECURITY.md), and the [roadmap](ROADMAP.md). License selection is pending.
+See [contribution and verification guidelines](CONTRIBUTING.md), the [security policy](SECURITY.md), and the [roadmap](ROADMAP.md). AKB is free and open source under the [MIT License](LICENSE). [Third-party components](THIRD_PARTY_NOTICES.md) retain their own licenses.

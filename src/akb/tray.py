@@ -17,6 +17,7 @@ from akb import tray_state
 from akb.config import Config, config_path, load_config
 from akb.credentials import claim_environment
 from akb.errors import AKBError
+from akb.paths import LockBusy, file_lock, managed_child
 from akb.queries import add_json, emit
 
 TRAY_INSTALL_HINT = (
@@ -62,6 +63,7 @@ def _status_icon(status: dict[str, Any]) -> Path:
     if (
         mon == "running"
         and blocked == 0
+        and not status["queue"].get("failed")
         and not ext_limited
         and tg_state not in {"cooldown", "error"}
     ):
@@ -515,7 +517,14 @@ def run_tray(
     if chosen == "auto":
         chosen = "windows" if sys.platform == "win32" else "pystray"
     if chosen == "windows":
-        return run_windows_tray(config_file, overrides=overrides)
+        path = config_path(config_file)
+        cfg = load_config(path if path.exists() else None, overrides=overrides)
+        cfg.workspace.mkdir(parents=True, exist_ok=True)
+        try:
+            with file_lock(managed_child(cfg.workspace, "tray.lock"), "Tray already running."):
+                return run_windows_tray(config_file, overrides=overrides)
+        except LockBusy:
+            return 0
     return run_pystray(config_file, overrides=overrides)
 
 

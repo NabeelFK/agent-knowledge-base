@@ -121,6 +121,14 @@ public partial class SetupWindow
                 break;
             case "topics":
                 AddHelper(Page, Text(section, "help"));
+                ActionButton(Page, "Use broad interests and categories", () =>
+                {
+                    if (MessageBox.Show(this, "Replace both lists with editable suggestions across science, culture, technology, health and daily life?",
+                        "Broad interests", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                    foreach (var item in description.GetProperty("broad_topics").EnumerateObject())
+                        Remember(item.Name, Strings(item.Value));
+                    Render();
+                });
                 AddField(Field("intelligence.scope"), Page);
                 Details(Page, "Customize knowledge categories", area => AddField(Field("intelligence.categories"), area), align: true);
                 break;
@@ -130,6 +138,7 @@ public partial class SetupWindow
                     ["effective"] = "Show completed knowledge that is currently relevant. Explicit filters still apply.",
                     ["completed"] = "Include completed knowledge even if it was marked irrelevant. Unfinished items stay out."
                 });
+                SemanticSearch();
                 break;
             case "intelligence":
                 AiPage();
@@ -236,6 +245,43 @@ public partial class SetupWindow
                 if (rerender) _ = Execute(() => Navigate(shown));
             };
         }
+    }
+
+    private async Task FindEmbeddings()
+    {
+        var inputs = draft.Where(x => x.Key is "ollama.endpoint" or "search.embedding_model")
+            .ToDictionary(x => x.Key, x => x.Value);
+        var errors = await client!.CallAsync("validate", ("draft", inputs));
+        foreach (var error in errors.EnumerateObject()) inputs.Remove(error.Name);
+        embeddings = await client!.CallAsync("embeddings", ("draft", inputs));
+    }
+
+    private void SemanticSearch()
+    {
+        var area = Card(Page, "Optional semantic search");
+        AddHelper(area, "Find related notes even when the words differ. An embedding model turns passages and questions into numbers for comparison. It does not write answers like a chat model.");
+        AddField(Field("search.semantic"), area);
+        if (Value("search.semantic").ValueKind != JsonValueKind.True) return;
+        AddHelper(area, "Requires local Ollama and an installed embedding model, even with cloud AI. AKB does not download models. Build the index after saving. Word search stays available.");
+        var names = embeddings.ValueKind == JsonValueKind.Array ? Strings(embeddings) : [];
+        if (names.Length == 0)
+            AddHelper(area, embeddings.ValueKind == JsonValueKind.Null ? "Start Ollama on this computer and check again." :
+                "No embedding model verified. Install one in Ollama or enter an existing model ID below.");
+        foreach (var name in names)
+            ActionButton(area, $"Use detected model {name}", () =>
+            {
+                foreach (var read in readFields) read();
+                Remember("search.embedding_model", name);
+                Render();
+            });
+        AddField(Field("search.embedding_model"), area);
+        AddHelper(area, "Required when enabled. Setup checks up to 24 local models. You can enter another installed ID manually.");
+        ActionButton(area, "Check installed embedding models", () => _ = Execute(() => Navigate(shown)));
+        Details(area, "Embedding options", options =>
+        {
+            AddField(Field("search.gpu"), options);
+            AddField(Field("search.dimensions"), options);
+        });
     }
 
     private void AiPage()
@@ -772,6 +818,12 @@ public partial class SetupWindow
         var count = Strings(original["agent_grants"]).Length;
         explanations[""] = count == 0 ? "Agents currently have no access." : $"Keep the {count} permissions already granted.";
         RadioCards("agent_policy", access, explanations, rerender: true);
+        if (Current("agent_policy") == "knowledge-worker")
+            Details(access, "Permissions in this preset", area =>
+            {
+                foreach (var grant in Strings(description.GetProperty("agent_presets").GetProperty("knowledge-worker")))
+                    AddHelper(area, grant + " — " + Text(description.GetProperty("permission_help"), grant));
+            });
         Details(access, "Individual permissions", area =>
         {
             AddHelper(area, "Choose exactly what agents can do. Download, processing and deletion safeguards still apply.");

@@ -713,7 +713,7 @@ def collect_media(
     try:
         media = timings.measure("media evidence", fetch)
     except ProcessingError as error:
-        if error.code not in {"access_unavailable", "video_missing"}:
+        if error.code not in {"access_unavailable", "download_auth_required", "video_missing"}:
             raise
         flags.add(error.code)
         media = None

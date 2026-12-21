@@ -209,13 +209,43 @@ def note_paths(vault: Path) -> dict[str, Path]:
     return found
 
 
+def category_key(name: str) -> str:
+    normalized = unicodedata.normalize("NFKC", name).casefold()
+    # Preserve meaningful language suffixes when comparing category names.
+    normalized = re.sub(r"(?<=\w)#", " sharp", normalized).replace("++", " plus plus")
+    words = re.findall(r"[^\W_]+", normalized)
+    return "".join(word for word in words if word != "and")
+
+
+def category_folder(vault: Path, category: str) -> tuple[str, ...]:
+    key = category_key(category)
+    if not key or key == "other":
+        return CATEGORY_FOLDERS["other"]
+    safe = note_name(re.sub(r"(?<=\w)#", " sharp", category))
+    default = CATEGORY_FOLDERS.get(key, ("01 - Knowledge", safe))
+    root = vault_folder(vault, default[0])
+    aliases = {key, category_key(default[-1])}
+    if root.is_dir():
+        matches = sorted(
+            entry.name
+            for entry in root.iterdir()
+            if not entry.name.startswith(".")
+            and not linked(entry)
+            and entry.is_dir()
+            and category_key(entry.name) in aliases
+        )
+        if matches:
+            return root.name, next((x for x in matches if x == category), matches[0])
+    return default
+
+
 def note_path(vault: Path, record: dict) -> Path:
     imported = record.get("imported") or {}
     kind = imported.get("type")
     if kind:
         parts = (TYPE_FOLDERS[kind],) if kind in TYPE_FOLDERS else (RESOURCES, "Tools")
     else:
-        parts = CATEGORY_FOLDERS.get(record["knowledge"]["category"], CATEGORY_FOLDERS["other"])
+        parts = category_folder(vault, record["knowledge"]["category"])
     folder = vault_folder(vault, *parts)
     base = note_name(record["title"])
     # The source_id property identifies the note, so its name only has to be free.

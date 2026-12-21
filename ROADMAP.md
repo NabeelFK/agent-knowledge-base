@@ -2,7 +2,7 @@
 
 Agent Knowledge Base turns saved posts and your own material into searchable knowledge. Use the command line, connect an agent through MCP, or write notes to an Obsidian vault.
 
-The first public release is v0.1.0. The release section includes work still awaiting implementation or verification. It does not set delivery dates.
+The first public release is v0.1.0.
 
 ## Available now
 
@@ -53,43 +53,12 @@ The first public release is v0.1.0. The release section includes work still awai
 - Permission-controlled inbox and queue tools for inspection, retries, reprocessing and other job changes. Explicit grants permit one scoped local job or one authorized video acquisition attempt. The owner controls external inference, ordinary batch processing and reconciliation
 - Owner-controlled client integration management (`akb agents`) for Claude Code, Codex, Gemini CLI, and Antigravity with shared workspace persistence
 
-## Planned for v0.1.0
+## Areas for future work
 
-**Semantic search**
-- Verify local semantic search alongside full-text search.
-- Verify the configured choice between effective relevance and all completed knowledge, including per-query overrides and collection and relevance filters across CLI and MCP. Existing decisions are preserved, and incomplete records are excluded from completed results.
-
-**Agent integration**
-- Trusted user approval workflows for destructive and high-impact operations, distinguishing verified human authorization from model-generated confirmation and keeping approval-dependent tools unavailable until verified per client
-- Expanded authorized agent management (bounded local processing on your explicit request, export ingestion, separately authorized media downloads, resource attachment and verification, visual review, retention planning, and index maintenance) with full permission, boundary, and approval controls
-
-**Knowledge that fits your interests**
-- Expanded collection views and organization in Obsidian
-- Clear handling of collection memberships whose records were removed through authorized cleanup
-- More evidence-aware relevance decisions and better duplicate detection
-
-**More sources**
-- Additional regional TikTok export verification and expanded source adapters as needed
-
-**Continuous capture**
-- Verify manually started and login-started background processing and check that stopping or removing the service preserves knowledge.
-- Continue testing experimental capture through an owner-controlled Telegram bot. Links go to the queue, and text and files stay on hold. Telegram keeps unread items for up to 24 hours. The bot starts disabled, and the developer rules questions remain open.
-- Verify sharing from iPhone, Android and desktop through Telegram. The iPhone Shortcut is an alternative to native sharing.
-- Capture from a desktop browser
-- A command that shows and, after your confirmation, removes what came from Telegram, without touching notes you edited or sources you also added in another way
-- Automatic download and local processing of the videos you capture, after you allow it once
-
-**Choice of intelligence provider**
-- Live verification of additional authenticated CLI providers as upstream inference-only isolation controls mature
-- External provider consent refinements alongside trusted user approvals
-
-**Setup and documentation**
-- A guided terminal wizard with keyboard navigation, dependency discovery and a review before saving
-- A per-user Windows installer with standalone graphical setup for new and existing configurations. Uninstall preserves the knowledge workspace and settings
-- Reuse of the CLI and TOML settings through the wizard and authorized agent operations
-- Core, CPU, NVIDIA GPU and custom installation profiles
-- Guides for Windows, macOS and Linux, plus example workflows
-- Verify the HiveMind integration and prepare its installable package. AKB's core remains usable without HiveMind
+- Additional regional export formats and source adapters.
+- Broader provider compatibility and desktop platform coverage.
+- More collection views and duplicate detection improvements.
+- Trusted approval workflows for additional agent operations.
 
 ## Not planned
 

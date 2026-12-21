@@ -16,6 +16,7 @@ Name "${PRODUCT}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Nabeel Furqan"
 VIProductVersion "${WINDOWS_VERSION}"
 VIAddVersionKey "ProductName" "AKB"
 VIAddVersionKey "FileDescription" "AKB Windows Installer"
@@ -103,10 +104,18 @@ Section "AKB"
   SetOutPath "$INSTDIR"
   ClearErrors
   ${If} ${FileExists} "$INSTDIR\payload\akb-install.marker"
-    Rename "$INSTDIR\payload" "$INSTDIR\previous"
-    ${If} ${Errors}
+    ; Capture GetLastError immediately, before cleanup can overwrite it.
+    System::Call 'kernel32::MoveFileW(w "$INSTDIR\payload", w "$INSTDIR\previous") i.r0 ?e'
+    Pop $1
+    ${If} $0 = 0
+      nsExec::ExecToStack /TIMEOUT=5000 '"$INSTDIR\incoming\runtime\python.exe" -I -B "$INSTDIR\incoming\lock_owners.py" "$INSTDIR\payload"'
+      Pop $2
+      Pop $3
+      ${If} $2 != 0
+        StrCpy $3 ""
+      ${EndIf}
       !insertmacro RemovePayload "$INSTDIR\incoming"
-      MessageBox MB_ICONSTOP "Close AKB Setup, the tray and any AKB monitor, then try again." /SD IDOK
+      MessageBox MB_ICONSTOP "Windows could not rename the installed AKB folder (error $1).$\r$\n$3$\r$\nClose AKB Setup and the tray, stop the monitor, and disconnect AKB MCP sessions in your coding apps. Then run this installer again. If this persists, check folder permissions." /SD IDOK
       Abort
     ${EndIf}
   ${EndIf}

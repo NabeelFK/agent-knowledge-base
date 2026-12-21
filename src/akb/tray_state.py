@@ -57,6 +57,7 @@ def _queue_summary(config: Config, snapshot: dict[str, Any] | None) -> dict[str,
     """Read aggregate queue counts read-only without mutating or migrating the database."""
     counts = {
         "queued": 0,
+        "deferred": 0,
         "running": 0,
         "paused": 0,
         "blocked": 0,
@@ -83,7 +84,9 @@ def _queue_summary(config: Config, snapshot: dict[str, Any] | None) -> dict[str,
     return {
         **counts,
         "active_stage": active_stage,
-        "pending": counts["queued"] + counts["retry_wait"] + counts["running"],
+        "pending": sum(
+            counts[k] for k in ("queued", "retry_wait", "running", "deferred", "paused")
+        ),
     }
 
 
@@ -142,7 +145,8 @@ def format_tooltip(status: dict[str, Any]) -> str:
     if ext.get("enabled"):
         ext_suffix = f" | Ext AI: {ext['requests_remaining_today']}/{ext['daily_request_limit']}"
     return (
-        f"AKB: {state_label} | Queue: {q['pending']} pending, {q['blocked']} blocked | "
+        f"AKB: {state_label} | Queue: {q['pending']} pending, {q['blocked']} blocked, "
+        f"{q.get('failed', 0)} failed | "
         f"Telegram: {tg['label']}{ext_suffix}"
     )
 
@@ -175,6 +179,14 @@ def menu_items(status: dict[str, Any]) -> list[dict[str, Any]]:
         f"Queue: {q['queued']} queued, {q['running']} running, "
         f"{q['blocked']} blocked, {q['completed']} done"
     )
+    for state, label in (
+        ("retry_wait", "waiting to retry"),
+        ("deferred", "deferred"),
+        ("paused", "paused"),
+        ("failed", "failed"),
+    ):
+        if q.get(state):
+            queue_text += f", {q[state]} {label}"
     items: list[dict[str, Any]] = [
         {"id": "status_monitor", "label": status_text, "enabled": False},
         {"id": "status_telegram", "label": f"Telegram: {tg['label']}", "enabled": False},

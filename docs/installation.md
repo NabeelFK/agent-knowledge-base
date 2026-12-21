@@ -2,6 +2,28 @@
 
 The core CLI can import and search offline without extra Python packages. For AI processing, choose local models, cloud models, or a mix of both.
 
+## Windows x64 installer
+
+Download `AKB-0.1.0-win-x64.exe` and `SHA256SUMS.txt` from the [official release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.0). In the download folder, compare the following output with the installer entry in the manifest.
+
+~~~powershell
+Get-FileHash -Algorithm SHA256 .\AKB-0.1.0-win-x64.exe
+~~~
+
+The installer is unsigned. A matching hash checks file integrity against the manifest. It cannot authenticate the publisher. Keep antivirus protection enabled. Stop on a mismatch or security alert and see the [security policy](../SECURITY.md).
+
+Run the installer as your normal Windows user. Open **AKB Setup** from Start. The installer includes Python and the desktop runtime. Media tools and models are separate. The bundled CLI is at `%LOCALAPPDATA%\Programs\AKB\payload\runtime\python.exe` under the default location. For example, in PowerShell use the same configuration as Setup.
+
+~~~powershell
+& "$env:LOCALAPPDATA\Programs\AKB\payload\runtime\python.exe" -m akb --config "$env:LOCALAPPDATA\AKB\config.toml" doctor
+~~~
+
+For an upgrade, stop the monitor, exit the tray and Setup, and disconnect AKB MCP servers in coding apps. Install in the existing directory. If the installer identifies a possible folder user, close that application normally and retry. Keep any reported Windows error code. Avoid deleting installation folders during a failed update.
+
+To uninstall, stop monitoring, remove login startup and disconnect agent integrations first. Use Windows **Settings > Apps > Installed apps > AKB > Uninstall**. Configuration, credentials, workspace and vault are separate from the installed files. Remove private data separately only if you intend to discard it.
+
+For Python installations, use the release wheel or a source checkout. AKB is not published on PyPI. Verify each download against the checksum manifest.
+
 ## Tested vs. unverified configurations
 
 | Configuration | Status | Notes |
@@ -13,10 +35,10 @@ The core CLI can import and search offline without extra Python packages. For AI
 | Linux systemd user service, Linux GPU PaddleOCR, Linux system tray | Unverified | Service unit generation has automated coverage. Live desktop testing is pending |
 | AMD / Intel GPUs and non-cu126 NVIDIA builds | Unverified | Use `local-cpu`, `core`, or cloud (`fully_external`) profiles |
 
-## Prerequisites
+## Prerequisites for installation from source
 
 - **Python 3.11 or later with `pip` and `venv`.** Use the [official Python downloads](https://www.python.org/downloads/) on Windows or macOS. On Windows, open a new PowerShell window after installation and check `python --version`. If only the Python launcher works, check `py --version` and pass `-Python py` to the Windows setup script. On macOS and Linux, check `python3 --version`. On Linux, use your distribution's Python and install its venv package if it is separate, such as `python3-venv` on Debian or Ubuntu. [Python virtual environments](https://docs.python.org/3/library/venv.html)
-- **An AKB checkout or an AKB wheel you already have.** Open a terminal in the folder containing `pyproject.toml` for the checkout instructions. If you have repository access, you can use [GitHub's clone instructions](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) or extract a source archive you received. The setup scripts use the checkout. Use the wheel instructions below if you received a wheel.
+- **An AKB checkout or an AKB wheel you already have.** Open a terminal in the folder containing `pyproject.toml` for the checkout instructions. Use [GitHub's clone instructions](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) or extract a source archive you received. The setup scripts use the checkout. Use the wheel instructions below if you received a wheel.
 - **Optional Python extras** (never required for core AKB):
   - `[mcp]` — Official MCP Python SDK (`mcp>=2.3.0,<3`) for the local stdio MCP server (`akb mcp` / `akb-mcp`).
   - `[telegram]` — `cryptography>=42` for encrypted local Telegram holds (`akb telegram`).
@@ -66,6 +88,25 @@ python -m pip install ".[mcp,telegram,tray]"
 ```
 
 Run one of these commands from the checkout in your chosen Python environment. They install a regular copy. Use `python -m pip install -e .` for editable development, or `python -m pip install "path/to/your.whl"` if you already have a wheel.
+
+## Reusing an existing setup
+
+In Windows Setup, **Knowledge interests** offers an editable broad preset with 27 interests and 10 categories. It replaces both lists in the draft after confirmation. Customize either list before saving. The limits are 50 interests, 50 categories and 100 characters per entry. In the line-by-line wizard, enter `broad` at the domain prompt.
+
+**Search preferences** includes optional [search by meaning](search.md#search-by-meaning). **Media tools** shows the current checks and alternatives. Choose a suggested file only if you trust its location. You can browse to another file or directory and check again.
+
+| Feature | What Setup checks |
+| --- | --- |
+| Audio, frames and video information | FFmpeg and FFprobe version output, configured commands, PATH, Windows WinGet links and companion executables |
+| Automatic public video downloads | yt-dlp with user configuration and plugins disabled, plus FFmpeg and FFprobe. Choosing a tool does not grant download consent. |
+| Speech transcription | FFmpeg Whisper filter and the trusted checksum of a GGML model. Setup looks for `models/ggml-small.en.bin` in the workspace and processing folders, and in the user Whisper cache. For other GGML files, provide the publisher's SHA-256. |
+| On-screen text | PaddleOCR and PaddlePaddle packages, local detection and recognition folders, and an NVIDIA device for GPU mode. Selected environments get a package check without running inference. CPU is available when GPU prerequisites are missing. |
+
+Setup checks the workspace and the conventional `AKB-Processing` folder beside the workspace, in your home directory and at the root of fixed Windows drives. Python suggestions use the `ocr-gpu-env`, `ocr-env` and `.venv` subfolders. The default PaddleX cache is `~/.paddlex/official_models`. No recursive disk search or automatic installation is needed. Package detection cannot confirm driver compatibility or actual inference speed.
+
+If Windows reports a sign-in registration failure, review **Needs attention**. For a timeout, check Task Scheduler for the workspace task before retrying. For a policy denial, ask your administrator or choose manual startup. Saved settings remain available.
+
+When pairing Telegram, send a fresh private message to the bot and use **Find my account**. Check the returned account number. Editing the bot token or repeating discovery clears the previous selection. A saved account number alone cannot authorize a new pairing.
 
 ## Hardware detection and installation profiles
 

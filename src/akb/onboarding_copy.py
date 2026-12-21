@@ -97,6 +97,7 @@ TOPIC_GROUPS = (
 )
 
 AGENT_HELP = {
+    "knowledge-worker": "Read, capture and edit knowledge, organize collections, adjust relevance and run local processing. No cloud AI, media downloads, deletion or settings changes.",
     "": "Leave the current policy in place.",
     "disabled": "Block agent access to this configuration.",
     "read-only": "Search and read notes, resources and queue status. Start here.",

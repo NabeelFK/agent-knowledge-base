@@ -12,13 +12,15 @@ import tempfile
 import threading
 import types
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from test_queue_worker import _FakeClient, _synthesis_reply
 
-from akb import cli, inbox, queue_watch, scheduler, service, tray, tray_state
+from akb import cli, inbox, queue_watch, queue_worker, scheduler, service, tray, tray_state
 from akb.authorization import open_agent
 from akb.config import load_config
 from akb.intelligence.evidence import INSIGHT_SCHEMA
@@ -65,6 +67,122 @@ class ServiceAndTrayTests(unittest.TestCase):
         )
         self.config = load_config(self.cfg_file)
 
+    def test_media_is_not_ai_and_open_breaker_runs_only_local_inference(self):
+        cfg = replace(
+            self.config,
+            providers=replace(
+                self.config.providers,
+                allow_external=True,
+                allow_unattended_external=True,
+                allowed_external=("claude-cli",),
+                fallback="local_only",
+                synthesis="claude-cli",
+                synthesis_model="sonnet",
+                relevance="ollama",
+                relevance_model="local-review",
+                unattended_max_failures_per_hour=1,
+            ),
+        )
+        text = "Spring easing cubic-bezier(0.22, 1, 0.36, 1) 280ms."
+        with database(cfg.database) as conn:
+            job = inbox.submit_text(conn, cfg, text, title="Spring Motion")["job"]
+
+            def failed(operation, provider):
+                marker = queue_worker.record_dispatch_intent(
+                    conn,
+                    job_id=job["id"],
+                    attempt_id="test",
+                    operation=operation,
+                    provider_id=provider,
+                )
+                queue_worker.update_dispatch_marker(conn, marker, status="failed")
+
+            failed("media_acquisition", "instagram")
+            failed("media_acquisition", "tiktok")
+            failed("metadata_lookup", "claude-cli")
+            failed("external_synthesis", "ollama")
+            auth, before = scheduler.build_unattended_workload_auth(conn, cfg)
+            self.assertIsNotNone(auth)
+            earlier_auth = auth
+            self.assertEqual((before["requests_used_today"], before["failures_last_hour"]), (0, 0))
+            failed("external_synthesis", "claude-cli")
+            auth, after = scheduler.build_unattended_workload_auth(conn, cfg)
+            self.assertIsNone(auth)
+            self.assertTrue(after["failure_limit_reached"])
+            self.assertEqual(after["requests_used_today"], 1)
+            external = replace(cfg, providers=replace(cfg.providers, fallback="none"))
+            held = scheduler.evaluate_job_schedule(conn, external, job, unattended=True)
+            self.assertEqual(held["reason_code"], "unattended_failure_limit_reached")
+            ev = scheduler.evaluate_job_schedule(conn, cfg, job, unattended=True)
+            self.assertEqual(ev["decision"], "ready_local")
+            self.assertEqual(ev["effective_models"]["synthesis"], cfg.ollama.model)
+            stale = scheduler.evaluate_job_schedule(
+                conn, cfg, job, unattended=True, workload_auth=earlier_auth
+            )
+            self.assertEqual(stale["decision"], "ready_local")
+
+        def local(effective, auth):
+            self.assertIsNone(auth)
+            self.assertEqual(effective.providers.synthesis, "ollama")
+            self.assertIsNone(effective.providers.synthesis_model)
+            self.assertEqual(effective.providers.relevance_model, "local-review")
+            return _FakeClient([_synthesis_reply(text)])
+
+        denied = queue_worker.run_queue(
+            cfg,
+            unattended=True,
+            limit=1,
+            admit=lambda ev: dict(ev, decision="deferred_resources"),
+            client_factory=local,
+        )
+        self.assertEqual(denied["processed"], 0)
+        result = queue_worker.run_queue(cfg, unattended=True, limit=1, client_factory=local)
+        self.assertEqual(result["results"][0]["job"]["state"], "completed")
+        self.assertEqual(cfg.providers.synthesis, "claude-cli")
+        with database(cfg.database) as conn:
+            budget = scheduler.unattended_external_budget(conn, cfg)
+            self.assertEqual((budget["requests_used_today"], budget["failures_last_hour"]), (1, 1))
+
+    def test_tray_reports_all_waiting_states(self):
+        with database(self.config.database) as conn:
+            for state in ("retry_wait", "deferred", "paused", "failed"):
+                job = inbox.submit_text(conn, self.config, f"Example {state}", title=state)["job"]
+                with conn:
+                    conn.execute(
+                        "UPDATE processing_jobs SET state=? WHERE id=?", (state, job["id"])
+                    )
+        status = tray_state.collect_status(
+            self.config,
+            self.cfg_file,
+            platform_name="linux",
+            runner=FakeRunner(),
+            registration_root=self.reg_root,
+        )
+        self.assertEqual(status["queue"]["pending"], 3)
+        self.assertIn("1 failed", tray_state.format_tooltip(status))
+        label = next(i["label"] for i in tray_state.menu_items(status) if i["id"] == "status_queue")
+        for text in ("1 waiting to retry", "1 deferred", "1 paused", "1 failed"):
+            self.assertIn(text, label)
+
+    def test_windows_tray_is_single_instance_per_workspace(self):
+        def duplicate(*args, **kwargs):
+            return tray.run_tray(self.cfg_file, backend="windows")
+
+        with patch.object(tray, "run_windows_tray", side_effect=duplicate) as native:
+            self.assertEqual(duplicate(), 0)
+            native.assert_called_once()
+        with patch.object(tray, "run_windows_tray", return_value=0) as native:
+            duplicate()
+            native.assert_called_once()
+
+    def test_registered_running_monitor_is_not_started_twice(self):
+        with patch.object(
+            service,
+            "service_status",
+            return_value=dict(installed=True, platform="win32", service_id="test", running=True),
+        ):
+            self.assertFalse(service.start_service(self.config, self.cfg_file)["started"])
+
     def test_windows_tray_can_refresh_without_querying_startup(self):
         runner = FakeRunner()
         runner.installed_tasks.add(service.windows_task_name(self.workspace))
@@ -105,6 +223,34 @@ class ServiceAndTrayTests(unittest.TestCase):
                 service.render_windows_task_xml(self.cfg_file, self.workspace),
             )
 
+    def test_windows_registration_binds_trigger_and_principal_to_same_caller(self):
+        sid = "S-1-5-21-100-200-300-1001"
+        with patch.object(service, "_windows_user_sid", return_value=sid) as lookup:
+            result = service.install_service(
+                self.config, self.cfg_file, platform_name="win32", runner=FakeRunner()
+            )
+        lookup.assert_called_once_with()
+        task = ET.fromstring(result["definition"])
+        ns = {"": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        self.assertEqual(task.findtext("Triggers/LogonTrigger/UserId", namespaces=ns), sid)
+        principal = task.find("Principals/Principal", ns)
+        self.assertEqual(principal.findtext("UserId", namespaces=ns), sid)
+        self.assertEqual(principal.findtext("LogonType", namespaces=ns), "InteractiveToken")
+        self.assertEqual(principal.findtext("RunLevel", namespaces=ns), "LeastPrivilege")
+        self.assertEqual(task.find("Actions", ns).get("Context"), principal.get("id"))
+
+    def test_windows_registration_never_falls_back_to_all_users(self):
+        for outcome in (OSError("private details"), ""):
+            runner = FakeRunner()
+            with patch.object(service, "_windows_user_sid", side_effect=[outcome]):
+                with self.assertRaises(service.SchedulerError) as caught:
+                    service.install_service(
+                        self.config, self.cfg_file, platform_name="win32", runner=runner
+                    )
+            self.assertNotIn("private details", str(caught.exception))
+            self.assertEqual(runner.commands, [])
+
+    @patch.object(service, "_windows_user_sid", new=lambda: "S-1-5-21-100-200-300-1001")
     def test_windows_macos_linux_definitions_are_user_level_workspace_bound_and_bounded(self):
         win_xml = service.render_windows_task_xml(
             self.cfg_file, self.workspace, python_executable="C:/Python313/python.exe"
@@ -133,6 +279,7 @@ class ServiceAndTrayTests(unittest.TestCase):
         self.assertIn("StartLimitIntervalSec=300", unit)
         self.assertIn("WantedBy=default.target", unit)
 
+    @patch.object(service, "_windows_user_sid", new=lambda: "S-1-5-21-100-200-300-1001")
     def test_install_status_start_stop_uninstall_preserves_user_data_on_all_platforms(self):
         sentinel = self.workspace / "state.sqlite3"
         sentinel.write_bytes(b"synthetic-user-db")
