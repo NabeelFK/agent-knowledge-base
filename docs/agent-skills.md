@@ -7,28 +7,38 @@ compatible clients instructions for using the local MCP server.
 
 The skill combines `SKILL.md` with task guides in `references/`. The gateway applies the workspace policy to each MCP request. A client with its own shell or filesystem access still has the operating system user's privileges. [Agent permissions](permissions.md)
 
-## Explicit invocation and limitations
+## Consultation policy and invocation controls
 
-AKB should be consulted **only** when you explicitly ask for AKB (for example, *"Check AKB for
-mobile animation patterns"* or *"Save this prompt to AKB"*) or explicitly authorize AKB for a
-defined task. Ordinary coding, debugging, or general questions must not trigger AKB merely because
-a topic exists in your vault.
+By default (`agents.consultation_policy = "explicit"`), AKB should be consulted **only** when you
+explicitly ask for AKB (for example, *"Check AKB for mobile animation patterns"* or *"Save this
+prompt to AKB"*) or explicitly authorize AKB for a defined task. Ordinary coding, debugging, or
+general questions must not trigger AKB merely because a topic exists in your vault.
 
-Client-specific invocation controls vary across coding agents (documented from upstream specs;
-not yet verified end to end in each client):
+You can also choose `context_aware` or `always` in AKB Setup or via `akb config set
+agents.consultation_policy <mode>` followed by `akb agents sync --yes`. Proactive modes encourage
+read-only retrieval of existing knowledge only, never grant extra permissions, and are always
+overridden by an explicit user instruction not to consult AKB. Tool selection remains dependent on
+the agent and its harness; AKB does not guarantee that every client will automatically consult AKB
+on every relevant task.
+
+Client-specific invocation controls vary across coding agents:
 
 - **Open Agent Skills standard (`agentskills.io`)**: Defines `name`, `description`, `compatibility`,
   `metadata`, and `references/`. It does not define a universal hard explicit-only lock.
 - **Claude Code**: Supports `disable-model-invocation: true` in `.claude/skills/` and explicit
-  `/akb` invocation. AKB keeps its canonical `SKILL.md` strictly standard-compliant without
-  client-specific frontmatter extensions.
-- **OpenAI Codex**: Uses standard `SKILL.md` frontmatter and sidecar policy settings (such as
-  `agents/openai.yaml` with `policy.allow_implicit_invocation: false`).
+  `/akb` invocation. Under `explicit`, AKB injects `disable-model-invocation: true` when
+  materializing the skill; under `context_aware` and `always`, AKB omits that lock and renders the
+  selected consultation policy into `SKILL.md`. Canonical `SKILL.md` remains standard-compliant.
+- **OpenAI Codex**: Uses standard `SKILL.md` frontmatter and sidecar policy settings
+  (`agents/openai.yaml`). AKB sets `policy.allow_implicit_invocation: false` under `explicit` and
+  `true` under `context_aware` and `always`.
 - **Gemini CLI / Antigravity**: Uses progressive disclosure on `SKILL.md` metadata under workspace
   or global skill directories (`.agents/skills/`, `.gemini/`).
 
-Because automatic intent-matching behavior differs by client, keep AKB's default-disabled
-permission policy (`akb permissions`) as your primary enforcement layer.
+Because automatic intent-matching behavior differs by client, keep AKB's permission policy
+(`akb permissions`, disabled by default) as your primary enforcement layer. Restart active agent
+sessions after changing the consultation policy so updated skill files and MCP instructions take
+effect.
 
 ## Packaged files
 

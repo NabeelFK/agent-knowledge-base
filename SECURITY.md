@@ -2,7 +2,7 @@
 
 ## Windows release
 
-The v0.1.0 installer is unsigned. Use the official GitHub Release and compare the SHA-256 digest before running it. A security product flagged behavior during setup of an earlier build. Subsequent installation, upgrade, pairing and media processing succeeded. The cause remains unresolved. If protection blocks AKB, stop and keep protection enabled. Do not add exclusions. Report the version, digest and alert name privately.
+The Windows x64 installer is unsigned. Use the official GitHub Release and compare the SHA-256 digest before running it. A security product flagged behavior during setup of an earlier build. Subsequent installation, upgrade, pairing and media processing succeeded. The cause remains unresolved. If protection blocks AKB, stop and keep protection enabled. Do not add exclusions. Report the version, digest and alert name privately.
 
 ## Data and trust boundaries
 

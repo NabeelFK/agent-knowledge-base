@@ -112,3 +112,8 @@ log_backups = 3
 # Optional lightweight system tray / menu bar utility settings.
 notifications = false
 poll_seconds = 5
+
+[agents]
+# Controls when connected agents are encouraged to consult existing AKB knowledge:
+# "explicit" (default), "context_aware", or "always". Does not grant extra permissions.
+consultation_policy = "explicit"

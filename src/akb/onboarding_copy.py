@@ -105,6 +105,12 @@ AGENT_HELP = {
     "knowledge-editor": "Save notes, update resource details and organize collections. Processing and downloads require separate permission.",
 }
 
+CONSULTATION_HELP = {
+    "explicit": "Consult AKB only when you explicitly request or authorize it for a task. Default.",
+    "context_aware": "Proactively search existing knowledge when it could meaningfully improve a relevant task. Skips trivial or unrelated requests.",
+    "always": "Search existing knowledge at the start of substantive tasks where it could reasonably contribute. Avoids greetings, trivial tasks and redundant searches.",
+}
+
 PERMISSION_COPY = {
     "knowledge.read": ("Find and read knowledge", "Search notes and view imported sources."),
     "knowledge.write": (

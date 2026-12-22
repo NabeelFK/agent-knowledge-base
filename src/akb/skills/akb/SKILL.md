@@ -9,7 +9,7 @@ compatibility: >-
   Requires a configured local AKB MCP server (akb mcp / akb-mcp) with an enabled owner policy.
 metadata:
   project: agent-knowledge-base
-  version: "0.1.0"
+  version: "0.1.1"
 ---
 
 # Agent Knowledge Base (AKB)
@@ -27,6 +27,7 @@ defined task scope.
   installed.
 - Task-scoped authorization covers ordinary reads within that defined task; do not turn it into
   indefinite permission across unrelated future tasks.
+- An explicit user instruction not to consult AKB always takes precedence.
 - If intent is genuinely ambiguous, ask a brief clarification instead of searching AKB automatically.
 
 ## Use the MCP tools

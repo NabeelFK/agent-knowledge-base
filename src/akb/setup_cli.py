@@ -9,7 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from akb.config import config_path, load_config
+from akb.agents import sync_integrations
+from akb.config import CONSULTATION_POLICIES, config_path, load_config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.providers import PROVIDER_SPECS, discover_models, model_for_provider
 from akb.permissions import PROFILES as PERMISSION_PROFILES
@@ -145,6 +146,11 @@ def add_setup_parser(commands) -> None:
         "--agent-profile",
         choices=("disabled", "read-only", "knowledge-editor", "inbox-capture", "knowledge-worker"),
         help="Optional local MCP agent permission preset",
+    )
+    setup.add_argument(
+        "--consultation-policy",
+        choices=CONSULTATION_POLICIES,
+        help="When connected agents are encouraged to consult existing AKB knowledge (explicit, context_aware, always)",
     )
     setup.add_argument(
         "--tray-notifications",
@@ -817,6 +823,35 @@ def run_wizard(
             "Note: Policy administration, sensitive settings, login service control, and "
             "destructive cleanup always remain direct owner CLI operations."
         )
+        consultation_default = {"explicit": 1, "context_aware": 2, "always": 3}.get(
+            current.agents.consultation_policy, 1
+        )
+        chosen_consultation = _ask_choice(
+            "Step: Select when connected agents should consult existing AKB knowledge",
+            [
+                (
+                    "explicit",
+                    "Explicit only (default) — consult AKB only when you explicitly ask",
+                ),
+                (
+                    "context_aware",
+                    "Context-aware — proactively search existing knowledge when it can meaningfully improve a task",
+                ),
+                (
+                    "always",
+                    "Always consult — search existing knowledge at the start of substantive tasks",
+                ),
+            ],
+            consultation_default,
+            input_fn=input_fn,
+            output_fn=output_fn,
+        )
+        if chosen_consultation != current.agents.consultation_policy:
+            updates["agents.consultation_policy"] = chosen_consultation
+        output_fn(
+            "Note: Consultation policy only encourages read-only retrieval of existing knowledge. "
+            "It never grants additional permissions, and asking an agent to skip AKB always overrides it."
+        )
 
     # 12. Lightweight system tray / menu bar utility
     if "tray" in selected_sections:
@@ -881,6 +916,14 @@ def run_wizard(
                 policy_result = _apply_agent_policy(
                     config_file, effective_cfg.workspace, agent_preset
                 )
+            if "agents.consultation_policy" in updates:
+                synced = sync_integrations(config_file, scope="user")
+                if synced["updated"]:
+                    names = ", ".join(item["client"] for item in synced["updated"])
+                    output_fn(
+                        f"Updated managed agent skills ({names}). Restart active agent sessions "
+                        "for updated instructions to take effect."
+                    )
             output_fn("Configuration saved.")
             if final_result.get("vault_templates_created"):
                 output_fn(
@@ -933,6 +976,8 @@ def _noninteractive_setup(args, overrides: dict[str, Any]) -> dict[str, Any]:
         updates["media.automatic_download"] = args.automatic_download == "true"
     if args.tray_notifications is not None:
         updates["tray.notifications"] = args.tray_notifications == "true"
+    if args.consultation_policy is not None:
+        updates["agents.consultation_policy"] = args.consultation_policy
 
     mode = args.intelligence_mode or "fully_local"
     if args.profile:
@@ -968,6 +1013,9 @@ def _noninteractive_setup(args, overrides: dict[str, Any]) -> dict[str, Any]:
     if args.agent_profile and not args.dry_run:
         effective = load_or_default_config(args.config, overrides=overrides)
         policy_result = _apply_agent_policy(args.config, effective.workspace, args.agent_profile)
+    agent_sync = None
+    if args.consultation_policy is not None and not args.dry_run:
+        agent_sync = sync_integrations(args.config, scope="user")
 
     return {
         "mode": "non_interactive",
@@ -975,6 +1023,7 @@ def _noninteractive_setup(args, overrides: dict[str, Any]) -> dict[str, Any]:
         "intelligence_mode": mode,
         "authorization_commands": auth_commands,
         "agent_policy": policy_result,
+        "agent_sync": agent_sync,
         **result,
     }
 

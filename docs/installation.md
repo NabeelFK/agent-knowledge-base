@@ -4,10 +4,10 @@ The core CLI can import and search offline without extra Python packages. For AI
 
 ## Windows x64 installer
 
-Download `AKB-0.1.0-win-x64.exe` and `SHA256SUMS.txt` from the [official release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.0). In the download folder, compare the following output with the installer entry in the manifest.
+Download `AKB-0.1.1-win-x64.exe` and `SHA256SUMS.txt` from the [official release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.1). In the download folder, compare the following output with the installer entry in the manifest.
 
 ~~~powershell
-Get-FileHash -Algorithm SHA256 .\AKB-0.1.0-win-x64.exe
+Get-FileHash -Algorithm SHA256 .\AKB-0.1.1-win-x64.exe
 ~~~
 
 The installer is unsigned. A matching hash checks file integrity against the manifest. It cannot authenticate the publisher. Keep antivirus protection enabled. Stop on a mismatch or security alert and see the [security policy](../SECURITY.md).

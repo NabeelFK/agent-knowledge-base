@@ -209,6 +209,13 @@ class AgentGateway:
         self._lock = Lock()
         self._execution = agent_execution.AgentExecution(self._policy, file)
 
+    @property
+    def consultation_policy(self) -> str:
+        try:
+            return self._settings.effective().agents.consultation_policy
+        except (AKBError, OSError):
+            return "explicit"
+
     def _policy(self):
         try:
             writable_target(self._file)

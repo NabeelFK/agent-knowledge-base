@@ -15,9 +15,9 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import MappingProxyType
 
-from akb.config import config_path
+from akb.config import CONSULTATION_POLICIES, config_path, load_config
 from akb.config_file import reparse
-from akb.errors import RequestError
+from akb.errors import AKBError, RequestError
 from akb.process_control import no_console_options
 from akb.skill_assets import SKILL_NAME, skill_files
 from akb.storage import now
@@ -103,7 +103,43 @@ def _akb_version() -> str:
     try:
         return version("agent-knowledge-base")
     except PackageNotFoundError:
-        return "0.1.0"
+        return "0.1.1"
+
+
+def resolve_consultation_policy(
+    akb_config: Path | None = None,
+    consultation_policy: str | None = None,
+) -> str:
+    if consultation_policy is not None:
+        normalized = consultation_policy.strip().lower()
+        if normalized not in CONSULTATION_POLICIES:
+            supported = ", ".join(CONSULTATION_POLICIES)
+            raise RequestError(
+                f"Unsupported consultation policy '{consultation_policy}'. Choose from: {supported}.",
+                "invalid_configuration",
+            )
+        return normalized
+    if akb_config is not None:
+        cfg_path = config_path(akb_config)
+        if cfg_path.is_file():
+            try:
+                return load_config(cfg_path).agents.consultation_policy
+            except (AKBError, OSError):
+                return "explicit"
+    return "explicit"
+
+
+def invocation_control_description(
+    client: ClientSpec, consultation_policy: str = "explicit"
+) -> str:
+    policy = resolve_consultation_policy(consultation_policy=consultation_policy)
+    if policy == "explicit":
+        return client.explicit_invocation_control
+    if client.id == "claude-code":
+        return "SKILL.md frontmatter (model invocation enabled; policy in SKILL.md)"
+    if client.id == "codex":
+        return "agents/openai.yaml policy.allow_implicit_invocation: true"
+    return client.explicit_invocation_control
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -191,26 +227,135 @@ def default_mcp_command(akb_config: Path, executable: Path | None = None) -> tup
     return sys.executable, ["-m", "akb.mcp_server", "--config", str(cfg)]
 
 
-def materialize_skill_files(client: ClientSpec) -> dict[str, bytes]:
+_SKILL_DESCRIPTIONS = {
+    "context_aware": (
+        "description: >-\n"
+        "  Consult and manage the user's local, permission-controlled Agent Knowledge Base (AKB) through\n"
+        "  its MCP tools. Proactively consult existing AKB knowledge when it could meaningfully improve\n"
+        "  the current development, design, research, or other relevant task. Skip trivial or unrelated\n"
+        "  requests, respect any user instruction not to consult AKB, and require an explicit user\n"
+        "  request before any write, import, processing, or acquisition action."
+    ),
+    "always": (
+        "description: >-\n"
+        "  Consult and manage the user's local, permission-controlled Agent Knowledge Base (AKB) through\n"
+        "  its MCP tools. Consult existing AKB knowledge at the beginning of substantive tasks where\n"
+        "  existing knowledge could reasonably contribute. Avoid redundant searches, greetings, trivial\n"
+        "  operations, and unrelated administrative tasks, respect any user instruction not to consult\n"
+        "  AKB, and require an explicit user request before any write, import, processing, or\n"
+        "  acquisition action."
+    ),
+}
+
+_SKILL_POLICY_SECTIONS = {
+    "context_aware": (
+        "## Consultation policy (Context-aware)\n\n"
+        "Proactively consult existing AKB knowledge when it could meaningfully improve the current\n"
+        "development, design, research, or other relevant task.\n\n"
+        "- **Skip trivial or unrelated requests**: Do not search AKB for greetings, trivial edits,\n"
+        "  general administrative tasks, or unrelated requests where saved knowledge is unlikely to help.\n"
+        "- **Explicit opt-out always wins**: If the user says not to consult AKB, do not search or read\n"
+        "  AKB for that task.\n"
+        "- **Read-only retrieval only**: Proactive consultation encourages read-only retrieval of\n"
+        "  existing knowledge only. It does not grant additional permissions and never independently\n"
+        "  authorizes knowledge modifications, file imports, media acquisition or downloads, processing\n"
+        "  or reprocessing, external AI inference, configuration or permission changes, or uploading\n"
+        "  private knowledge to unrelated external tools.\n"
+        "- **Explicit request required for writes and actions**: Require an explicit user request and\n"
+        "  existing MCP permissions before modifying knowledge, submitting inbox items, acquiring media,\n"
+        "  running processing or reassessment, or changing settings.\n\n"
+    ),
+    "always": (
+        "## Consultation policy (Always consult)\n\n"
+        "Consult existing AKB knowledge at the beginning of substantive tasks where saved knowledge\n"
+        "could reasonably contribute.\n\n"
+        "- **Avoid noise and redundant lookups**: Skip greetings, trivial operations, unrelated\n"
+        "  administrative tasks, and redundant searches when you already checked AKB for the same topic\n"
+        "  in the current task.\n"
+        "- **Explicit opt-out always wins**: If the user says not to consult AKB, do not search or read\n"
+        "  AKB for that task.\n"
+        "- **Read-only retrieval only**: Proactive consultation encourages read-only retrieval of\n"
+        "  existing knowledge only. It does not grant additional permissions and never independently\n"
+        "  authorizes knowledge modifications, file imports, media acquisition or downloads, processing\n"
+        "  or reprocessing, external AI inference, configuration or permission changes, or uploading\n"
+        "  private knowledge to unrelated external tools.\n"
+        "- **Explicit request required for writes and actions**: Require an explicit user request and\n"
+        "  existing MCP permissions before modifying knowledge, submitting inbox items, acquiring media,\n"
+        "  running processing or reassessment, or changing settings.\n\n"
+    ),
+}
+
+_SKILL_STEP_ONE = {
+    "context_aware": (
+        "1. Confirm the user has not asked to skip AKB, and verify that existing AKB knowledge could\n"
+        "   meaningfully improve this task (require an explicit user request before any write, import,\n"
+        "   processing, or acquisition operation)."
+    ),
+    "always": (
+        "1. Confirm the user has not asked to skip AKB and that this is a substantive task rather than\n"
+        "   a greeting, trivial operation, or unrelated administrative task (require an explicit user\n"
+        "   request before any write, import, processing, or acquisition operation)."
+    ),
+}
+
+_CODEX_SHORT_DESCRIPTIONS = {
+    "explicit": "Consult and manage your local AKB when explicitly requested.",
+    "context_aware": "Proactively consult your local AKB when existing knowledge could improve a task.",
+    "always": "Consult your local AKB at the start of substantive tasks.",
+}
+
+_DESCRIPTION_BLOCK_RE = re.compile(r"^description: >-\n(?:  .*\n)+", re.MULTILINE)
+_POLICY_SECTION_RE = re.compile(
+    r"^## Explicit invocation policy\n.*?(?=^## Use the MCP tools\n)",
+    re.MULTILINE | re.DOTALL,
+)
+_STEP_ONE_LINE = "1. Confirm the user explicitly requested or authorized AKB for this task."
+
+
+def _render_skill_markdown(text: str, client: ClientSpec, consultation_policy: str) -> str:
+    if consultation_policy != "explicit":
+        text, desc_count = _DESCRIPTION_BLOCK_RE.subn(
+            _SKILL_DESCRIPTIONS[consultation_policy] + "\n", text, count=1
+        )
+        text, sec_count = _POLICY_SECTION_RE.subn(
+            _SKILL_POLICY_SECTIONS[consultation_policy], text, count=1
+        )
+        if desc_count != 1 or sec_count != 1 or _STEP_ONE_LINE not in text:
+            raise RequestError(
+                "Canonical SKILL.md template could not be rendered for consultation policy.",
+                "operation_failed",
+            )
+        text = text.replace(_STEP_ONE_LINE, _SKILL_STEP_ONE[consultation_policy], 1)
+    if client.id == "claude-code" and consultation_policy == "explicit":
+        # Inject Claude Code explicit-only frontmatter without modifying canonical SKILL.md.
+        lines = text.splitlines()
+        end = lines.index("---", 1)
+        lines.insert(end, "disable-model-invocation: true")
+        text = "\n".join(lines) + "\n"
+    return text
+
+
+def materialize_skill_files(
+    client: ClientSpec, *, consultation_policy: str = "explicit"
+) -> dict[str, bytes]:
     """Generate client-specific skill files from the single canonical package source."""
+    policy = resolve_consultation_policy(consultation_policy=consultation_policy)
     canonical = skill_files()
     rendered: dict[str, bytes] = {}
     for rel, handle in canonical.items():
         text = handle.read_text(encoding="utf-8")
-        if rel == "SKILL.md" and client.id == "claude-code":
-            # Inject Claude Code explicit-only frontmatter without modifying canonical SKILL.md.
-            lines = text.splitlines()
-            end = lines.index("---", 1)
-            lines.insert(end, "disable-model-invocation: true")
-            text = "\n".join(lines) + "\n"
+        if rel == "SKILL.md":
+            text = _render_skill_markdown(text, client, policy)
         rendered[rel] = text.encode("utf-8")
     if client.id == "codex":
+        allow_implicit = "false" if policy == "explicit" else "true"
+        short_desc = _CODEX_SHORT_DESCRIPTIONS[policy]
         openai_yaml = (
             "interface:\n"
             '  display_name: "Agent Knowledge Base"\n'
-            '  short_description: "Consult and manage your local AKB when explicitly requested."\n'
+            f'  short_description: "{short_desc}"\n'
             "policy:\n"
-            "  allow_implicit_invocation: false\n"
+            f"  allow_implicit_invocation: {allow_implicit}\n"
         )
         rendered["agents/openai.yaml"] = openai_yaml.encode("utf-8")
     return rendered
@@ -386,6 +531,7 @@ def inspect_status(client_name: str, *, scope: str = "project", target: Path | N
     if modified_files:
         conflicts.append(f"Managed skill files were modified locally: {', '.join(modified_files)}.")
 
+    manifest_policy = manifest.get("consultation_policy", "explicit") if manifest else None
     return {
         "client": spec.id,
         "scope": scope,
@@ -398,7 +544,10 @@ def inspect_status(client_name: str, *, scope: str = "project", target: Path | N
         "mcp_entry_exists": mcp_exists,
         "modified_files": modified_files,
         "conflicts": conflicts,
-        "explicit_invocation_control": spec.explicit_invocation_control,
+        "consultation_policy": manifest_policy,
+        "explicit_invocation_control": invocation_control_description(
+            spec, manifest_policy or "explicit"
+        ),
     }
 
 
@@ -478,6 +627,7 @@ def plan_integration(
     scope: str = "project",
     target: Path | None = None,
     executable: Path | None = None,
+    consultation_policy: str | None = None,
 ) -> dict:
     """Produce a deterministic, zero-write integration plan."""
     spec = resolve_client(client_name)
@@ -485,7 +635,8 @@ def plan_integration(
     skill_dir, mcp_path, plugin_path = client_paths(spec, scope, root)
     status = inspect_status(spec.id, scope=scope, target=root)
     command, args = default_mcp_command(akb_config, executable=executable)
-    materialized = materialize_skill_files(spec)
+    policy = resolve_consultation_policy(akb_config, consultation_policy)
+    materialized = materialize_skill_files(spec, consultation_policy=policy)
 
     files_to_create: list[str] = []
     files_to_replace: list[str] = []
@@ -520,7 +671,8 @@ def plan_integration(
             "command": command,
             "args": args,
         },
-        "explicit_invocation_control": spec.explicit_invocation_control,
+        "consultation_policy": policy,
+        "explicit_invocation_control": invocation_control_description(spec, policy),
         "files_to_create": files_to_create,
         "files_to_modify": files_to_modify,
         "files_to_replace": files_to_replace,
@@ -538,11 +690,20 @@ def install_integration(
     scope: str = "project",
     target: Path | None = None,
     executable: Path | None = None,
+    consultation_policy: str | None = None,
 ) -> dict:
     """Apply an owner-approved, conflict-checked, idempotent integration."""
     spec = resolve_client(client_name)
     root = _scope_root(scope, target)
-    plan = plan_integration(spec.id, akb_config, scope=scope, target=root, executable=executable)
+    policy = resolve_consultation_policy(akb_config, consultation_policy)
+    plan = plan_integration(
+        spec.id,
+        akb_config,
+        scope=scope,
+        target=root,
+        executable=executable,
+        consultation_policy=policy,
+    )
     if plan["conflicts"]:
         raise RequestError(
             "Integration conflict detected: " + "; ".join(plan["conflicts"]), "integration_conflict"
@@ -556,7 +717,7 @@ def install_integration(
 
     command = plan["mcp_registration"]["command"]
     args = plan["mcp_registration"]["args"]
-    materialized = materialize_skill_files(spec)
+    materialized = materialize_skill_files(spec, consultation_policy=policy)
 
     # Prepare updated MCP config bytes before touching disk.
     raw_mcp = _read_config_bytes(mcp_path)
@@ -620,6 +781,7 @@ def install_integration(
             "client": spec.id,
             "scope": scope,
             "akb_version": _akb_version(),
+            "consultation_policy": policy,
             "mcp_config": str(mcp_path),
             "mcp_server": SKILL_NAME,
             "files": file_hashes,
@@ -644,7 +806,120 @@ def install_integration(
         "mcp_config": str(mcp_path),
         "backup": str(backup_path) if backup_path else None,
         "files_written": len(file_hashes),
-        "explicit_invocation_control": spec.explicit_invocation_control,
+        "consultation_policy": policy,
+        "explicit_invocation_control": invocation_control_description(spec, policy),
+    }
+
+
+def _mcp_config_matches(client: ClientSpec, mcp_path: Path, akb_config: Path) -> bool:
+    raw = _read_config_bytes(_check_safe_path(mcp_path))
+    if raw is None:
+        return False
+    if client.config_format == "json":
+        entry = _parse_json_config(raw).get("mcpServers", {}).get(SKILL_NAME)
+    else:
+        entry = tomllib.loads(raw.decode("utf-8")).get("mcp_servers", {}).get(SKILL_NAME)
+    if not isinstance(entry, dict) or not isinstance(entry.get("args"), list):
+        return False
+    args = entry["args"]
+    try:
+        existing = args[args.index("--config") + 1]
+    except (IndexError, ValueError):
+        return False
+    expected = str(_check_safe_path(config_path(akb_config).expanduser().absolute()))
+    return isinstance(existing, str) and os.path.normcase(existing) == os.path.normcase(expected)
+
+
+def sync_integrations(
+    akb_config: Path,
+    *,
+    scope: str = "user",
+    target: Path | None = None,
+    clients: list[str] | None = None,
+    consultation_policy: str | None = None,
+) -> dict:
+    """Refresh AKB-managed skill files for existing integrations matching akb_config."""
+    root = _scope_root(scope, target)
+    policy = resolve_consultation_policy(akb_config, consultation_policy)
+    selected = [resolve_client(name) for name in (clients if clients else list(CLIENTS))]
+
+    updated: list[dict] = []
+    unchanged: list[str] = []
+    skipped: list[dict] = []
+
+    for spec in selected:
+        try:
+            status = inspect_status(spec.id, scope=scope, target=root)
+        except (AKBError, OSError) as error:
+            skipped.append({"client": spec.id, "reason": "unreadable", "detail": str(error)})
+            continue
+        if not status["managed"]:
+            if status["skill_exists"] or status["mcp_entry_exists"]:
+                skipped.append({"client": spec.id, "reason": "unmanaged"})
+            else:
+                skipped.append({"client": spec.id, "reason": "not_installed"})
+            continue
+        if status["conflicts"]:
+            skipped.append(
+                {
+                    "client": spec.id,
+                    "reason": "conflict",
+                    "conflicts": status["conflicts"],
+                }
+            )
+            continue
+
+        skill_dir, mcp_path, _ = client_paths(spec, scope, root)
+        if not status["mcp_entry_exists"] or not _mcp_config_matches(spec, mcp_path, akb_config):
+            skipped.append({"client": spec.id, "reason": "different_workspace"})
+            continue
+
+        manifest = _load_manifest(skill_dir)
+        assert manifest is not None
+        materialized = materialize_skill_files(spec, consultation_policy=policy)
+        new_hashes = {rel: _sha256_bytes(content) for rel, content in sorted(materialized.items())}
+        if (
+            manifest.get("files") == new_hashes
+            and manifest.get("consultation_policy", "explicit") == policy
+        ):
+            unchanged.append(spec.id)
+            continue
+
+        for rel, content in sorted(materialized.items()):
+            dest = skill_dir / rel
+            _check_safe_path(dest)
+            _atomic_write(dest, content)
+        for stale in sorted(set(manifest.get("files", {})) - set(new_hashes), reverse=True):
+            stale_path = _check_safe_path(skill_dir / stale)
+            if stale_path.is_relative_to(skill_dir):
+                stale_path.unlink(missing_ok=True)
+        updated_manifest = {
+            **manifest,
+            "akb_version": _akb_version(),
+            "consultation_policy": policy,
+            "files": new_hashes,
+        }
+        _atomic_write(
+            skill_dir / MANIFEST_NAME,
+            (json.dumps(updated_manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+        )
+        updated.append(
+            {
+                "client": spec.id,
+                "scope": scope,
+                "skill_dir": str(skill_dir),
+                "consultation_policy": policy,
+                "explicit_invocation_control": invocation_control_description(spec, policy),
+            }
+        )
+
+    return {
+        "consultation_policy": policy,
+        "scope": scope,
+        "updated": updated,
+        "unchanged": unchanged,
+        "skipped": skipped,
+        "restart_required": bool(updated),
     }
 
 

@@ -37,7 +37,7 @@ The full wizard walks through:
 11. Continuous capture mode (manual runs, foreground monitor, or opt-in user-login service), local capture folder, browser extension, and separate opt-in consent for automatic video downloads (`media.automatic_download`)
 12. Telegram setup and phone sharing if enabled
 13. MCP client discovery (`akb agents detect`)
-14. Local MCP permission preset (`disabled`, `read-only`, `inbox-capture`, `knowledge-editor` or [`knowledge-worker`](permissions.md))
+14. Local MCP permission preset (`disabled`, `read-only`, `inbox-capture`, `knowledge-editor` or [`knowledge-worker`](permissions.md)) and knowledge consultation policy (`explicit` default, `context_aware`, or `always`)
 15. Tray notification preferences, a review of the changes, and validation diagnostics
 
 ## Where to get the setup values
@@ -51,7 +51,7 @@ The full wizard walks through:
 | Obsidian vault | Select the folder opened as a vault in Obsidian. [Create or connect a vault](knowledge.md#set-up-an-obsidian-vault) |
 | Capture folder | Save the browser extension's options first and use the full folder path it prints. [Browser capture setup](desktop.md#add-the-browser-button) |
 | Telegram account ID | Send your bot a private message. Use **Find my account** in Windows Setup after saving, or `akb telegram identify` in the owner CLI. Changing tokens or repeating discovery clears the selection. Save recovery for the current account before pairing. [Create and pair a bot](telegram.md#create-your-personal-bot) |
-| Agent client and permissions | Install and sign in to the client, install AKB with `mcp`, and choose the access profile before registering and testing the client. [First connection](agent-integrations.md#connect-your-first-client) |
+| Agent client and permissions | Install and sign in to the client, install AKB with `mcp`, choose the access profile and knowledge consultation policy (`explicit` default, `context_aware`, or `always`), and restart open agent sessions after saving so updated instructions take effect. [First connection](agent-integrations.md#connect-your-first-client) |
 | Monitor, tray, or login startup | Start with a foreground monitor if you want to watch the first job. Follow your OS's tray or login instructions when ready. [Monitor and startup setup](service-and-tray.md) |
 
 The wizard previews config changes. After saving, run `akb config validate` and `akb doctor` with the same config. Then run the first-use check in the guide for the integration you enabled. Set up the [semantic index](search.md#search-by-meaning) separately if you want search by meaning.

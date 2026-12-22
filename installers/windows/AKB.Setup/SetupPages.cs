@@ -829,6 +829,13 @@ public partial class SetupWindow
             AddHelper(area, "Choose exactly what agents can do. Download, processing and deletion safeguards still apply.");
             AddField(Field("agent_grants"), area);
         });
+
+        var consult = Card(Page, "When should agents consult AKB?");
+        AddHelper(consult, "Controls when connected agents are encouraged to search existing knowledge. This does not grant extra permissions or allow edits, downloads or processing. You can always ask an agent to skip AKB.");
+        var consultHelp = description.GetProperty("consultation_help").EnumerateObject()
+            .ToDictionary(x => x.Name, x => x.Value.GetString()!);
+        RadioCards("agents.consultation_policy", consult, consultHelp);
+        AddHelper(consult, "Saving updates managed agent skills for this configuration. Restart open agent sessions so updated instructions take effect.");
     }
 
     private static string ConnectionState(string state) => state switch
@@ -954,7 +961,10 @@ public partial class SetupWindow
                 {
                     var registered = preview.GetProperty("agent_registration");
                     var grants = lines.Skip(1).Where(line => line.EndsWith('.')).ToArray();
+                    var consultation = lines.FirstOrDefault(line => line.StartsWith("Consultation policy: ", StringComparison.Ordinal));
                     ReviewRow(section, "Agent access", lines[0]);
+                    if (consultation is not null)
+                        ReviewRow(section, "Consultation policy", consultation["Consultation policy: ".Length..]);
                     if (lines[0] == "Disabled" && registered.EnumerateObject().Any())
                         AddHelper(section, "Clients can find AKB after registration. Agents have no permission to read your knowledge.");
                     if (registered.EnumerateObject().Any())

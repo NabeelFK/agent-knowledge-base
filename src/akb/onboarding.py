@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from akb.agents import CLIENTS, install_integration, registration_status
+from akb.agents import CLIENTS, install_integration, registration_status, sync_integrations
 from akb.config import config_path
 from akb.config_schema import CONSTRAINTS, definition, local_path, resolve_settings, validate_value
 from akb.config_service import ConfigurationService, inspect_setting
@@ -26,6 +26,7 @@ from akb.intelligence.providers import (
 from akb.models import SMALL_EN, configured_model_path
 from akb.onboarding_copy import (
     AGENT_HELP,
+    CONSULTATION_HELP,
     MODE_HELP,
     OPERATIONS,
     PAGES,
@@ -394,6 +395,20 @@ SECTIONS = (
                 ),
             ),
             Field("agent_project", "Project folder", "folder"),
+            Field(
+                "agents.consultation_policy",
+                "Knowledge consultation policy",
+                "choice",
+                (
+                    ("explicit", "Explicit only"),
+                    ("context_aware", "Context-aware"),
+                    ("always", "Always consult"),
+                ),
+                help=(
+                    "Controls when connected agents are encouraged to search existing knowledge. "
+                    "Does not grant additional permissions."
+                ),
+            ),
             Field("agent_grants", "Individual permissions", "multichoice", advanced=True),
         ),
     ),
@@ -762,6 +777,8 @@ def setup_summary_rows(config, draft, routes, discovery, config_file):
         ],
         "permissions": [
             *access,
+            "Consultation policy: "
+            + dict(FIELDS["agents.consultation_policy"].choices)[config.agents.consultation_policy],
             *[f"{client_names.get(c, c)} · connect after saving" for c in clients],
             *(
                 [f"Project folder: {draft.get('agent_project', '')}"]
@@ -856,6 +873,7 @@ class SetupSession:
             "provider_model_fields": PROVIDER_MODEL_FIELDS,
             "model_choices": MODEL_CHOICES,
             "agent_help": AGENT_HELP,
+            "consultation_help": CONSULTATION_HELP,
             "permission_help": {key: help for key, (_, help) in PERMISSION_COPY.items()},
             "retention_saved": next(
                 (row["configured"] is not None for row in rows if row["key"] == "retention.video"),
@@ -1546,6 +1564,8 @@ class SetupSession:
             actions.append(f"Prepare Obsidian vault: {config.vault}")
         if draft.get("agent_policy") or "agent_grants" in draft:
             actions.append("Update agent access")
+        if "agents.consultation_policy" in updates:
+            actions.append("Update managed agent skills for the selected consultation policy")
         if "not_configured" in agent_status.values():
             actions.append(
                 "Register the selected agents for your Windows account"
@@ -1645,7 +1665,13 @@ class SetupSession:
         scope = self.draft.get("agent_scope", "project")
         project = self.draft.get("agent_project", "")
         schedule = self.draft.get("processing_schedule")
-        if self.draft.get("start_at_login") or clients or schedule in {"manual", "demand"}:
+        consultation_changed = "agents.consultation_policy" in self.draft
+        if (
+            self.draft.get("start_at_login")
+            or clients
+            or consultation_changed
+            or schedule in {"manual", "demand"}
+        ):
             from akb.service import install_service
 
             def register_agent(client):
@@ -1661,11 +1687,18 @@ class SetupSession:
                     target=Path(project) if scope == "project" else self.agent_user_root,
                 )
 
+            def sync_managed_agents():
+                sync_integrations(self.path, scope="user", target=self.agent_user_root)
+                if scope == "project" and project and Path(project).is_dir():
+                    sync_integrations(self.path, scope="project", target=Path(project))
+
             def start_at_login():
                 install_service(config, self.path)
 
             for client in clients:
                 actions[f"Connect {client}"] = lambda client=client: register_agent(client)
+            if consultation_changed:
+                actions["Update managed agent skills"] = sync_managed_agents
             if self.draft.get("start_at_login"):
                 actions["Login registration"] = start_at_login
                 if initial_setup:

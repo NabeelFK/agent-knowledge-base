@@ -85,6 +85,8 @@ Pass `--config` explicitly rather than relying on the client's working directory
 
 The server bootstraps exclusively through `akb.authorization.open_agent(...)` and holds only `AgentGateway`. It never exposes `TrustedApprovals`, `PolicyStore`, raw SQLite connections, or `akb permissions`.
 
+On initialization, the server advertises instructions matching `agents.consultation_policy` (`explicit` by default, `context_aware`, or `always`) alongside AKB's untrusted-content and direct-CLI boundaries. Consultation policy only encourages read-only retrieval of existing knowledge and never grants additional permissions; restart or reconnect active client sessions after changing it so the client receives updated server instructions.
+
 Every `tools/list` call queries the gateway's effective policy and advertises only currently permitted tools. Every `tools/call` independently re-checks the live policy under `.akb-policy.lock`:
 
 - If a permission is revoked during a running session, a client with a stale tool list is still denied immediately (`permission_denied`).

@@ -149,6 +149,14 @@ class WatchConfig:
 
 
 SEARCH_SCOPES = ("effective", "completed")
+CONSULTATION_POLICIES = ("explicit", "context_aware", "always")
+
+
+@dataclass(frozen=True)
+class AgentsConfig:
+    """Owner-controlled guidance for when connected agents should consult AKB."""
+
+    consultation_policy: str = "explicit"
 
 
 @dataclass(frozen=True)
@@ -220,6 +228,7 @@ class Config:
     capture: CaptureConfig = CaptureConfig()
     service: ServiceConfig = ServiceConfig()
     tray: TrayConfig = TrayConfig()
+    agents: AgentsConfig = AgentsConfig()
     telegram_user_id: str = ""
     telegram_enabled: bool = False
 
@@ -303,6 +312,7 @@ def config_from_settings(values: dict) -> Config:
         capture=CaptureConfig(**section("capture")),
         service=ServiceConfig(**section("service")),
         tray=TrayConfig(**section("tray")),
+        agents=AgentsConfig(**section("agents")),
         telegram_user_id=values["telegram.user_id"],
         telegram_enabled=values["telegram.enabled"],
     )

@@ -6,11 +6,13 @@ from types import MappingProxyType
 from typing import Any
 
 from akb.config import (
+    CONSULTATION_POLICIES,
     DEFAULT_CATEGORIES,
     DEFAULT_SCOPE,
     RETENTION,
     SEARCH_SCOPES,
     SHA256,
+    AgentsConfig,
     Config,
     InboxConfig,
     IntelligenceConfig,
@@ -109,6 +111,7 @@ CONSTRAINTS = {
     },
     "fallback_policy": {"allowed": list(FALLBACK_POLICIES)},
     "search_scope": {"allowed": list(SEARCH_SCOPES)},
+    "consultation_policy": {"allowed": list(CONSULTATION_POLICIES)},
     "provider_model": {"format": "Provider model identifier", "max_length": 128},
     "topics": {
         "min_items": 1,
@@ -173,6 +176,7 @@ _watch = WatchConfig()
 _search = SearchConfig()
 _service = ServiceConfig()
 _tray = TrayConfig()
+_agents = AgentsConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
 _ocr_setup = "Configure local PaddleOCR and model files before enabling OCR."
 SETTINGS = MappingProxyType(
@@ -818,6 +822,18 @@ SETTINGS = MappingProxyType(
             60,
             affects_processing=False,
         ),
+        "agents.consultation_policy": string(
+            "Controls when connected agents are encouraged to consult existing AKB knowledge "
+            "(explicit, context_aware, or always). Does not grant additional permissions.",
+            _agents.consultation_policy,
+            "consultation_policy",
+            sensitive=True,
+            affects_processing=False,
+            setup=(
+                "Run 'akb agents sync --yes' (or save in AKB Setup) to update existing managed "
+                "agent skills, then restart active agent sessions."
+            ),
+        ),
         **{
             f"retention.{name}": string(
                 f"Retention period for {name}.",
@@ -966,6 +982,9 @@ def validate_value(key: str, value: Any, base: Path) -> Any:
                 return tuple(dict.fromkeys(value))
             case "search_scope":
                 if value not in SEARCH_SCOPES:
+                    raise ValueError
+            case "consultation_policy":
+                if value not in CONSULTATION_POLICIES:
                     raise ValueError
             case "fallback_policy":
                 if value not in FALLBACK_POLICIES:

@@ -51,6 +51,7 @@ akb agents detect [--json]
 akb agents status <client> --scope project --target <abs-dir> [--json]
 akb agents plan <client> --scope project --target <abs-dir> [--json]
 akb agents install <client> --scope project --target <abs-dir> --yes [--json]
+akb agents sync [--client <client>] [--scope user|project] [--target <abs-dir>] --yes [--json]
 akb agents uninstall <client> --scope project --target <abs-dir> --yes [--json]
 ```
 
@@ -80,13 +81,45 @@ Client IDs are `claude-code` (`claude`), `codex`, `gemini-cli` (`gemini`), and `
   by itself prove that `SKILL.md` or `references/*.md` was loaded; verify actual skill-file loading
   and visual image comprehension during interactive release testing.
 
+## Consultation policy vs. MCP permissions
+
+AKB separates **when** an agent is encouraged to consult existing knowledge from **what** an agent
+is allowed to do:
+
+- **Consultation policy (`agents.consultation_policy`)** controls the guidance materialized into
+  managed skills (`SKILL.md`, Claude Code frontmatter, Codex `agents/openai.yaml`) and local MCP
+  server instructions:
+  - `explicit` (default for new installs and existing v0.1.0 configs): consult AKB only when you
+    explicitly request or authorize it for a task.
+  - `context_aware`: proactively search existing AKB knowledge when it could meaningfully improve a
+    development, design, research, or other relevant task, skipping trivial or unrelated requests.
+  - `always`: search existing AKB knowledge at the start of substantive tasks where it could
+    reasonably contribute, avoiding redundant searches, greetings, trivial operations, and
+    unrelated administrative tasks.
+- **Explicit opt-out always wins**: telling an agent not to consult AKB overrides proactive
+  consultation in every mode.
+- **No extra permissions**: consultation policy encourages read-only retrieval of existing
+  knowledge only. It never grants additional MCP permissions and never independently authorizes
+  knowledge modifications, file imports, media acquisition or downloads, processing or
+  reprocessing, external AI inference, configuration or permission changes, or uploading private
+  knowledge to unrelated external tools.
+- **Tool selection depends on the client**: consultation policy provides clear, consistent
+  instructions to connected clients, but whether an agent invokes AKB automatically on a given
+  task remains dependent on the client and its harness.
+- **Updating existing integrations and restarting sessions**: changing `agents.consultation_policy`
+  in **AKB Setup** (or running `akb agents sync --yes` after `akb config set`) refreshes managed
+  skill files for integrations pointing to that `config.toml` without overwriting unrelated user
+  skills or locally modified files. Restart active agent sessions so the client reloads updated
+  skill files and receives fresh MCP server instructions on initialization.
+
 ## Files, backups and uninstall
 
-- `akb agents install` copies `SKILL.md` and all
-  `references/*.md` files from the packaged canonical skill (`src/akb/skills/akb/`) and injects
-  minimal client-specific explicit-invocation controls (`disable-model-invocation: true` for Claude
-  Code; `agents/openai.yaml` with `policy.allow_implicit_invocation: false` for Codex) without
-  altering the canonical skill.
+- `akb agents install` and `akb agents sync` copy `SKILL.md` and all
+  `references/*.md` files from the packaged canonical skill (`src/akb/skills/akb/`) and render
+  consistent client-specific consultation controls (for example, `disable-model-invocation: true`
+  for Claude Code and `policy.allow_implicit_invocation: false` for Codex under `explicit`, or
+  enabling model/implicit invocation under `context_aware` and `always`) without altering the
+  canonical skill.
 - **Configuration preservation**: Existing unrelated MCP servers, settings, and unknown keys are
   preserved. Strict JSON files are validated before editing (JSONC with comments is rejected rather
   than silently stripped). Codex TOML edits use delimited `# akb-managed-mcp-start` /
