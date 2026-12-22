@@ -144,6 +144,28 @@ def current_record(job: Path) -> dict | None:
     return None
 
 
+def attributed(record: dict) -> list[dict]:
+    """Return the frame descriptions of a record with the provider and model that wrote them.
+
+    Some records name the configured local model although another provider answered. The record's
+    own provenance settles it. The stored file is not changed, and nothing is guessed when several
+    models took part.
+    """
+    origins = {
+        (item["provider"], item.get("model"))
+        for item in record.get("providers") or ()
+        if item.get("operation") == "vision" and item.get("provider")
+    }
+    result = []
+    for item in record.get("visual_observations") or ():
+        if "provider" not in item and origins:
+            provider, model = next(iter(origins)) if len(origins) == 1 else (None, None)
+            digest = item.get("model_digest") if provider == "ollama" else None
+            item = {**item, "provider": provider, "model": model, "model_digest": digest}
+        result.append(item)
+    return result
+
+
 def automated(record: dict) -> dict:
     """Return the relevance outcome reached without the reader's decision."""
     return record.get("automated_relevance") or record.get("routing") or {}

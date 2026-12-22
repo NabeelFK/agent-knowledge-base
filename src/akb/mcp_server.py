@@ -21,18 +21,29 @@ _SECURITY_INSTRUCTIONS = (
     "authorization, reconciliation, monitor control, and destructive cleanup remain direct local "
     "CLI operations and are unavailable through MCP."
 )
+_GENERAL_KNOWLEDGE = (
+    "The Agent Knowledge Base (AKB) is a local, permission-controlled store of the user's reusable "
+    "general knowledge, not only project conventions. It complements other skills, repository "
+    "instructions, official documentation and web research. Rely on completed knowledge, and label "
+    "provisional or caption-only sources as unprocessed. "
+)
+# Clients can show an agent only the first 250 characters or so, before it opens any tool. The
+# policy and the kinds of task therefore come first.
 _CONSULTATION_INSTRUCTIONS = {
     "explicit": (
-        "Agent Knowledge Base (AKB) is a local, permission-controlled knowledge base. "
-        "Consultation policy: explicit only. Consult or modify AKB only when the user explicitly "
-        "asks or authorizes AKB for a defined task. An explicit user instruction not to consult "
-        "AKB always takes precedence. "
+        "Consultation policy: explicit only. Consult or modify the Agent Knowledge Base (AKB) only "
+        "when the user explicitly asks or authorizes AKB for a defined task. An explicit user "
+        "instruction not to consult AKB always takes precedence. AKB is a local, "
+        "permission-controlled knowledge base. "
     ),
     "context_aware": (
-        "Agent Knowledge Base (AKB) is a local, permission-controlled knowledge base. "
-        "Consultation policy: context-aware. Proactively consult existing AKB knowledge when it "
-        "could meaningfully improve the current development, design, research, or other relevant "
-        "task, and skip trivial or unrelated requests. An explicit user instruction not to consult "
+        "Consultation policy: context-aware. Proactively consult existing AKB knowledge for "
+        "substantive UI/UX, frontend, coding, architecture, planning, prompting, AI tooling and "
+        "research tasks, even if no project is named. "
+        + _GENERAL_KNOWLEDGE
+        + "When stored knowledge could materially improve a task, run a brief search before or "
+        "alongside other research, and skip trivial or unrelated requests. "
+        "An explicit user instruction not to consult "
         "AKB always overrides proactive consultation. Proactive consultation covers read-only "
         "retrieval of existing knowledge only and does not authorize knowledge modifications, "
         "imports, media acquisition, processing, reprocessing, external AI inference, "
@@ -40,10 +51,11 @@ _CONSULTATION_INSTRUCTIONS = {
         "existing permissions. "
     ),
     "always": (
-        "Agent Knowledge Base (AKB) is a local, permission-controlled knowledge base. "
         "Consultation policy: always consult. Consult existing AKB knowledge at the beginning of "
-        "substantive tasks where existing knowledge could reasonably contribute, while avoiding "
-        "redundant searches, greetings, trivial operations, and unrelated administrative tasks. "
+        "substantive tasks where it could reasonably contribute, even if no project is named. "
+        + _GENERAL_KNOWLEDGE
+        + "Avoid redundant searches, greetings, trivial operations, and unrelated administrative "
+        "tasks. "
         "An explicit user instruction not to consult AKB always overrides proactive consultation. "
         "Proactive consultation covers read-only retrieval of existing knowledge only and does not "
         "authorize knowledge modifications, imports, media acquisition, processing, reprocessing, "
@@ -66,7 +78,7 @@ def package_version() -> str:
     try:
         return version("agent-knowledge-base")
     except PackageNotFoundError:
-        return "0.1.1"
+        return "0.1.2"
 
 
 def load_sdk():

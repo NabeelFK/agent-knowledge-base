@@ -150,10 +150,14 @@ Your decision is stored separately from the automated one, with its date and rea
 
 | Decision | Effect |
 | --- | --- |
-| `relevant` | The next `akb extract` processes the source and skips the relevance check. Text that is not clearly sufficient is used as it is, without retrieving media on a guess |
+| `relevant` | The next `akb extract` processes the source and skips the relevance check. Text that is not clearly sufficient is used as it is. If it holds nothing that can be quoted, AKB gets the video when downloads are permitted |
 | `irrelevant` | The source is skipped, and its resources leave the lists. Its note gets a notice. Nothing is deleted |
 | `review` | Batches skip the source until you decide |
 | `clear` | The automated outcome applies again |
+
+## What makes a record complete
+
+A finished record needs content that AKB can quote from the source. Takeaways that a model wrote are never enough, whichever provider wrote them. A takeaway that shares almost no wording with the evidence it cites moves to the suggestions, which are labelled as AKB's own. This comparison works for English evidence only. Without quotable content the source stays `incomplete` with the flag `no_sufficient_grounded_knowledge`.
 
 ## Process a source again
 

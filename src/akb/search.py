@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from akb.collections import resolve
 from akb.config import Config
 from akb.errors import AKBError, RequestError
-from akb.paths import managed_file
+from akb.paths import managed_file, source_platform
 from akb.records import (
     assessment_sql,
     current_record,
@@ -185,7 +185,7 @@ def creator_names(post: dict) -> list[str]:
 
 def describe_source(entry: Entry, post: dict, row: sqlite3.Row, decision: dict | None) -> None:
     """Add the filters that a source contributes to its own entry and to its resources."""
-    entry.mark("platform", post.get("platform", "instagram"))
+    entry.mark("platform", source_platform(post) or "unknown")
     entry.mark("source_type", post["kind"])
     entry.mark("category", row["category"])
     entry.mark("tag", *json.loads(row["tags"]))

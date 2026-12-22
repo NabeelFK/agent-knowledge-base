@@ -18,9 +18,30 @@ Run `akb doctor`, `akb status` and `akb process --dry-run` against the restored 
 
 ## Upgrade an older database
 
-AKB uses SQLite schema version 12. The first writable open upgrades older databases. Read-only commands and dry runs leave the schema alone. Each migration uses one transaction, so an interrupted upgrade can resume from the prior complete version. Before upgrading, keep a versioned backup. To return to an older AKB version, restore the entire workspace from that backup.
+AKB v0.1.2 uses SQLite schema version 13. Upgrading from any earlier version is supported, including directly from v0.1.0 and v0.1.1, which both use version 12. Opening an upgraded database with an earlier AKB is not. The earlier version stops with "File is not a supported AKB database" and changes nothing.
 
-Version 4 adds collections and reassessment. Versions 5–7 add the inbox, jobs, checkpoints and provider cooldowns. Version 8 keeps the earlier Discord capture state for [legacy maintenance](capture.md#retired-discord). Versions 9–11 add Telegram delivery, consent, replay protection and encrypted holds. Version 12 adds scoped agent execution requests. The upgrade preserves existing rows and leaves unknown historical scopes unknown.
+The first command that writes to the workspace upgrades the database. Read-only commands and dry runs leave it alone. AKB does this in one step:
+
+1. It locks the database, so other AKB processes wait.
+2. It saves a copy as `backups/state-schema-<version>-<id>.sqlite3` in the workspace, including recent changes that SQLite still holds in a separate file. It then checks the copy's integrity, version and row counts.
+3. It upgrades in a single transaction. If the upgrade fails or the computer stops, the earlier database remains.
+
+If AKB cannot save or verify the copy, it does not upgrade. Free some disk space, check your access to the `backups` folder and try again.
+
+Later starts make no more copies. AKB never replaces or deletes a backup. You can delete one when you no longer need to go back. A backup holds the same private data as the database, so protect it in the same way. It covers the database only. For a complete backup, [copy the whole workspace and the configuration](#back-up-a-workspace) before you upgrade.
+
+### Return to an earlier version
+
+1. Stop the monitor, exit the tray and Setup, and close agent sessions that use AKB.
+2. In the workspace, move `state.sqlite3` to another folder and keep it. Move `state.sqlite3-journal`, `state.sqlite3-wal` and `state.sqlite3-shm` with it if they exist.
+3. Copy the backup from `backups` to `state.sqlite3` in the workspace.
+4. Install the earlier version in the same location, then run `akb doctor` and `akb status`.
+
+Work done after the upgrade is not in the restored database. Notes and downloaded media from that time stay on disk, but the earlier database does not know about them. The external requests counted since the upgrade are missing too, so your providers may have counted more than AKB shows. Restoring can bring back Telegram captures that you deleted since then. The configuration needs no change: v0.1.0 ignores the newer consultation setting.
+
+### What each version adds
+
+Version 4 adds collections and reassessment. Versions 5–7 add the inbox, jobs, checkpoints and provider cooldowns. Version 8 keeps the earlier Discord capture state for [legacy maintenance](capture.md#retired-discord). Versions 9–11 add Telegram delivery, consent, replay protection and encrypted holds. Version 12 adds scoped agent execution requests. Version 13 adds a record of external AI requests made outside the queue. The upgrade preserves existing rows and leaves unknown historical scopes unknown.
 
 Earlier unencrypted Telegram captures and pairings remain as they were. While those captures remain, setup and sync stop with `telegram_plaintext_present`; Telegram status shows `plaintext_legacy`. Review the earlier parts with the owner's inbox commands. After reviewing the [purge warning](telegram-privacy.md#purge-and-key-erasure), use `akb telegram purge` to remove the old captures before creating a new workspace key and consenting again. Purge cannot be undone.
 

@@ -4,6 +4,7 @@ from akb import scheduler
 from akb.config import Config, config_path
 from akb.config_service import ConfigurationService
 from akb.errors import RequestError
+from akb.external_usage import DirectRequests, ExternalAllowanceReached
 from akb.intelligence.providers import (
     PROVIDER_SPECS,
     ProviderRouter,
@@ -411,20 +412,42 @@ def providers_command(config: Config, args) -> int:
                 "external_access_denied",
             )
         authorize_external(config, spec.id, operation="test", includes_images=False)
-    provider = build_provider(config, spec.id)
     schema = {
         "type": "object",
         "properties": {"ok": {"type": "boolean"}},
         "required": ["ok"],
         "additionalProperties": False,
     }
-    reply = provider.chat(
-        'Return JSON {"ok": true} only.',
-        {"ping": "synthetic"},
-        schema,
-        output_tokens=64,
-        operation="test",
-    )
+    provider = build_provider(config, spec.id)
+
+    def ask() -> dict:
+        return provider.chat(
+            'Return JSON {"ok": true} only.',
+            {"ping": "synthetic"},
+            schema,
+            output_tokens=64,
+            operation="test",
+        )
+
+    if spec.locality == "external":
+        # A live test is one external request like any other, so it uses the daily allowance.
+        with database(config.database) as conn:
+            requests = DirectRequests(conn, config, "provider_test")
+            try:
+                requests.begin(spec.id, "test", model_for_provider(config, spec.id))
+            except ExternalAllowanceReached as error:
+                raise RequestError(str(error), error.code) from None
+            provider.before_retry = requests.retry
+            try:
+                reply = ask()
+            except ExternalAllowanceReached as error:
+                raise RequestError(str(error), error.code) from None
+            except BaseException as error:
+                requests.finish(error)
+                raise
+            requests.finish(None)
+    else:
+        reply = ask()
     output = {
         "provider": spec.id,
         "ok": reply.get("ok") is True,

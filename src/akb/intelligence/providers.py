@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1340,6 +1340,8 @@ def _encode_image(image: Path, *, provider_id: str = "") -> tuple[str, str]:
 
 class BaseProvider:
     bounded_dispatch = False
+    # Called before a transport retry, so that every request sent is counted.
+    before_retry: Callable[[], None] | None = None
 
     spec: ProviderSpec
 
@@ -2219,6 +2221,12 @@ class _HTTPAPIProvider(BaseProvider):
             url, data=raw_body, headers={"Content-Type": "application/json", **headers}
         )
         retries = 0 if self.bounded_dispatch else self.config.providers.retries
+
+        def pause(attempt: int) -> None:
+            time.sleep(min(2**attempt, 4))
+            if self.before_retry is not None:
+                self.before_retry()
+
         for attempt in range(retries + 1):
             try:
                 with opener.open(request, timeout=self.config.providers.timeout) as resp:
@@ -2255,7 +2263,7 @@ class _HTTPAPIProvider(BaseProvider):
                         retry_after_seconds=retry_after,
                     ) from None
                 if error.code in {500, 502, 503, 504} and attempt < retries:
-                    time.sleep(min(2**attempt, 4))
+                    pause(attempt)
                     continue
                 code = (
                     "ambiguous_transport"
@@ -2267,7 +2275,7 @@ class _HTTPAPIProvider(BaseProvider):
                 ) from None
             except (URLError, TimeoutError, OSError):
                 if attempt < retries:
-                    time.sleep(min(2**attempt, 4))
+                    pause(attempt)
                     continue
                 raise ProviderError(
                     "API endpoint unreachable or timed out.", "timeout", provider=self.spec.id
@@ -2663,12 +2671,15 @@ class ProviderRouter:
         workload_authorization: WorkloadAuthorization | None = None,
         before_dispatch=None,
         after_dispatch=None,
+        accounting=None,
     ) -> None:
         self.config = config
         self._ollama_client = ollama_client
         self.workload_authorization = workload_authorization
         self._before_dispatch = before_dispatch
         self._after_dispatch = after_dispatch
+        # Counts the external requests of a run without a queue job. The worker uses the hooks.
+        self.accounting = accounting
         self._dispatch_managed = False
         self._workload_requests_used = 0
         self._workload_failures_seen = 0
@@ -2812,6 +2823,10 @@ class ProviderRouter:
             )
             if self._before_dispatch is not None:
                 self._before_dispatch(provider_id, op, model, image is not None)
+            counted = external and self.accounting is not None
+            if counted:
+                self.accounting.begin(provider_id, op, model)
+                provider.before_retry = self.accounting.retry
             if bounded and not self._dispatch_managed:
                 self._workload_requests_used += 1
             try:
@@ -2819,6 +2834,8 @@ class ProviderRouter:
                     system, data, schema, image=image, output_tokens=output_tokens, operation=op
                 )
             except BaseException as error:
+                if counted:
+                    self.accounting.finish(error)
                 if bounded and not self._dispatch_managed:
                     self._workload_failures_seen += 1
                     code = getattr(error, "code", "")
@@ -2832,6 +2849,8 @@ class ProviderRouter:
                 if self._after_dispatch is not None:
                     self._after_dispatch(provider_id, op, model, image is not None, error)
                 raise
+            if counted:
+                self.accounting.finish(None)
             if self._after_dispatch is not None:
                 self._after_dispatch(provider_id, op, model, image is not None, None)
             self.last_metrics = dict(provider.last_metrics)

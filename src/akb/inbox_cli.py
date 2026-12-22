@@ -9,7 +9,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akb import inbox, queue_service, queue_watch, queue_worker
+from akb import acquisition, inbox, queue_service, queue_watch, queue_worker
 from akb.config import Config, config_path, load_config
 from akb.errors import RequestError
 from akb.intelligence.providers import (
@@ -68,6 +68,20 @@ def add_inbox_parsers(commands) -> None:
 
     q = commands.add_parser("queue", help="Inspect and manage durable processing jobs")
     q_actions = q.add_subparsers(dest="queue_action", required=True)
+
+    q_add = q_actions.add_parser(
+        "add", help="Queue a group of imported sources without deciding their relevance"
+    )
+    q_add.add_argument("--collection", help="Use only the sources of this collection")
+    q_add.add_argument(
+        "--relevance",
+        choices=acquisition.BATCH_RELEVANCE,
+        default="review",
+        help="Current relevance of the sources to queue (default: review, the uncertain ones)",
+    )
+    q_add.add_argument("--limit", type=int, default=20, help="Maximum sources to queue (1-100)")
+    q_add.add_argument("--priority", type=int, help="Priority of the new jobs")
+    q_add.add_argument("--dry-run", action="store_true", help="Show the batch without queueing it")
 
     q_list = q_actions.add_parser("list", help="List processing jobs ordered by priority")
     q_list.add_argument("--state", help="Filter by job state")
@@ -229,7 +243,18 @@ def add_inbox_parsers(commands) -> None:
     )
 
     add_json(
-        q_list, q_get, q_status, q_prio, q_att, q_chk, q_rec, q_run, q_plan, q_watch, q_monitor
+        q_add,
+        q_list,
+        q_get,
+        q_status,
+        q_prio,
+        q_att,
+        q_chk,
+        q_rec,
+        q_run,
+        q_plan,
+        q_watch,
+        q_monitor,
     )
 
 
@@ -598,6 +623,35 @@ def queue_command(config: Config, args: argparse.Namespace) -> int:
         getattr(args, "dry_run", False)
     )
     with database(config.database, readonly=readonly) as conn:
+        if action == "add":
+            if conn is None:
+                raise RequestError("Import your saved posts first.", "workspace_unavailable")
+            result = acquisition.queue_batch(
+                conn,
+                config,
+                collection=args.collection,
+                relevance=args.relevance,
+                limit=args.limit,
+                priority=args.priority,
+                dry_run=args.dry_run,
+            )
+            if args.json:
+                emit(result)
+                return 0
+            verb = "Would queue" if args.dry_run else "Queued"
+            print(
+                f"{verb} {len(result['sources'])} of {result['matched']} matching source(s). "
+                f"{result['remaining']} more can follow."
+            )
+            for reason, count in result["skipped"].items():
+                print(f"  skipped {count}: {reason.replace('_', ' ')}")
+            print("No relevance decision was recorded.")
+            if not result["monitor_may_download"]:
+                print(
+                    "The monitor may not download videos (media.automatic_download is off). "
+                    "'akb queue run' downloads for that run unless you add --no-download."
+                )
+            return 0
         if action == "list":
             limit = config.inbox.default_list_limit if args.limit is None else args.limit
             result = queue_service.list_jobs(

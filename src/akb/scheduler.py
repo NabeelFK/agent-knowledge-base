@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from akb import inbox, records
+from akb import external_usage, inbox, records
 from akb.config import Config
 from akb.errors import RequestError
 from akb.intelligence.providers import (
@@ -22,6 +22,7 @@ from akb.intelligence.providers import (
     model_for_provider,
     provider_readiness,
 )
+from akb.paths import source_platform, supported_video
 from akb.queue_service import (
     CLAIMABLE_STATES,
     RECONCILIATION_REASONS,
@@ -443,7 +444,11 @@ def clear_provider_cooldown(
     note: str = "",
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Explicitly clear a cached cooldown without granting auth or erasing failure history."""
+    """End a provider hold, including one that waited for the owner.
+
+    This grants no authorization and keeps the failure history. A job with an uncertain outcome
+    still needs its own reconciliation, and the next failure holds the provider again.
+    """
     if conn is None or not scheduled(conn):
         raise RequestError(
             "Workspace database requires schema migration (v7) for provider runtime state.",
@@ -463,6 +468,7 @@ def clear_provider_cooldown(
         "scope_key": scope_key,
         "previous_cooldown_until": row["cooldown_until"],
         "previous_availability": row["availability"],
+        "previous_owner_action_required": bool(row["owner_action_required"]),
         "diagnostic_history_preserved": True,
         "grants_authorization": False,
     }
@@ -475,8 +481,8 @@ def clear_provider_cooldown(
             """UPDATE provider_runtime_state
             SET cooldown_until = '', cooldown_reason = ?, cooldown_source = 'manual_clear',
                 availability = CASE
-                    WHEN availability IN ('rate_limited', 'quota_exhausted', 'unavailable')
-                    THEN 'unknown' ELSE availability END,
+                    WHEN availability = 'available' THEN availability ELSE 'unknown' END,
+                owner_action_required = 0,
                 observed_at = ?
             WHERE provider_id = ? AND scope_key = ?""",
             (reason, stamp, provider_id, scope_key),
@@ -502,15 +508,10 @@ def unattended_external_budget(
 ) -> dict[str, Any]:
     """Compute owner-authorized unattended external processing state and remaining daily requests."""
     stamp = now_iso or now()
-    dt = datetime.fromisoformat(stamp)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    utc_dt = dt.astimezone(timezone.utc)
-    day_start = utc_dt.strftime("%Y-%m-%dT00:00:00")
-    next_reset = (
-        datetime(utc_dt.year, utc_dt.month, utc_dt.day, tzinfo=timezone.utc) + timedelta(days=1)
-    ).isoformat(timespec="seconds")
-    hour_ago = (utc_dt - timedelta(hours=1)).isoformat(timespec="seconds")
+    moment = datetime.fromisoformat(stamp)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    hour_ago = (moment.astimezone(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
 
     eligible_providers = [
         pid
@@ -522,44 +523,23 @@ def unattended_external_budget(
         and config.providers.allow_unattended_external
         and eligible_providers
     )
-    used_today = 0
-    failures_hour = 0
-    if conn is not None and checkpointed(conn):
-        # Count both bare task names and the worker's external_<task> markers.
-        # Downloads and other side effects share this table for reconciliation.
-        inference = """operation IN ('relevance', 'synthesis', 'vision', 'reassessment',
-                       'external_relevance', 'external_synthesis', 'external_vision',
-                       'external_reassessment')
-                       AND provider_id NOT IN ('', 'ollama')"""
-        used_today = int(
-            conn.execute(
-                f"SELECT COUNT(*) FROM job_dispatch_markers WHERE {inference} AND created_at >= ?",
-                (day_start,),
-            ).fetchone()[0]
-        )
-        failures_hour = int(
-            conn.execute(
-                f"""SELECT COUNT(*) FROM job_dispatch_markers
-                WHERE {inference} AND status IN ('failed', 'uncertain') AND created_at >= ?""",
-                (hour_ago,),
-            ).fetchone()[0]
-        )
-    daily_limit = int(config.providers.unattended_max_requests_per_day)
+    today = external_usage.allowance(conn, config, stamp)
+    remaining = today["remaining"]
+    failures_hour = external_usage.requests_since(conn, hour_ago, ("failed", "uncertain"))
     hourly_failure_limit = int(config.providers.unattended_max_failures_per_hour)
-    remaining = max(0, daily_limit - used_today)
     return {
         "enabled": enabled,
         "configured_opt_in": bool(config.providers.allow_unattended_external),
         "external_enabled": bool(config.providers.allow_external),
         "allowed_providers": eligible_providers,
-        "daily_request_limit": daily_limit,
-        "requests_used_today": used_today,
+        "daily_request_limit": today["limit"],
+        "requests_used_today": today["used"],
         "requests_remaining_today": remaining,
         "hourly_failure_limit": hourly_failure_limit,
         "failures_last_hour": failures_hour,
         "daily_limit_reached": enabled and remaining <= 0,
         "failure_limit_reached": enabled and failures_hour >= hourly_failure_limit,
-        "next_reset_at": next_reset,
+        "next_reset_at": today["next_reset_at"],
         "external_images_allowed": bool(config.providers.allow_external_images),
         "external_reassessment_allowed": bool(config.providers.allow_external_reassessment),
         "notice": UNATTENDED_BUDGET_NOTICE,
@@ -917,6 +897,7 @@ def evaluate_job_schedule(
             "owner_action_required": True,
         }
     post = json.loads(src["payload"])
+    platform = source_platform(post)
     override = records.decision_for(conn, sid)
     if jtype != "reassess" and override and override["decision"] == "irrelevant":
         return {
@@ -959,13 +940,10 @@ def evaluate_job_schedule(
             config.intelligence.vision
             and (post.get("kind") == "image" or post.get("attached_images"))
         )
-        req_ops = ["synthesis"] if post.get("platform") == "manual" else ["relevance", "synthesis"]
+        req_ops = ["synthesis"] if platform == "manual" else ["relevance", "synthesis"]
         if needs_vision:
             req_ops.append("vision")
-    video = jtype != "reassess" and (
-        (post.get("platform") == "instagram" and post.get("kind") == "reel")
-        or (post.get("platform") == "tiktok" and post.get("kind") == "video")
-    )
+    video = jtype != "reassess" and supported_video({**post, "identity_resolved": True})
     if video and no_download:
         from akb.paths import managed_child
         from akb.processing import published
@@ -1026,10 +1004,10 @@ def evaluate_job_schedule(
     if (
         jtype != "reassess"
         and not no_download
-        and post.get("platform") in {"instagram", "tiktok"}
+        and platform in {"instagram", "tiktok"}
         and post.get("kind") in {"reel", "video"}
     ):
-        pot_ext.append(f"media_acquisition:{post['platform']}")
+        pot_ext.append(f"media_acquisition:{platform}")
 
     base["required_providers"] = req_providers
     base["effective_models"] = eff_models
@@ -1143,6 +1121,16 @@ def evaluate_job_schedule(
             }
 
     all_local = all(p == "ollama" for p in req_providers)
+    if not all_local and not unattended:
+        # The monitor makes this check above, before it mints an authorization.
+        today = external_usage.allowance(conn, config, stamp)
+        if today["remaining"] <= 0:
+            return {
+                **base,
+                "decision": "deferred_budget",
+                "reason_code": external_usage.DAILY_LIMIT,
+                "next_eligible_at": today["next_reset_at"],
+            }
     return {
         **base,
         "decision": "ready_local" if all_local else "ready",

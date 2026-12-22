@@ -15,6 +15,7 @@ from akb.config_cli import add_config_parser, config_command
 from akb.credentials import claim_environment
 from akb.discord_cli import add_discord_parser, discord_command
 from akb.errors import AKBError, ProcessingError
+from akb.external_usage import DirectRequests, ExternalAllowanceReached
 from akb.importers.instagram import parse_export
 from akb.inbox_cli import add_inbox_parsers, inbox_command, queue_command
 from akb.intelligence.ocr import invoke
@@ -373,7 +374,11 @@ def extract_knowledge(config: Config, args: argparse.Namespace, *, stats=None) -
         ollama_client = (
             Ollama(config.ollama) if intelligence_mode(config)["requires_ollama"] else None
         )
-        client = ProviderRouter(config, ollama_client=ollama_client)
+        client = ProviderRouter(
+            config,
+            ollama_client=ollama_client,
+            accounting=DirectRequests(connection, config, "extract"),
+        )
         paths = note_paths(config.vault) if args.write_note and config.vault else None
         for row in rows:
             key = row["id"]
@@ -401,6 +406,13 @@ def extract_knowledge(config: Config, args: argparse.Namespace, *, stats=None) -
                 managed_child(job_path(config, key), "failure.json").unlink(missing_ok=True)
                 print(f"{key} {record.get('status', 'legacy_complete')}")
                 failed |= record.get("status") == "incomplete"
+            except ExternalAllowanceReached as error:
+                # The source keeps its finished steps and stays eligible for a later run.
+                print(f"{key} not finished. {error}", file=sys.stderr)
+                if stats is not None:
+                    stats["stopped"] = str(error)
+                failed = True
+                break
             except (AKBError, OSError, ValueError) as error:
                 if isinstance(error, AKBError):
                     detail = str(error)

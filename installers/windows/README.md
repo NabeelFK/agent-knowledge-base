@@ -13,4 +13,4 @@ Use a new output directory. The build checks that bundled Python can import the 
 
 The Start Menu entry **AKB Setup** opens first-time setup or edits the saved configuration. **Open configuration…** selects another existing file. The **AKB Tray** entry starts the separately installed tray utility. Keep the installation folder available if a browser has loaded the unpacked extension from it.
 
-The build copies the project license, third-party notices and matching .NET runtime pack licenses. Pass --nuget-packages if the runtime packs are outside the default NuGet cache. Keep upstream wheel notices intact. Version 0.1.0 is unsigned. Verify the final payload and publish its SHA-256 digest.
+The build copies the project license, third-party notices and matching .NET runtime pack licenses. Pass --nuget-packages if the runtime packs are outside the default NuGet cache. Keep upstream wheel notices intact. Release installers are unsigned. Verify the final payload and publish its SHA-256 digest.

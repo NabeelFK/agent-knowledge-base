@@ -209,6 +209,8 @@ def reassessment_command(config: Config, args) -> int:
         print(
             ", ".join(f"{value} {key.replace('_', ' ')}" for key, value in result["totals"].items())
         )
+        if result.get("stopped"):
+            print(f"{result['message']} Continue with 'akb reassess resume {result['run_id']}'.")
     else:
         print("Scope  " + ", ".join(shown(value) for value in result["scope"]))
         selection_count = result["selected"]

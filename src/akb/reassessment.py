@@ -12,6 +12,7 @@ from akb import collections, retrieval, search
 from akb.config import Config
 from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, RequestError
+from akb.external_usage import DirectRequests, ExternalAllowanceReached
 from akb.intelligence.evidence import TOPIC_PROMPT, polluted, text_payload
 from akb.intelligence.ollama import Ollama
 from akb.intelligence.pipeline import caption_evidence, model_text, review_topic, topic_decision
@@ -471,6 +472,7 @@ def _work(conn, config, run_id: str, *, client=None, fence=None) -> dict:
         (run_id,),
     ).fetchall()
     index_errors = []
+    stopped: dict = {}
     try:
         for item in pending:
             key = item["source_id"]
@@ -493,9 +495,17 @@ def _work(conn, config, run_id: str, *, client=None, fence=None) -> dict:
                 if client is None:
                     selected = config.providers.reassessment or config.providers.default
                     ollama_client = Ollama(config.ollama) if selected == "ollama" else None
-                    client = ProviderRouter(config, ollama_client=ollama_client)
+                    client = ProviderRouter(
+                        config,
+                        ollama_client=ollama_client,
+                        accounting=DirectRequests(conn, config, "reassess"),
+                    )
                 result = classify(config, client, key, raw, row["evidence"])
                 state = "classified" if "decision" in result else "insufficient"
+            except ExternalAllowanceReached as error:
+                # Pending items keep their place. 'akb reassess resume' continues with them.
+                stopped = {"stopped": error.code, "message": str(error)}
+                break
             except AKBError:
                 unavailable = not getattr(client, "checked", {})
                 _persist(
@@ -522,7 +532,7 @@ def _work(conn, config, run_id: str, *, client=None, fence=None) -> dict:
             ).fetchone()
         ):
             index_errors = search.update(conn, config)
-    return {**status(conn, run_id), "index_errors": len(index_errors)}
+    return {**status(conn, run_id), "index_errors": len(index_errors), **stopped}
 
 
 def execute_source_in_tx(

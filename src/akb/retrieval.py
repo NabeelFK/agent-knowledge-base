@@ -8,6 +8,7 @@ origin of such text and never mix it with AKB's own wording.
 
 import json
 import os
+import re
 import sqlite3
 from collections import Counter
 from dataclasses import replace
@@ -20,10 +21,11 @@ from akb.config import SEARCH_SCOPES, Config
 from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, RequestError
 from akb.intelligence.presentation import creator_name
-from akb.paths import SOURCE_ID, managed_child, managed_file
+from akb.paths import SOURCE_ID, managed_child, managed_file, source_platform
 from akb.processing import removed_media
 from akb.records import (
     assessment_sql,
+    attributed,
     automated,
     current_record,
     decisions,
@@ -151,21 +153,47 @@ def source_status(row: sqlite3.Row, decision: dict | None, failed: bool) -> str:
     return "failed" if status == "pending" and (failed or row["state"] == "failed") else status
 
 
+# What a reader may conclude from a source. Finished knowledge needs no notice.
+KNOWLEDGE_NOTICES = {
+    "provisional": "Processing did not finish. Treat this content as provisional, not as knowledge "
+    "that AKB grounded in evidence.",
+    "caption_only": "Not processed yet. Only the imported caption exists. AKB has not examined the "
+    "media or verified any claim, so do not cite this as completed knowledge.",
+    "metadata_only": "Not processed yet. Only a link and its metadata exist, without any content.",
+    "irrelevant": "Marked irrelevant and left out of normal search.",
+}
+
+
+def knowledge_state(status: str, processed: bool, captioned: bool) -> str:
+    """Separate finished knowledge from source material that AKB only stores."""
+    if status == "complete":
+        return "completed"
+    if status == "irrelevant":
+        return "irrelevant"
+    if processed:
+        return "provisional"
+    return "caption_only" if captioned else "metadata_only"
+
+
 def brief(conn: sqlite3.Connection, config: Config, row: sqlite3.Row, decision: dict | None):
     """Describe a source the same way in every result."""
     post = json.loads(row["payload"])
     known = row["status"] is not None
+    status = source_status(row, decision, failure(config, row["id"]) is not None)
+    state = knowledge_state(status, known, any(text.strip() for text in post.get("captions", ())))
     return {
         "source_id": row["id"],
         "title": row["title"],
         "category": row["category"],
         "tags": json.loads(row["tags"]) if known else post.get("hashtags", []),
-        "platform": post.get("platform", "instagram"),
+        "platform": source_platform(post) or "unknown",
         "source_type": post["kind"],
         "creator": creator_name(post.get("creator") or {}) or next(iter(names(post)), None),
         "url": post["url"] or None,
         "saved_on": index.saved_on(post),
-        "status": source_status(row, decision, failure(config, row["id"]) is not None),
+        "status": status,
+        "knowledge_state": state,
+        "knowledge_notice": KNOWLEDGE_NOTICES.get(state),
         "relevance": relevance(row["id"], row, decision)["effective"],
         "review_status": row["review_status"],
         "stored_status": public_status(row["status"]) if known else None,
@@ -532,11 +560,7 @@ def supporting(config: Config, own: str | None, item: dict | None, excerpt: str)
     def compare(source: str, keys: list, *texts: object) -> None:
         known = [index.clean(text) for text in texts if text]
         if any(part in text or text in part for part in pieces for text in known if len(text) > 7):
-            found.update(
-                dict.fromkeys(
-                    (source, key) for key in keys if key and not str(key).startswith("visual-")
-                )
-            )
+            found.update(dict.fromkeys((source, key) for key in keys if key))
 
     if pieces and own is not None:
         knowledge = (load_record(config, own) or {}).get("knowledge") or {}
@@ -564,7 +588,7 @@ def result(conn: sqlite3.Connection, config: Config, hit: index.Hit, chosen: dic
         sources = [ref["source_id"] for ref in item["references"]]
     empty = dict.fromkeys(
         ("category", "platform", "source_type", "creator", "url", "saved_on", "status")
-        + ("relevance", "review_status")
+        + ("relevance", "review_status", "knowledge_state", "knowledge_notice")
     )
     common = {**empty, "tags": []}
     if own is not None:
@@ -652,13 +676,16 @@ def statement(item: dict) -> dict:
 def observations(record: dict) -> list[dict]:
     return [
         {
+            # Statements and notes cite a frame description by its position in the record.
+            "evidence_id": f"visual-{number}",
             "frame_id": item["frame_id"],
             "seconds": item.get("seconds"),
             "text": item["text"],
             "model": item.get("model"),
+            "provider": item.get("provider"),
             "origin": "unverified_observation",
         }
-        for item in record.get("visual_observations", [])
+        for number, item in enumerate(attributed(record), 1)
     ]
 
 
@@ -722,6 +749,10 @@ def limitations(conn, config, row, record, decision, evidence, frames) -> list[d
     status = source_status(row, decision, failure(config, row["id"]) is not None)
     if record is None:
         add("no_record", "This source has no stored knowledge.")
+        captioned = any(text.strip() for text in json.loads(row["payload"]).get("captions", ()))
+        state = knowledge_state(status, False, captioned)
+        if state != "irrelevant":
+            add(state, KNOWLEDGE_NOTICES[state])
     if status == "irrelevant":
         add("irrelevant", "This source is marked irrelevant and is left out of normal search.")
     elif status in {"review", "incomplete", "pending", "failed"} and record is not None:
@@ -833,6 +864,27 @@ def quotations(record: dict, texts: dict[str, dict]) -> list[dict]:
     return result
 
 
+def unknown_reference(
+    conn: sqlite3.Connection, record: dict | None, located: dict, reference: str
+) -> str:
+    """Say why a reference selects nothing, in terms that lead to a valid one."""
+    message = "This source has no evidence with that ID."
+    if record is None:
+        return f"{message} AKB has not processed it, so only its imported caption exists."
+    if re.fullmatch(r"visual-\d+", reference):
+        total = len(record.get("visual_observations") or ())
+        return (
+            f"{message} Its frame descriptions are visual-1 to visual-{total}."
+            if total
+            else f"{message} It has no frame descriptions."
+        )
+    if reference.startswith("visual-"):
+        row = conn.execute("SELECT source_id FROM visuals WHERE id = ?", (reference,)).fetchone()
+        if row is not None:
+            return f"{message} That retained frame belongs to {row['source_id']}."
+    return message if located["path"] else f"{message} The original is {located['state']}."
+
+
 def evidence(
     conn: sqlite3.Connection | None,
     config: Config,
@@ -844,7 +896,11 @@ def evidence(
     offset: int = 0,
     read_evidence=read_record,
 ) -> dict:
-    """Return original material. A reference selects one evidence item or one frame."""
+    """Return original material.
+
+    A reference selects one evidence item, one frame description (visual-1), one frame
+    (frame-000001) or one retained still (visual-<hash>).
+    """
     bounds(limit, offset)
     if unknown := set(kinds) - set(EVIDENCE_KINDS):
         raise RequestError(f"Unknown evidence kind: {sorted(unknown)[0]}.")
@@ -865,16 +921,22 @@ def evidence(
     described = observations(record) if record else []
     quotes = quotations(record, {item["evidence_id"]: item for item in items}) if record else []
     counts = Counter(item["kind"] for item in items)
+    frames = visuals(conn, config, key)
     if reference is not None:
-        items = [item for item in items if reference in (item["evidence_id"], item["frame_id"])]
-        described = [item for item in described if item["frame_id"] == reference]
+        still = next((item for item in frames if item["visual_id"] == reference), None)
+        single = [item for item in described if item["evidence_id"] == reference]
+        if single:
+            described, items = single, []
+            frame = single[0]["frame_id"]
+        else:
+            frame = still["frame_id"] if still else reference
+            items = [item for item in items if frame in (item["evidence_id"], item["frame_id"])]
+            described = [item for item in described if item["frame_id"] == frame]
+        frames = [still] if still else [item for item in frames if item["frame_id"] == frame]
         shown = {item["evidence_id"] for item in items}
         quotes = [item for item in quotes if item["evidence_id"] in shown]
-        if not items and not described:
-            state = (
-                "" if located["path"] else f" The evidence of this source is {located['state']}."
-            )
-            raise RequestError(f"This source has no evidence with that ID.{state}", "not_found")
+        if not items and not described and not frames:
+            raise RequestError(unknown_reference(conn, record, located, reference), "not_found")
     else:
         wanted = kinds or READABLE
         items = [item for item in items if item["kind"] in wanted]
@@ -895,11 +957,7 @@ def evidence(
         "quotes": quotes,
         "observations": described,
         "resources": [] if reference else linked_resources(conn, config, key),
-        "visuals": [
-            item
-            for item in visuals(conn, config, key)
-            if reference is None or item["frame_id"] == reference
-        ],
+        "visuals": frames,
     }
 
 
@@ -934,12 +992,20 @@ def visuals(conn: sqlite3.Connection | None, config: Config, key: str) -> list[d
     ]
 
 
+def unknown_visual(key: str) -> str:
+    """Tell a frame description or frame apart from the retained stills that this lookup covers."""
+    message = "No visual reference matches that ID."
+    if re.fullmatch(r"visual-\d+|frame-\d+", key):
+        return f"{message} {key} is evidence of one source. Look it up there as a reference."
+    return message
+
+
 def visual(conn: sqlite3.Connection | None, config: Config, key: str) -> dict:
     """Describe one retained frame, its source and the text recognized in it."""
     conn = ready(conn)
     row = conn.execute("SELECT * FROM visuals WHERE id = ?", (key,)).fetchone()
     if row is None:
-        raise RequestError("No visual reference matches that ID.", "not_found")
+        raise RequestError(unknown_visual(key), "not_found")
     source = row["source_id"]
     found = visual_brief(config, row)
     decision = decisions(conn).get(source)

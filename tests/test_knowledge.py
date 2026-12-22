@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sqlite3
 import struct
 import tempfile
@@ -982,7 +983,7 @@ class MigrationAndConfigTests(KnowledgeCase):
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
         conn.close()
         with self.connect() as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
             self.assertEqual(
                 tuple(conn.execute("SELECT id, payload, state FROM sources").fetchone()),
                 ("instagram-41", "{}", "pending"),
@@ -1179,13 +1180,98 @@ class NoteNamingTests(KnowledgeCase):
             {"frame_id": "a", "text": "A desk with shelves"},
             {"frame_id": "a", "text": "A toggle slides into view"},
         ]
-        text = "\n".join(visual_sections(frames, observations, cite))
-        self.assertLess(text.index("Toggle (00:02)"), text.index("Magnetic button (01:05.5)"))
+        taught = {"concepts": [{"quote": "A magnetic button follows the pointer."}]}
+        text = "\n".join(visual_sections(frames, observations, cite, knowledge=taught))
+        self.assertLess(text.index("Toggle (00:02)"), text.index("“Magnetic button” (01:05.5)"))
         self.assertIn("Unverified visual detail", text)
         for absent in ("desk", "slides", "Interaction sequence", "ocr-2"):
             self.assertNotIn(absent, text)
         self.assertEqual(cite("ocr-2"), "[^1]")
         self.assertIn("<!-- ocr-2 -->", cite.definitions()[0])
+
+    def headings(self, rows, observations=(), **options):
+        """Return the headings of stills given as (screen lines, reasons), one second apart."""
+        index, frames = {}, []
+        for number, (lines, reasons) in enumerate(rows, 1):
+            keys = []
+            for line in lines:
+                keys.append(f"ocr-{len(index) + 1}")
+                index[keys[-1]] = {"kind": "ocr", "frame_id": f"f{number}", "raw": line}
+            frames.append(
+                dict(
+                    seconds=number,
+                    frame_id=f"f{number}",
+                    embed="",
+                    review="automatic",
+                    evidence_ids=keys,
+                    reasons=reasons,
+                )
+            )
+        index.update(options.pop("index", {}))
+        text = "\n".join(visual_sections(frames, list(observations), Citations(index), **options))
+        return re.findall(r"^### (.*) \(\d\d:\d\d\)$", text, re.M), text
+
+    def test_a_still_heading_describes_its_own_frame(self):
+        seen = [
+            {
+                "frame_id": "f1",
+                "text": 'A headline reads "Fix it". Two phone mockups are shown side by side, each '
+                "with a plant detail screen, a large photo and a purchase button.",
+                "provider": "claude-cli",
+                "model": "claude-sonnet-5-6",
+            },
+            {
+                "frame_id": "f3",
+                "text": 'A list reads "1. App icon" and "2. Screenshots, 3. Privacy policy. Then '
+                'More" beside a photo.',
+            },
+            {"frame_id": "f2", "text": "A presenter sits at a desk with a laptop."},
+        ]
+        found, text = self.headings(
+            [
+                (["Search transactions"], ["interface text"]),
+                (["BENN"], ["interface text"]),
+                ([], []),
+            ],
+            seen,
+        )
+        self.assertEqual(
+            found,
+            [
+                "Two phone mockups are shown side by side, each with a plant detail screen",
+                "Interface screen",
+                'A list reads "1. App icon"',
+            ],
+        )
+        self.assertIn("Automatic frame descriptions: claude-sonnet-5-6", text)
+
+    def test_incidental_screen_text_is_not_a_heading(self):
+        taught = {"recommendations": [{"quote": "Keep the spacing between list rows consistent."}]}
+        speech = {"t": {"kind": "transcript", "raw": "Now look at the consistent spacing here."}}
+        rows = [
+            (["BENN", "9:41", "Search transactions"], ["interface text"]),
+            (["Example Creator Studio"], ["slide text"]),
+            (["LOOK AT THE CONSISTENT SPACING"], ["slide text"]),
+            (["const rows = 3;"], ["visible code"]),
+            (["Consistent list spacing"], ["slide text"]),
+            (["Row spacing guide"], []),
+            (["Row spacing guide"], []),
+        ]
+        found, _ = self.headings(
+            rows, knowledge=taught, creator="Example Creator Studio", index=speech
+        )
+        self.assertEqual(
+            found,
+            [
+                "Interface screen",
+                "Slide with text",
+                "Slide with text",
+                "Screen with code",
+                "On-screen text: “Consistent list spacing”",
+                "Source still",
+                "Source still",
+            ],
+        )
 
     def test_readable_names_avoid_collisions_and_keep_identity(self):
         taken = self.vault / "01 - Knowledge" / "UI and UX"

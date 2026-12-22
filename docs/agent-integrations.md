@@ -93,6 +93,8 @@ is allowed to do:
     explicitly request or authorize it for a task.
   - `context_aware`: proactively search existing AKB knowledge when it could meaningfully improve a
     development, design, research, or other relevant task, skipping trivial or unrelated requests.
+    General tasks qualify too, because AKB holds reusable knowledge and not only the conventions of
+    one project.
   - `always`: search existing AKB knowledge at the start of substantive tasks where it could
     reasonably contribute, avoiding redundant searches, greetings, trivial operations, and
     unrelated administrative tasks.
@@ -105,7 +107,9 @@ is allowed to do:
   knowledge to unrelated external tools.
 - **Tool selection depends on the client**: consultation policy provides clear, consistent
   instructions to connected clients, but whether an agent invokes AKB automatically on a given
-  task remains dependent on the client and its harness.
+  task remains dependent on the client and its harness. Some clients show the agent only the start
+  of these instructions, or a skill name without its description. If an agent does not consult AKB on
+  its own, ask it to check AKB.
 - **Updating existing integrations and restarting sessions**: changing `agents.consultation_policy`
   in **AKB Setup** (or running `akb agents sync --yes` after `akb config set`) refreshes managed
   skill files for integrations pointing to that `config.toml` without overwriting unrelated user

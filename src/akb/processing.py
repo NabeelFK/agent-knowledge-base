@@ -13,7 +13,7 @@ from akb.importers.instagram import normalize_url
 from akb.importers.tiktok import normalize_tiktok_url
 from akb.media import PUBLISHED, check_tool, download, extract_path, published_metadata
 from akb.models import configured_model
-from akb.paths import SOURCE_ID, expected_key, managed_child
+from akb.paths import SOURCE_ID, expected_key, managed_child, source_platform, supported_video
 from akb.queue_service import held_sources
 from akb.storage import candidates, processor_lock, write_json
 
@@ -47,11 +47,7 @@ def media_tools(config: Config, no_transcript: bool) -> MediaTools:
 
 
 def extraction_mode(post: dict, captions_only: bool, no_transcript: bool) -> str:
-    platform = post.get("platform", "instagram")
-    is_video = (platform == "instagram" and post.get("kind") == "reel") or (
-        platform == "tiktok" and post.get("kind") == "video" and post.get("identity_resolved", True)
-    )
-    if captions_only or not is_video:
+    if captions_only or not supported_video(post):
         return "captions-only"
     return "media" if no_transcript else "media-and-transcript"
 
@@ -128,7 +124,7 @@ def process_one(
     *,
     destination: Path | None = None,
 ) -> Path:
-    platform = post.get("platform", "instagram")
+    platform = source_platform(post)
     key = expected_key(post)
     if not SOURCE_ID.fullmatch(key):
         raise ProcessingError("invalid_source_url")

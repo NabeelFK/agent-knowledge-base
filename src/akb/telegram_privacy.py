@@ -25,9 +25,10 @@ CAPTURE_KEY = re.compile(r"[0-9a-f]{64}")
 PURGE_WARNING = (
     "Warning: purge permanently erases this workspace's Telegram encryption key. Copies of this "
     "workspace with the same workspace identity share that key, so their held captures become "
-    "unreadable too. Recovery exports and external backups are not destroyed. Together they can "
-    "restore purged captures, so delete them separately if they must not be recovered. If no "
-    "recovery export of the key remains, erasing it is irreversible."
+    "unreadable too. Recovery exports and external backups are not destroyed. Neither are the "
+    "copies that AKB keeps in the workspace's 'backups' folder before a database upgrade. Together "
+    "they can restore purged captures, so delete them separately if they must not be recovered. "
+    "If no recovery export of the key remains, erasing it is irreversible."
 )
 
 

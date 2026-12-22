@@ -75,15 +75,15 @@ Decrypted content can appear in process memory, which the operating system may p
 
 `akb telegram purge` withdraws consent, clears the pairing and offset, removes the stored bot token, deletes held captures, then erases the workspace key from the credential store, then its record. It first shows this warning and asks you to type `purge`. With `--yes` it runs without a prompt, so read the warning before using it in scripts:
 
-> Purge permanently erases this workspace's Telegram encryption key. Copies of this workspace with the same workspace identity share that key, so their held captures become unreadable too. Recovery exports and external backups are not destroyed. Together they can restore purged captures, so delete them separately if they must not be recovered. If no recovery export of the key remains, erasing it is irreversible.
+> Purge permanently erases this workspace's Telegram encryption key. Copies of this workspace with the same workspace identity share that key, so their held captures become unreadable too. Recovery exports and external backups are not destroyed. Neither are the copies that AKB keeps in the workspace's `backups` folder before a database upgrade. Together they can restore purged captures, so delete them separately if they must not be recovered. If no recovery export of the key remains, erasing it is irreversible.
 
 Without a terminal and without `--yes`, purge shows the warning and changes nothing. Revocation and the logical purge commit before the credential store is accessed. If the credential store is unavailable, the workspace records that erasure is pending and refuses Telegram capture until the next purge, expiry or sync pass completes it. If purge reports a pending directory scan, correct access to the managed directory and repeat purge. Purge never touches the bot token entries of other workspaces, a legacy Discord bot token entry or other workspace keys. Disconnecting and withdrawing consent keep the key.
 
 ## Backups and recovery
 
-AKB makes no backups and sends nothing off the computer. A workspace backup contains encrypted held captures and the unencrypted metadata listed above. The key is not in the workspace, so a workspace backup alone cannot be decrypted.
+AKB sends nothing off the computer. It makes one kind of backup: a copy of the database in the workspace's `backups` folder before a version upgrade changes the database format. A workspace backup contains encrypted held captures and the unencrypted metadata listed above. The key is not in the workspace, so a workspace backup alone cannot be decrypted.
 
-Local deletion, expiry and purge do not reach backups, snapshots, synchronized copies or recovery exports. A surviving backup together with a surviving recovery export can restore purged captures. Choose one of these approaches and describe it in your policy:
+Local deletion, expiry and purge do not reach backups, including AKB's own copies in the workspace's `backups` folder, snapshots, synchronized copies or recovery exports. A surviving backup together with a surviving recovery export can restore purged captures. Choose one of these approaches and describe it in your policy:
 
 - Keep the workspace out of backups and synchronized folders while Telegram capture is in use. This is the simplest choice for a trial.
 - Keep backups only for a stated period, and delete or expire them in line with your policy.

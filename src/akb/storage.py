@@ -10,6 +10,7 @@ from typing import Iterator
 from akb.errors import AKBError
 from akb.importers.instagram import ImportResult, merge_post
 from akb.paths import RESOLVE_ATTEMPTS, file_lock, managed_child
+from akb.upgrade_backup import save as save_backup
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -35,15 +36,18 @@ PRAGMA user_version = 1;
 COMMIT;
 """
 AKB_TABLES = {"sources", "collections", "processor"}
-VERSION = 12
+VERSION = 13
+# How long another process may take to back up and upgrade the same database, in seconds.
+UPGRADE_WAIT = 120.0
 KNOWLEDGE_VERSION = 2
 ORGANIZATION_VERSION = 4
 QUEUE_VERSION = 5
 CHECKPOINT_VERSION = 6
 SCHEDULER_VERSION = 7
 REMOTE_VERSION = 8
+REQUEST_LEDGER_VERSION = 13
 # Versions 2 and 3 only add tables and triggers. Existing rows stay untouched, and every statement
-# can be repeated, so two processes that upgrade at the same moment do not conflict.
+# can be repeated.
 KNOWLEDGE_SCHEMA = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS decisions (
@@ -591,10 +595,44 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active_agent_execution
 PRAGMA user_version = 12;
 COMMIT;
 """
+# External AI requests that belong to no queue job. Job requests stay in job_dispatch_markers.
+# When a job is removed, its external requests move here, so that today's count stays right.
+REQUEST_LEDGER_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS external_requests (
+    id TEXT PRIMARY KEY,
+    origin TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL
+        CHECK (status IN ('dispatched', 'response_received', 'validated', 'persisted', 'uncertain', 'failed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS external_request_day ON external_requests(created_at);
+CREATE TRIGGER IF NOT EXISTS keep_external_requests AFTER DELETE ON job_dispatch_markers
+WHEN OLD.provider_id NOT IN ('', 'ollama') AND OLD.operation != 'media_acquisition'
+BEGIN
+    INSERT OR IGNORE INTO external_requests VALUES (
+        OLD.id, 'removed_job', OLD.operation, OLD.provider_id, OLD.model_id, OLD.status,
+        OLD.created_at, OLD.updated_at
+    );
+END;
+PRAGMA user_version = 13;
+COMMIT;
+"""
 
 
 def agent_execution_enabled(connection: sqlite3.Connection | None) -> bool:
     return connection is not None and connection.execute("PRAGMA user_version").fetchone()[0] >= 12
+
+
+def request_ledger(connection: sqlite3.Connection | None) -> bool:
+    """Report whether external requests without a queue job can be recorded."""
+    return connection is not None and (
+        connection.execute("PRAGMA user_version").fetchone()[0] >= REQUEST_LEDGER_VERSION
+    )
 
 
 def telegram_encrypted(connection: sqlite3.Connection | None) -> bool:
@@ -662,6 +700,56 @@ def write_json(path: Path, value: object) -> None:
     path.write_text(json_text(value) + "\n", encoding="utf-8", newline="\n")
 
 
+def upgrade(connection: sqlite3.Connection, path: Path, timeout: float) -> None:
+    """Bring a new or older database to VERSION in one transaction, after a verified backup.
+
+    The write lock comes first, so a second process waits and then finds the work done. A failure
+    or an interruption leaves the version and rows that were there before.
+    """
+    scripts = (
+        SCHEMA,
+        KNOWLEDGE_SCHEMA,
+        SEARCH_SCHEMA,
+        ORGANIZATION_SCHEMA,
+        QUEUE_SCHEMA,
+        CHECKPOINT_SCHEMA,
+        SCHEDULER_SCHEMA,
+        REMOTE_SCHEMA,
+        TELEGRAM_SCHEMA,
+        TELEGRAM_LIFECYCLE_SCHEMA,
+        TELEGRAM_ENCRYPTED_SCHEMA,
+        AGENT_EXECUTION_SCHEMA,
+        REQUEST_LEDGER_SCHEMA,
+    )
+    connection.execute(f"PRAGMA busy_timeout = {int(max(timeout, UPGRADE_WAIT) * 1000)}")
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if 0 < version < VERSION:
+            save_backup(path, version)
+        for script in scripts[version:]:
+            for statement in statements(script):
+                connection.execute(statement)
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    connection.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+
+
+def statements(script: str) -> Iterator[str]:
+    """Split a schema script. Its own transaction is left out because the caller has one."""
+    statement = ""
+    for piece in script.split(";")[:-1]:
+        statement += piece + ";"
+        if sqlite3.complete_statement(statement):
+            if statement.strip() not in {"BEGIN IMMEDIATE;", "COMMIT;"}:
+                yield statement
+            statement = ""
+    if statement:
+        raise AKBError("The database upgrade script is incomplete.")
+
+
 @contextmanager
 def database(
     path: Path, *, readonly: bool = False, timeout: float = 5.0
@@ -706,20 +794,7 @@ def database(
         version = schema[0]["user_version"]
         tables = {row["name"] for row in schema if row["type"] == "table"}
         if version == 0 and schema[0]["name"] is None and not readonly:
-            connection.executescript(
-                SCHEMA
-                + KNOWLEDGE_SCHEMA
-                + SEARCH_SCHEMA
-                + ORGANIZATION_SCHEMA
-                + QUEUE_SCHEMA
-                + CHECKPOINT_SCHEMA
-                + SCHEDULER_SCHEMA
-                + REMOTE_SCHEMA
-                + TELEGRAM_SCHEMA
-                + TELEGRAM_LIFECYCLE_SCHEMA
-                + TELEGRAM_ENCRYPTED_SCHEMA
-                + AGENT_EXECUTION_SCHEMA
-            )
+            upgrade(connection, path, timeout)
         elif version not in range(1, VERSION + 1) or not AKB_TABLES.issubset(tables):
             raise AKBError("File is not a supported AKB database.")
         elif (
@@ -734,22 +809,11 @@ def database(
             or (version >= 10 and not TELEGRAM_LIFECYCLE_TABLES.issubset(tables))
             or (version >= 11 and not TELEGRAM_ENCRYPTED_TABLES.issubset(tables))
             or (version >= 12 and "agent_execution_grants" not in tables)
+            or (version >= 13 and "external_requests" not in tables)
         ):
             raise AKBError("File is not a supported AKB database.")
         elif version < VERSION and not readonly:
-            connection.executescript(
-                (KNOWLEDGE_SCHEMA if version == 1 else "")
-                + (SEARCH_SCHEMA if version < 3 else "")
-                + (ORGANIZATION_SCHEMA if version < 4 else "")
-                + (QUEUE_SCHEMA if version < 5 else "")
-                + (CHECKPOINT_SCHEMA if version < 6 else "")
-                + (SCHEDULER_SCHEMA if version < 7 else "")
-                + (REMOTE_SCHEMA if version < 8 else "")
-                + (TELEGRAM_SCHEMA if version < 9 else "")
-                + (TELEGRAM_LIFECYCLE_SCHEMA if version < 10 else "")
-                + (TELEGRAM_ENCRYPTED_SCHEMA if version < 11 else "")
-                + AGENT_EXECUTION_SCHEMA
-            )
+            upgrade(connection, path, timeout)
         yield connection
     finally:
         connection.close()

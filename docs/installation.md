@@ -4,10 +4,10 @@ The core CLI can import and search offline without extra Python packages. For AI
 
 ## Windows x64 installer
 
-Download `AKB-0.1.1-win-x64.exe` and `SHA256SUMS.txt` from the [official release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.1). In the download folder, compare the following output with the installer entry in the manifest.
+Download `AKB-0.1.2-win-x64.exe` and `SHA256SUMS.txt` from the [official release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.2). In the download folder, compare the following output with the installer entry in the manifest.
 
 ~~~powershell
-Get-FileHash -Algorithm SHA256 .\AKB-0.1.1-win-x64.exe
+Get-FileHash -Algorithm SHA256 .\AKB-0.1.2-win-x64.exe
 ~~~
 
 The installer is unsigned. A matching hash checks file integrity against the manifest. It cannot authenticate the publisher. Keep antivirus protection enabled. Stop on a mismatch or security alert and see the [security policy](../SECURITY.md).
@@ -19,6 +19,8 @@ Run the installer as your normal Windows user. Open **AKB Setup** from Start. Th
 ~~~
 
 For an upgrade, stop the monitor, exit the tray and Setup, and disconnect AKB MCP servers in coding apps. Install in the existing directory. If the installer identifies a possible folder user, close that application normally and retry. Keep any reported Windows error code. Avoid deleting installation folders during a failed update.
+
+You can upgrade from v0.1.0 or v0.1.1 directly. Your configuration, workspace, vault, credentials and agent connections stay in place. Setup, imports and agent registration do not need to be repeated. AKB upgrades its database the first time it needs to write, and saves a verified copy in the workspace's `backups` folder first. **Earlier versions cannot open the upgraded database.** To go back, restore that copy before you open the earlier version. [Upgrade and roll back](migration.md#upgrade-an-older-database)
 
 To uninstall, stop monitoring, remove login startup and disconnect agent integrations first. Use Windows **Settings > Apps > Installed apps > AKB > Uninstall**. Configuration, credentials, workspace and vault are separate from the installed files. Remove private data separately only if you intend to discard it.
 
@@ -155,7 +157,7 @@ akb config set providers.unattended_max_requests_per_day 50
 akb config set providers.allow_unattended_external false
 ```
 
-The daily request allowance bounds the number of external provider dispatches per UTC day and is **not** a guaranteed monetary spending limit. Separate `providers.allow_external_images` consent and experimental CLI supervision restrictions remain strictly enforced.
+The daily request allowance bounds the number of external provider dispatches per UTC day, from background and manual commands together, and is **not** a guaranteed monetary spending limit. Separate `providers.allow_external_images` consent and experimental CLI supervision restrictions remain strictly enforced.
 
 See [Intelligence providers](providers.md) for all four support tiers (local, standard CLI, REST API, and experimental supervised CLI), billing distinctions, and risk acknowledgements.
 
@@ -263,6 +265,8 @@ Single-machine reference figures (Windows 11, RTX 3070 Ti Laptop 8 GB, `qwen3.5:
 - **`reconciliation_required` on a queued job:** Confirm the previous worker stopped, inspect with `akb queue reconcile <job-id> --dry-run`, then resolve with `--confirm-stopped`. See [Recover queued work](recovery.md).
 - **Ollama not running:** Queued jobs wait with a cooldown and consume no attempt until Ollama is reachable at `ollama.endpoint`.
 - **Obsidian has an index page locked on Windows:** AKB skips the locked index page safely instead of failing the command; rerun `akb sync --write-note` when unlocked.
+- **"AKB did not upgrade its database because it could not save a verified backup first":** Your database is unchanged. Free some disk space, check that you can write to the workspace's `backups` folder, and run the command again.
+- **"File is not a supported AKB database" after installing an earlier version:** A newer AKB already upgraded the database. Install the newer version again or [restore the backup](migration.md#return-to-an-earlier-version).
 - **After upgrading AKB:**
   - Run `akb sync` once to index newly supported source types.
   - Check `akb permissions show`; if `profile_outdated` appears, rerun `akb permissions profile <profile> --yes`.

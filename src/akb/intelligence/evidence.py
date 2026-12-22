@@ -8,6 +8,7 @@ from akb.intelligence.candidates import CODE, PROMPT, gated, resource_name, urls
 from akb.intelligence.spans import (
     display_text,
     match_key,
+    narrated_list,
     needs_context,
     preceding_statement,
     source_span,
@@ -228,6 +229,38 @@ def text_payload(evidence: list[Evidence], budget: int) -> tuple[dict[str, str],
     return sources, truncated
 
 
+# Common English words that few other languages share.
+ENGLISH = frozenset("and are every from how that the this to use what when with you your".split())
+# Words that any lesson can contain, so sharing them with the evidence proves nothing.
+GENERIC = frozenset(
+    "about also always because been before being both could does each every from have here into "
+    "just keep like make many more most much must need only other over same should some such than "
+    "that their them then there these they this those through under used user users using very "
+    "want were what when where which while will with within would your source teaches".split()
+)
+
+
+def content_words(text: str) -> set[str]:
+    return {
+        re.sub(r"(?:ing|ed|es|s|ly)$", "", word)[:7]
+        for word in re.findall(r"[a-z]{4,}", text.casefold())
+        if word not in GENERIC
+    }
+
+
+def shares_subject(statement: str, cited: str) -> bool:
+    """Whether a statement shares enough subject matter with the evidence that it cites.
+
+    A paraphrase keeps some of the source's own terms. A statement with almost none of them is
+    the model's addition, whatever it cites. Evidence in another language cannot be compared.
+    """
+    if len(ENGLISH & set(re.findall(r"[a-z]+", cited.casefold()))) < 2:
+        return True
+    words = content_words(statement)
+    required = 2 if len(words) >= 8 else 1 if len(words) >= 4 else 0
+    return len(words & content_words(cited)) >= required
+
+
 def polluted(text: str) -> bool:
     collapsed = " ".join(text.casefold().split())
     return bool(INJECTION.search(text)) or any(
@@ -327,7 +360,9 @@ def statement(
         return {**entry, "screen": True}, None
     if gated(quote) or entry["display"].rstrip().endswith(":"):
         return None, None
-    if field != "concepts" and not whole_statement(raw, start, end):
+    # Speech only. A caption with a row of keywords announces a topic and teaches nothing.
+    listed = evidence_id.startswith("speech-") and narrated_list(raw, start, end)
+    if field != "concepts" and not listed and not whole_statement(raw, start, end):
         return None, "partial_statement_omitted"
     if needs_context(quote):
         context = antecedent(evidence_id, start, sources)

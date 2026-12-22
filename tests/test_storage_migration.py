@@ -49,14 +49,16 @@ class MigrationTests(unittest.TestCase):
                     with self.assertRaises(sqlite3.Error), database(path):
                         self.fail("The upgrade must not succeed")
                 with database(path, readonly=True) as conn:
-                    # Each version is complete or absent, so the file stays usable.
+                    # The whole upgrade is complete or absent, so the file stays usable.
                     found = conn.execute("PRAGMA user_version").fetchone()[0]
-                    self.assertEqual(found, storage.SCHEDULER_VERSION)
+                    self.assertEqual(found, version)
                     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_schema")}
                     self.assertTrue(storage.REMOTE_TABLES.isdisjoint(tables))
                 with database(path) as conn:
                     self.assertTrue(storage.remote(conn))
-                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+                    self.assertEqual(
+                        conn.execute("PRAGMA user_version").fetchone()[0], storage.VERSION
+                    )
                     self.assertEqual(
                         conn.execute("SELECT * FROM telegram_connection").fetchall(), []
                     )
@@ -74,6 +76,7 @@ class MigrationTests(unittest.TestCase):
         with database(cfg.database) as conn:
             inbox.submit_text(conn, cfg, "Use a 280ms synthetic transition.", title="One")
             inbox.submit_url(conn, cfg, "https://github.com/example/synthetic")
+            conn.execute("DROP TRIGGER keep_external_requests")
             for table in (
                 "remote_messages",
                 "remote_channels",
@@ -82,6 +85,7 @@ class MigrationTests(unittest.TestCase):
                 *storage.TELEGRAM_LIFECYCLE_TABLES,
                 *storage.TELEGRAM_ENCRYPTED_TABLES,
                 "agent_execution_grants",
+                "external_requests",
             ):
                 conn.execute(f"DROP TABLE {table}")
             conn.execute("PRAGMA user_version = 7")
@@ -100,7 +104,7 @@ class MigrationTests(unittest.TestCase):
                 | storage.TELEGRAM_TABLES
                 | storage.TELEGRAM_LIFECYCLE_TABLES
                 | storage.TELEGRAM_ENCRYPTED_TABLES
-                | {"agent_execution_grants"}
+                | {"agent_execution_grants", "external_requests"}
             ]
             return {name: conn.execute(f'SELECT * FROM "{name}"').fetchall() for name in names}
         finally:
@@ -128,6 +132,7 @@ class MigrationTests(unittest.TestCase):
             storage.TELEGRAM_LIFECYCLE_SCHEMA = ""
             storage.TELEGRAM_ENCRYPTED_SCHEMA = ""
             storage.AGENT_EXECUTION_SCHEMA = ""
+            storage.REQUEST_LEDGER_SCHEMA = ""
             with storage.database(Path(sys.argv[2])):
                 print(len(seen))
             """
@@ -226,7 +231,7 @@ class MigrationTests(unittest.TestCase):
             finally:
                 raw.close()
             with database(cfg.database) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], storage.VERSION)
                 for name, rows in before.items():
                     found = conn.execute(f"SELECT * FROM {name}").fetchall()
                     self.assertEqual(list(map(tuple, found)), rows, name)

@@ -9,6 +9,7 @@ from akb.config import (
     CONSULTATION_POLICIES,
     DEFAULT_CATEGORIES,
     DEFAULT_SCOPE,
+    MAX_DAILY_REQUESTS,
     RETENTION,
     SEARCH_SCOPES,
     SHA256,
@@ -392,11 +393,11 @@ SETTINGS = MappingProxyType(
             sensitive=True,
         ),
         "providers.unattended_max_requests_per_day": number(
-            "Daily external request allowance for unattended background processing "
+            "Daily external AI request allowance for background and manual processing "
             "(bounds request count only; not a guaranteed monetary spending limit).",
             _providers.unattended_max_requests_per_day,
             1,
-            1000,
+            MAX_DAILY_REQUESTS,
             external_access=True,
             sensitive=True,
         ),

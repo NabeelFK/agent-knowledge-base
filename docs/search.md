@@ -174,9 +174,9 @@ akb visuals get <visual-id>
 
 `akb get` shows AKB's synthesis and the exact statements, each with the IDs of its evidence, as well as resources, frames and a list of known limitations. AKB's own suggestions are labeled as not coming from the source. `--content` adds the text of an imported file.
 
-`akb evidence` shows the original material and labels its origin: original text, transcribed speech, text recognized in a frame, or material you supplied. Transcripts have no times, so AKB shows none. It also lists the quotes behind each statement and checks them against the stored evidence. `--ref` accepts an evidence ID or a frame ID. Text is displayed in readable form, and JSON output also has the unmodified `raw` value.
+`akb evidence` shows the original material and labels its origin: original text, transcribed speech, text recognized in a frame, or material you supplied. Transcripts have no times, so AKB shows none. Every result has a `knowledge_state` in JSON. Only `completed` marks finished knowledge. `provisional`, `caption_only` and `metadata_only` sources carry a notice, because AKB has not finished or not examined them. It also lists the quotes behind each statement and checks them against the stored evidence. `--ref` accepts an evidence ID, a frame description such as `visual-1`, a frame ID or the ID of a retained still. If nothing matches, the message says which references the source has. Text is displayed in readable form, and JSON output also has the unmodified `raw` value.
 
-`akb visuals get` gives the location of a retained frame and checks that the file exists and is unchanged. Frame descriptions come from your configured vision route and remain unverified until you review them.
+`akb visuals get` gives the location of a retained frame and checks that the file exists and is unchanged. `visual-1` in the evidence of a statement is a frame description, so look it up with `akb evidence`. Frame descriptions name the model that wrote them and remain unverified until you review them.
 
 If material is absent, the state tells you why: `missing` means a file should be there, `removed` means that you removed it, `damaged` means that a file changed, and `none` means that AKB never had it.
 

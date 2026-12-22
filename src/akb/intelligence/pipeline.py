@@ -16,6 +16,7 @@ from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, ProcessingError
 from akb.importers.instagram import DM_GATE
 from akb.intelligence.candidates import (
+    CODE,
     candidate_resources,
     extract_candidates,
     gated,
@@ -40,6 +41,7 @@ from akb.intelligence.evidence import (
     polluted,
     routing_result,
     screen_sentence,
+    shares_subject,
     text_payload,
     topic_schema,
     validate,
@@ -68,7 +70,14 @@ from akb.media import (
     transcribe_audio,
 )
 from akb.models import SMALL_EN, configured_model, configured_model_path
-from akb.paths import SOURCE_ID, expected_key, managed_child, managed_file
+from akb.paths import (
+    SOURCE_ID,
+    expected_key,
+    managed_child,
+    managed_file,
+    source_platform,
+    supported_video,
+)
 from akb.process_control import cancellation_check
 from akb.processing import (
     RATE_LIMIT_PAUSE,
@@ -84,6 +93,7 @@ from akb.queue_service import held_sources, require_source_reconciled
 from akb.records import (
     assessment,
     assessment_sql,
+    attributed,
     automated,
     decision_for,
     decisions,
@@ -179,8 +189,11 @@ def checkpoint(
     *,
     fresh: bool = False,
     provenance: list[dict] | None = None,
+    usable: Callable[[dict], bool] | None = None,
 ) -> dict:
     """Reuse a stored result for the same input. The first fingerprint is the one to save.
+
+    usable can refuse a stored result whose content or origin does not hold up.
 
     provenance collects the providers behind the result, including those of a reused one.
     """
@@ -189,7 +202,11 @@ def checkpoint(
     used = provenance if provenance is not None else []
     if not fresh:
         current = derived(path)
-        if current.get("fingerprint") in accepted and isinstance(current.get("data"), dict):
+        if (
+            current.get("fingerprint") in accepted
+            and isinstance(current.get("data"), dict)
+            and (usable is None or usable(current))
+        ):
             used.extend(current.get("provenance") or ())
             return current["data"]
     before = len(used)
@@ -375,7 +392,13 @@ class Timings:
             self.stages.append(entry)
 
     def cached(
-        self, stage: str, name: str, signature: str | tuple, build: Callable[[], dict]
+        self,
+        stage: str,
+        name: str,
+        signature: str | tuple,
+        build: Callable[[], dict],
+        *,
+        usable: Callable[[dict], bool] | None = None,
     ) -> dict:
         hit = True
 
@@ -391,7 +414,13 @@ class Timings:
             return self.measure(
                 stage,
                 lambda: checkpoint(
-                    self.job, name, signature, create, fresh=fresh, provenance=self.provenance
+                    self.job,
+                    name,
+                    signature,
+                    create,
+                    fresh=fresh,
+                    provenance=self.provenance,
+                    usable=usable,
                 ),
             )
         finally:
@@ -601,7 +630,16 @@ def topic_decision(topic: dict, captions: dict[str, str]) -> str:
     return "irrelevant" if len(words) >= 12 else "review"
 
 
-def review_topic(config, client, timings, captions, info, *, operation: str = "relevance"):
+def review_topic(
+    config,
+    client,
+    timings,
+    captions,
+    info,
+    *,
+    operation: str = "relevance",
+    name: str = "topic.json",
+):
     schema = topic_schema(config.intelligence.scope)
     payload = {"knowledge_scope": list(config.intelligence.scope), "caption_evidence": captions}
 
@@ -631,7 +669,7 @@ def review_topic(config, client, timings, captions, info, *, operation: str = "r
         return build()
     return timings.cached(
         "relevance review",
-        "topic.json",
+        name,
         inference_signatures(
             config,
             info,
@@ -654,14 +692,6 @@ def release_models(client, config):
     if config.ollama.keep_alive != "0" and cancellation_check.get() is None:
         for model in client.checked:
             client.unload(model)
-
-
-def downloadable_video(post: dict) -> bool:
-    """Whether the media downloader supports this source. A short link needs its address first."""
-    platform = post.get("platform", "instagram")
-    return (platform == "instagram" and post.get("kind") == "reel") or (
-        platform == "tiktok" and post.get("kind") == "video" and post.get("identity_resolved", True)
-    )
 
 
 def collect_media(
@@ -687,7 +717,7 @@ def collect_media(
     need_media = for_evidence or route["decision"] == "insufficient"
     if route["decision"] == "irrelevant" or not (need_media or reusable):
         return None
-    if not downloadable_video(post):
+    if not supported_video(post):
         if need_media:
             flags.add(
                 "source_identity_unresolved"
@@ -725,13 +755,25 @@ def collect_media(
     return media
 
 
-def classify_media(config, client, timings, metadata, evidence):
-    """Decide relevance from the transcript and on-screen text of a video without a caption.
+def classify_media(config, client, timings, evidence, observe=None):
+    """Decide relevance from a video whose caption is missing or does not say enough.
 
     The topic check is the one that captions get. Acquiring the video made nothing relevant.
+    Speech and on-screen text come first. observe describes frames when those stay unclear.
     """
+    result = media_topic(config, client, timings, evidence, {})
+    if result["decision"] != "uncertain" or result.get("backend_failed") or observe is None:
+        return result
+    seen = {f"visual-{n}": item["text"] for n, item in enumerate(observe(), 1)}
+    return media_topic(config, client, timings, evidence, seen) if seen else result
+
+
+def media_topic(config, client, timings, evidence, seen):
+    # Each question keeps its own answer, so an interrupted run repeats none of them.
+    captioned = any(item.kind == "caption" for item in evidence)
+    name = "visual-topic.json" if seen else "media-topic.json" if captioned else "topic.json"
     found, _ = text_payload([item for item in evidence if item.kind != "caption"], 4500)
-    found = {key: model_text(value) for key, value in found.items()}
+    found = {key: model_text(value) for key, value in {**found, **seen}.items()}
     undecided = {
         "decision": "uncertain",
         "anchors": [],
@@ -750,7 +792,7 @@ def classify_media(config, client, timings, metadata, evidence):
         info = timings.measure(
             "model availability", lambda: _check_provider(client, model, operation="relevance")
         )
-        topic = review_topic(config, client, timings, found, info)
+        topic = review_topic(config, client, timings, found, info, name=name)
     except AKBError:
         return {**undecided, "backend_failed": True}
     relevance = {"subject": topic["subject"], "topic": topic["topic"]}
@@ -866,6 +908,45 @@ def picture_changes(config, frames, index) -> dict[str, float] | None:
     return None if scores is None else {item["id"]: s for item, s in zip(index, scores)}
 
 
+def stored_observation(client, stored: dict) -> bool:
+    """Whether a saved vision answer is well formed and came from the configured provider.
+
+    A local fallback for that provider also counts. Answers saved without an origin are from
+    versions that did not record one, and their fingerprint already names the provider.
+    """
+    try:
+        validate(stored["data"], VISION_SCHEMA)
+    except AKBError:
+        return False
+    origins = stored.get("provenance")
+    if not origins or not hasattr(client, "selected_for"):
+        return True
+    selected = client.selected_for("vision")
+    return isinstance(origins, list) and all(
+        isinstance(origin, dict)
+        and selected in (origin.get("provider"), origin.get("fallback_from"))
+        for origin in origins
+    )
+
+
+def observation_source(origins: list[dict], info: dict, model: str) -> dict:
+    """Name the provider and model that answered. The configured route can differ from both."""
+    if origins:
+        provider, answered = origins[-1].get("provider"), origins[-1].get("model")
+    elif info.get("locality") == "external":
+        # An answer saved without its origin. The provider is known, its model is not.
+        provider, answered = info.get("provider"), None
+    else:
+        provider, answered = "ollama", model
+    # Only a local model has a digest, and it belongs to the model that was checked.
+    local = provider == "ollama" and answered == info.get("name")
+    return {
+        "provider": provider,
+        "model": answered or None,
+        "model_digest": info.get("digest") if local else None,
+    }
+
+
 def observe_frames(config, client, timings, frames, index, ocr, flags, *, changes=None):
     model = (
         client.model_for("vision", vision=True)
@@ -874,6 +955,8 @@ def observe_frames(config, client, timings, frames, index, ocr, flags, *, change
     )
     observations = []
     try:
+        # A managed queue client passes the local model name here even for another provider. The
+        # name is part of the fingerprints of saved answers, so it stays as it is.
         info = _check_provider(client, model, vision=True, operation="vision")
     except AKBError:
         flags.add("vision_backend_unavailable")
@@ -903,6 +986,7 @@ def observe_frames(config, client, timings, frames, index, ocr, flags, *, change
             validate(result, VISION_SCHEMA)
             return result
 
+        earlier = len(timings.provenance)
         try:
             observed = timings.cached(
                 "visual evidence",
@@ -921,10 +1005,12 @@ def observe_frames(config, client, timings, frames, index, ocr, flags, *, change
                     VISION_SCHEMA,
                 ),
                 observe,
+                usable=lambda stored: stored_observation(client, stored),
             )
         except (AKBError, OSError):
             flags.add("vision_frame_failed")
             break
+        source = observation_source(timings.provenance[earlier:], info, model)
         for text in observed["observations"]:
             if polluted(text) or re.search(
                 r"https?://|www\.|\x60{3}|^\s*(?:click|run|set|use|install|open|press|type)\b"
@@ -938,8 +1024,7 @@ def observe_frames(config, client, timings, frames, index, ocr, flags, *, change
                     "frame_id": frame.id,
                     "seconds": frame.seconds,
                     "text": text,
-                    "model": model,
-                    "model_digest": info["digest"],
+                    **source,
                     "review": "unverified_visual_observation",
                 }
             )
@@ -969,7 +1054,7 @@ def preserve_raw(job, post, evidence, transcript, media_relative, index, ocr):
     return path.name
 
 
-def synthesis(config, client, timings, metadata, evidence, flags):
+def synthesis(config, client, timings, metadata, evidence, flags, *, stage="synthesis"):
     settings = config.intelligence
     categories_allowed = list(dict.fromkeys([*settings.categories, "other"]))
     category = {"type": "string", "enum": categories_allowed}
@@ -1033,7 +1118,7 @@ def synthesis(config, client, timings, metadata, evidence, flags):
 
             result = timings.cached(
                 f"synthesis chunk {index}",
-                f"synthesis-{index}.json",
+                f"{stage}-{index}.json",
                 inference_signatures(config, info, parts),
                 draft,
             )
@@ -1164,6 +1249,8 @@ def insight(config, client, timings, metadata, evidence, observations, flags):
         if text is None:
             return None
         keys = list(dict.fromkeys(key for cited in item["evidence"] for key in named(cited)))
+        if not shares_subject(text, " ".join(texts.get(key) or visual[key] for key in keys)):
+            keys = []
         entry = {"text": text, "evidence": keys, "basis": "source" if keys else "inferred"}
         if seen := [frames[key] for key in keys if key in frames]:
             entry["frames"] = [{"frame_id": f["frame_id"], "seconds": f["seconds"]} for f in seen]
@@ -1195,6 +1282,52 @@ def insight(config, client, timings, metadata, evidence, observations, flags):
     return {**written, "evidence_limited": True} if limited else written
 
 
+NUMBERED = re.compile(r"^\s*(\d{1,2})[.)]\s+(\S.*)$")
+MIN_NUMBERED = 5
+
+
+def numbered_screen_list(evidence) -> list[dict]:
+    """Return a numbered list that the video shows, or nothing.
+
+    Loose interface text never qualifies. The numbers have to run from 1 without a gap, and two
+    frames have to show each item in the same words, so that one misread line cannot become one.
+    """
+    seen: dict[int, dict[str, list]] = {}
+    for item in evidence:
+        match = NUMBERED.match(item.raw) if item.kind == "ocr" else None
+        if match is None:
+            continue
+        text = match[2]
+        if (
+            not re.search(r"[^\W\d_]{3}", text)
+            or re.search(r"\d[.)]\s*$", text)
+            or CODE.search(text)
+            or gated(item.raw)
+            or polluted(item.raw)
+        ):
+            continue
+        seen.setdefault(int(match[1]), {}).setdefault(plain_words(text), []).append(item)
+    result = []
+    for number in range(1, len(seen) + 1):
+        readings = seen.get(number, {}).values()
+        shown = max(readings, key=lambda found: len({i.frame_id for i in found}), default=[])
+        if len({item.frame_id for item in shown}) < 2:
+            break
+        first = shown[0]
+        result.append(
+            {
+                "evidence_id": first.id,
+                "offset": 0,
+                "length": len(first.raw),
+                "quote": first.raw,
+                "display": display_text(first.raw),
+                "scope": "source",
+            }
+        )
+    distinct = {plain_words(NUMBERED.match(item["quote"])[2]) for item in result}
+    return result if len(distinct) >= MIN_NUMBERED else []
+
+
 def complete_knowledge(knowledge, evidence, candidates, flags):
     def artifact(item):
         ref = item["references"][0]
@@ -1215,6 +1348,8 @@ def complete_knowledge(knowledge, evidence, candidates, flags):
         and item["status"] == "confirmed_source"
         and not gated(item["text"])
     ]
+    if len(glossary) < 3:
+        glossary = numbered_screen_list(evidence)
     knowledge["technical_list"] = glossary if len(glossary) >= 3 else []
     if knowledge["technical_list"]:
         listed = [match_key(item["display"]).casefold() for item in glossary]
@@ -1327,7 +1462,8 @@ def extract_source(
     acquiring: Callable[[], AbstractContextManager] = nullcontext,
     scoped_download: bool = False,
 ):
-    manual = post.get("platform") == "manual"
+    platform = source_platform(post)
+    manual = platform == "manual"
     confirmed = override is not None and override["decision"] == "relevant"
     reassessed = reassessed or {}
     scope = relevance_scope_fingerprint(config)
@@ -1335,6 +1471,14 @@ def extract_source(
         not override
         and reassessed.get("reassessed") == "relevant"
         and reassessed.get("assessment_scope") == scope
+    )
+    # The same question was asked about this caption before, and only the video can add to it.
+    already_unclear = (
+        not override
+        and reassessed.get("reassessed") == "review"
+        and reassessed.get("assessment_scope") == scope
+        and supported_video(post)
+        and not offline
     )
     evidence = caption_evidence(post)
     metadata = {
@@ -1353,6 +1497,14 @@ def extract_source(
             "visual_needed": True,
             "rule": "user_supplied_images",
         }
+    elif already_unclear and captions:
+        route = {
+            "decision": "uncertain",
+            "anchors": [],
+            "needs_review": True,
+            "visual_needed": False,
+            "rule": "earlier_assessment_unclear",
+        }
     else:
         route = classify_caption(
             config,
@@ -1363,22 +1515,82 @@ def extract_source(
             confirmed=confirmed or previously_classified,
         )
     flags = set(post.get("follow_up", []))
-    # Without a caption, relevance is unknown rather than denied. The video can answer it.
-    evidence_missing = (
+    # A caption that is missing, short or vague leaves relevance open. The video can answer it.
+    # Only a permitted download reaches the video, and nothing here marks the source relevant.
+    undecided = (
         not manual
         and not attached_images
-        and not captions
         and route["decision"] == "uncertain"
         and not route.get("backend_failed")
-        and post.get("platform") in {"instagram", "tiktok"}
+        and platform in {"instagram", "tiktok"}
         and post.get("kind") in {"reel", "video", "short_unresolved"}
     )
-    if route["needs_review"] and not evidence_missing:
+    if route["needs_review"] and not undecided:
         flags.add("caption_routing_unconfirmed")
     if route.get("backend_failed"):
         flags.add("routing_backend_failed")
-    media, stored = None, None
+    media = None
     transcript, frames, index, ocr = (None, [], [], None)
+    observations: list[dict] = []
+    looked = False
+    changes = None
+
+    def acquire(*, for_evidence: bool) -> Path | None:
+        return collect_media(
+            conn,
+            config,
+            post,
+            timings,
+            client,
+            route,
+            flags,
+            offline=offline,
+            acquiring=acquiring,
+            for_evidence=for_evidence,
+            refresh_metadata=not scoped_download,
+        )
+
+    def read_media(folder: Path):
+        apply_published(conn, post, folder, evidence, flags)
+        metadata["hashtags"] = post["hashtags"][:20]
+        earlier = managed_child(timings.job, prior["evidence"]) if prior else None
+        stored = None
+        if earlier is not None and earlier.is_file():
+            # Earlier evidence replaces only the media that a cleanup removed.
+            stored = read_record(earlier) if removed_media(folder) else None
+        return media_evidence(config, client, timings, folder, evidence, flags, stored)
+
+    def look() -> list[dict]:
+        """Describe the most useful frames. Later steps reuse the answer."""
+        nonlocal looked, changes, observations
+        if not looked:
+            looked = True
+            if len(frames) > 1 and not manual:
+                changes = picture_changes(config, frames, index)
+            observations = observe_frames(
+                config, client, timings, frames, index, ocr, flags, changes=changes
+            )
+        return observations
+
+    def keep_evidence():
+        name = preserve_raw(
+            timings.job,
+            post,
+            evidence,
+            transcript,
+            media.relative_to(config.workspace).as_posix() if media else None,
+            index,
+            ocr,
+        )
+        found = timings.measure(
+            "candidate preservation", lambda: extract_candidates(evidence, polluted)
+        )
+        save_record(
+            managed_child(timings.job, "candidates.json"),
+            {"schema_version": SCHEMA_VERSION, "items": found},
+        )
+        return name, found
+
     if fence is not None:
         fence()
     if manual and post["kind"] == "image":
@@ -1395,97 +1607,101 @@ def extract_source(
         ]
         frames, index, ocr = frame_evidence(config, client, timings, pictures, evidence, flags)
     elif not manual:
-        media = collect_media(
-            conn,
-            config,
-            post,
-            timings,
-            client,
-            route,
-            flags,
-            offline=offline,
-            acquiring=acquiring,
-            for_evidence=evidence_missing or scoped_download,
-            refresh_metadata=not scoped_download,
-        )
+        media = acquire(for_evidence=undecided or scoped_download)
     if media is not None:
-        apply_published(conn, post, media, evidence, flags)
-        metadata["hashtags"] = post["hashtags"][:20]
-        earlier = managed_child(timings.job, prior["evidence"]) if prior else None
-        if earlier is not None and earlier.is_file():
-            # Earlier evidence replaces only the media that a cleanup removed.
-            stored = read_record(earlier) if removed_media(media) else None
-        transcript, frames, index, ocr = media_evidence(
-            config, client, timings, media, evidence, flags, stored
-        )
-        if evidence_missing:
+        transcript, frames, index, ocr = read_media(media)
+        if undecided:
             if fence is not None:
                 fence()
-            route = classify_media(config, client, timings, metadata, evidence)
+            permitted = getattr(client, "optional_request_allowed", None)
+            visible = (
+                config.intelligence.vision
+                and bool(frames)
+                and (permitted is None or permitted("vision"))
+            )
+            route = classify_media(
+                config, client, timings, evidence, observe=look if visible else None
+            )
             if route.get("backend_failed"):
                 flags.add("routing_backend_failed")
             elif route["needs_review"]:
                 flags.add("media_relevance_unconfirmed")
-    elif evidence_missing:
-        flags.add("caption_missing")
-    path = preserve_raw(
-        timings.job,
-        post,
-        evidence,
-        transcript,
-        media.relative_to(config.workspace).as_posix() if media else None,
-        index,
-        ocr,
-    )
-    candidates = timings.measure(
-        "candidate preservation", lambda: extract_candidates(evidence, polluted)
-    )
-    save_record(
-        managed_child(timings.job, "candidates.json"),
-        {"schema_version": SCHEMA_VERSION, "items": candidates},
-    )
+    elif undecided:
+        flags.add("caption_routing_unconfirmed" if captions else "caption_missing")
+    path, candidates = keep_evidence()
     decision = route["decision"]
-    observations = []
     visuals = []
-    changes = None
     knowledge = {key: [] for key in KNOWLEDGE_SCHEMA["properties"] if key != "category"}
     knowledge["category"] = "other"
     status = "irrelevant" if decision == "irrelevant" else "needs_review"
     if decision not in {"uncertain", "irrelevant"}:
         if fence is not None:
             fence()
-        if (
-            not manual
-            and len(frames) > 1
-            and (config.intelligence.vision or config.visual_references)
-        ):
-            changes = picture_changes(config, frames, index)
-        if (
-            config.intelligence.vision
-            and frames
-            and (
-                route["visual_needed"]
-                or (decision == "insufficient" and not ocr)
-                or visual_added_value((ocr or {}).get("frames", []), post["captions"])
-            )
-        ):
-            observations = observe_frames(
-                config, client, timings, frames, index, ocr, flags, changes=changes
-            )
+
+        def look_if_useful():
+            nonlocal changes
+            if changes is None and not manual and len(frames) > 1:
+                if config.intelligence.vision or config.visual_references:
+                    changes = picture_changes(config, frames, index)
+            if (
+                config.intelligence.vision
+                and frames
+                and (
+                    route["visual_needed"]
+                    or (decision == "insufficient" and not ocr)
+                    or visual_added_value((ocr or {}).get("frames", []), post["captions"])
+                )
+            ):
+                look()
+
+        look_if_useful()
         if index and not frames and prior is not None:
             # Cleaned frames cannot be inspected again, so earlier observations still apply.
-            observations = prior.get("visual_observations", [])
+            observations = attributed(prior)
             visuals = prior.get("visual_references", [])
             flags.update(f for f in prior["review_flags"] if f.startswith(("ocr_", "visual_")))
         if fence is not None:
             fence()
         knowledge = synthesis(config, client, timings, metadata, evidence, flags)
         meaningful = complete_knowledge(knowledge, evidence, candidates, flags)
-        if "synthesis_retry_required" not in flags:
+        if (
+            decision == "sufficient"
+            and not meaningful
+            and media is None
+            and not manual
+            and not attached_images
+            and supported_video(post)
+            and "synthesis_retry_required" not in flags
+        ):
+            # The caption was called sufficient, but no quote from it teaches anything. Such a
+            # caption announces what the video shows, so the video is the evidence.
+            route = {
+                **route,
+                "decision": "insufficient",
+                "rule": "caption_without_grounded_detail",
+            }
+            decision = "insufficient"
+            if fence is not None:
+                fence()
+            media = acquire(for_evidence=False)
+            if media is not None:
+                transcript, frames, index, ocr = read_media(media)
+                path, candidates = keep_evidence()
+                look_if_useful()
+                if fence is not None:
+                    fence()
+                # A separate name keeps both answers, so a later run repeats neither request.
+                knowledge = synthesis(
+                    config, client, timings, metadata, evidence, flags, stage="media-synthesis"
+                )
+                meaningful = complete_knowledge(knowledge, evidence, candidates, flags)
+        # The account of a source rests on extracted evidence. It never replaces it, so its
+        # takeaways do not make a source complete, and a bare announcement gets none.
+        grounds = meaningful or media is not None or manual or bool(attached_images)
+        if grounds and "synthesis_retry_required" not in flags:
             written = insight(config, client, timings, metadata, evidence, observations, flags)
             if written is not None:
                 knowledge["synthesis"] = written
-                meaningful = meaningful or bool(written["takeaways"])
         if (
             decision == "resource_unavailable"
             and not meaningful
@@ -1617,7 +1833,7 @@ def assemble(
     record = {
         "schema_version": SCHEMA_VERSION,
         "source_id": post["id"],
-        "platform": post.get("platform", "instagram"),
+        "platform": source_platform(post) or "unknown",
         "source_url": post["url"],
         "creator": post.get("creator"),
         "tags": post["hashtags"][:20]
@@ -1631,7 +1847,8 @@ def assemble(
         "review_status": "needs_review"
         if flags or conflicts or status in {"needs_review", "incomplete"}
         else "clear",
-        "ollama_models": list(models),
+        # The providers entry names every other model.
+        "ollama_models": [item for item in models if item.get("locality") != "external"],
         "knowledge": knowledge,
         "candidates": candidates,
         "visual_observations": list(observations),

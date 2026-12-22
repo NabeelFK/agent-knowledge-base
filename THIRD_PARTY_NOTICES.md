@@ -1,4 +1,4 @@
-# AKB v0.1.1 third-party notices
+# AKB v0.1.2 third-party notices
 
 AKB code and original artwork are distributed under the MIT License in LICENSE. The terms below apply separately to third-party material. The browser package contains the AKB extension and icons. The framework-dependent HiveMind module requires HiveMind and its Windows runtime. Neither package includes the host application.
 

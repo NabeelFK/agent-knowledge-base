@@ -17,7 +17,17 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from akb import inbox, library, notes, queries, reassessment, records, scheduler, search
+from akb import (
+    external_usage,
+    inbox,
+    library,
+    notes,
+    queries,
+    reassessment,
+    records,
+    scheduler,
+    search,
+)
 from akb.config import Config, load_config
 from akb.config_service import relevance_scope_fingerprint
 from akb.errors import AKBError, LocalServiceError, ProcessingError, RequestError
@@ -30,7 +40,7 @@ from akb.intelligence.providers import (
     intelligence_mode,
     model_for_provider,
 )
-from akb.paths import managed_child
+from akb.paths import managed_child, source_platform
 from akb.process_control import cancellation_check
 from akb.processing import next_request
 from akb.queue_service import (
@@ -482,8 +492,11 @@ class _WorkerAbort(Exception):
         defer_until: str = "",
         retryable: bool = False,
         counted: bool = True,
+        before_dispatch: bool = False,
     ) -> None:
         super().__init__(message)
+        # Nothing was sent, and the pipeline had saved every earlier answer of this source.
+        self.before_dispatch = before_dispatch
         self.code = code
         self.message = message
         self.counted = counted
@@ -626,6 +639,7 @@ class _FencedTrackingClient:
                             defer_until=ubudget["next_reset_at"],
                             retryable=True,
                             counted=False,
+                            before_dispatch=True,
                         )
                     if ubudget["failure_limit_reached"]:
                         raise _WorkerAbort(
@@ -635,6 +649,18 @@ class _FencedTrackingClient:
                             defer_until=scheduler._utc_after(600, base=self._now_iso or now()),
                             retryable=True,
                             counted=False,
+                            before_dispatch=True,
+                        )
+                else:
+                    today = external_usage.allowance(self._conn, live_cfg, self._now_iso)
+                    if today["remaining"] <= 0:
+                        raise _WorkerAbort(
+                            external_usage.DAILY_LIMIT,
+                            external_usage.reached_message(today),
+                            defer_until=today["next_reset_at"],
+                            retryable=True,
+                            counted=False,
+                            before_dispatch=True,
                         )
                 marker_id = record_dispatch_intent(
                     self._conn,
@@ -764,8 +790,15 @@ class _FencedTrackingClient:
         """Tell an optional step whether one more request fits the owner's workload budget."""
         auth = self._workload_auth
         routed = intelligence_mode(self._config)["operations"].get(operation)
-        if auth is None or (routed or self.selected_for(operation)) == "ollama":
+        provider = routed or self.selected_for(operation)
+        if auth is None or provider == "ollama":
             return True
+        if operation == "vision":
+            model = self.model_for(operation, vision=True) or "(client-default)"
+            if not auth.allow_images or (
+                auth.routes and not auth.matching_route(provider, model, operation, fallback=False)
+            ):
+                return False
         return self.budget.requests_used < auth.max_requests
 
     def model_for(self, operation: str = "default", *, vision: bool = False) -> str:
@@ -1019,7 +1052,7 @@ def _execute_claimed_job(
             job_id=job_id,
             attempt_id=attempt_id,
             operation="media_acquisition",
-            provider_id=post.get("platform", ""),
+            provider_id=source_platform(post) or "",
         )
         status = ""
         # A timeout or an interruption leaves the marker active, so it becomes uncertain.
@@ -1102,7 +1135,9 @@ def _execute_claimed_job(
                 re_res = reassessment.execute_source_in_tx(
                     conn, config, source_id, client=client, fence=_fence
                 )
-            except BaseException:
+            except BaseException as exc:
+                if isinstance(exc, _WorkerAbort) and exc.before_dispatch:
+                    client.settle_received(lambda: _fence(check_cancel=False))
                 uncertain_id = client.mark_unpersisted_uncertain()
                 if uncertain_id is not None:
                     active_dispatch_id = uncertain_id
@@ -1347,7 +1382,9 @@ def _execute_claimed_job(
                     acquiring=_media_dispatch,
                     **scoped,
                 )
-            except BaseException:
+            except BaseException as exc:
+                if isinstance(exc, _WorkerAbort) and exc.before_dispatch:
+                    client.settle_received(lambda: _fence(check_cancel=False))
                 uncertain_id = client.mark_unpersisted_uncertain()
                 if uncertain_id is not None:
                     active_dispatch_id = uncertain_id
@@ -1846,6 +1883,7 @@ def run_queue(
                         and ev["decision"]
                         not in {
                             "deferred_cooldown",
+                            "deferred_budget",
                             "deferred_eligible_at",
                             "blocked_authentication",
                             "blocked_billing",

@@ -358,31 +358,32 @@ class PipelineTests(unittest.TestCase):
                 obtain_media(self.config, self.post, directory, conn, offline=False)
             self.assertGreater(conn.execute("SELECT next_request FROM processor").fetchone()[0], 0)
 
-    def test_unrelated_or_doubtful_relevance_never_retrieves_media(self):
+    def test_only_a_doubtful_caption_asks_for_the_video(self):
         unrelated = "Water the tomatoes every morning and prune the lower leaves once a week."
         cases = (
-            (unrelated, [{"subject": "Gardening", "topic": OFF_TOPIC}], "irrelevant"),
-            ("So pretty today", [{"subject": "Unclear", "topic": OFF_TOPIC}], "needs_review"),
+            (unrelated, [{"subject": "Gardening", "topic": OFF_TOPIC}], "irrelevant", 0),
+            ("So pretty today", [{"subject": "Unclear", "topic": OFF_TOPIC}], "needs_review", 1),
             (
                 unrelated,
                 [TOPIC, {"decision": "uncertain", "visual_needed": True, "anchors": []}],
                 "needs_review",
+                1,
             ),
-            (unrelated, [AKBError("synthetic timeout")], "incomplete"),
+            (unrelated, [AKBError("synthetic timeout")], "incomplete", 0),
         )
-        for index, (caption, replies, status) in enumerate(cases):
+        for index, (caption, replies, status, requests) in enumerate(cases):
             with self.subTest(status=status, replies=replies):
                 config = replace(self.config, workspace=self.root / f"workspace-{index}")
                 self.client.chat.side_effect = scripted.replies(replies)
                 post = {**self.post, "captions_original": [caption], "captions": [caption]}
                 with (
                     database(config.database) as conn,
-                    patch("akb.intelligence.pipeline.obtain_media") as media,
+                    patch("akb.intelligence.pipeline.obtain_media", return_value=None) as media,
                 ):
                     record = run_source(
                         conn, config, post, self.client, offline=False, progress=lambda _: None
                     )
-                media.assert_not_called()
+                self.assertEqual(media.call_count, requests)
                 self.assertEqual(record["status"], status)
                 self.assertFalse(write_note(self.config.vault, record))
 

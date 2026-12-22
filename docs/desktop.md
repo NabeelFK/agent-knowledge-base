@@ -10,7 +10,7 @@ Save what you find while browsing with the **Send to AKB** button, or with a com
 
 ## Add the browser button
 
-For the [release ZIP](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.0), extract the browser extension to a permanent folder. Select the folder containing `manifest.json` when loading it unpacked. Chrome 123 or a compatible Chromium browser is required.
+For the [release ZIP](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.2), extract the browser extension to a permanent folder. Select the folder containing `manifest.json` when loading it unpacked. Chrome 123 or a compatible Chromium browser is required.
 
 The button comes with [AKB](installation.md#quick-installation-by-operating-system). Install a supported browser on the same computer and open its normal profile. [Chrome download](https://www.google.com/chrome/) · [Edge download](https://www.microsoft.com/edge/download) · [Brave download](https://brave.com/download/). Run this command to find the extension folder in your AKB installation:
 

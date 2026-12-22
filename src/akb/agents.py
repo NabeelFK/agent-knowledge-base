@@ -25,6 +25,9 @@ from akb.storage import now
 MANIFEST_VERSION = 1
 MANIFEST_NAME = ".akb-agent-manifest.json"
 MAX_CONFIG_BYTES = 256 * 1024
+# Claude Code keeps its project history in the file that also registers MCP servers. Looking up a
+# registration only reads it. Changing a client file keeps the smaller limit above.
+MAX_LOOKUP_BYTES = 8 * 1024 * 1024
 TOML_START = "# akb-managed-mcp-start"
 TOML_END = "# akb-managed-mcp-end"
 _TOML_BLOCK_RE = re.compile(r"\n?# akb-managed-mcp-start\n.*?# akb-managed-mcp-end\n?", re.DOTALL)
@@ -103,7 +106,7 @@ def _akb_version() -> str:
     try:
         return version("agent-knowledge-base")
     except PackageNotFoundError:
-        return "0.1.1"
+        return "0.1.2"
 
 
 def resolve_consultation_policy(
@@ -230,28 +233,45 @@ def default_mcp_command(akb_config: Path, executable: Path | None = None) -> tup
 _SKILL_DESCRIPTIONS = {
     "context_aware": (
         "description: >-\n"
-        "  Consult and manage the user's local, permission-controlled Agent Knowledge Base (AKB) through\n"
-        "  its MCP tools. Proactively consult existing AKB knowledge when it could meaningfully improve\n"
-        "  the current development, design, research, or other relevant task. Skip trivial or unrelated\n"
-        "  requests, respect any user instruction not to consult AKB, and require an explicit user\n"
-        "  request before any write, import, processing, or acquisition action."
-    ),
-    "always": (
-        "description: >-\n"
-        "  Consult and manage the user's local, permission-controlled Agent Knowledge Base (AKB) through\n"
-        "  its MCP tools. Consult existing AKB knowledge at the beginning of substantive tasks where\n"
-        "  existing knowledge could reasonably contribute. Avoid redundant searches, greetings, trivial\n"
-        "  operations, and unrelated administrative tasks, respect any user instruction not to consult\n"
+        "  Proactively consult existing AKB knowledge for substantive UI/UX and frontend design, coding,\n"
+        "  architecture, planning, prompting, AI tooling and research tasks, even when no project is\n"
+        "  named. The Agent Knowledge Base (AKB) holds the user's reusable general knowledge, not only\n"
+        "  project conventions. Run a brief search before or alongside other skills, documentation and\n"
+        "  web research. Skip trivial or unrelated requests, respect any user instruction not to consult\n"
         "  AKB, and require an explicit user request before any write, import, processing, or\n"
         "  acquisition action."
     ),
+    "always": (
+        "description: >-\n"
+        "  Consult existing AKB knowledge at the beginning of substantive tasks where it could reasonably\n"
+        "  contribute, even when no project is named. The Agent Knowledge Base (AKB) holds the user's\n"
+        "  reusable general knowledge, not only project conventions. Avoid redundant searches,\n"
+        "  greetings, trivial operations, and unrelated administrative tasks, respect any user\n"
+        "  instruction not to consult AKB, and require an explicit user request before any write,\n"
+        "  import, processing, or acquisition action."
+    ),
 }
+
+# Shared by both proactive policies.
+_GENERAL_KNOWLEDGE = (
+    "- **General knowledge counts**: AKB holds reusable knowledge that the user saved, not only the\n"
+    "  conventions of one project. General UI/UX and frontend design, architecture, implementation\n"
+    "  planning, prompting, AI tooling and development research can benefit even when the request\n"
+    "  names no project or design system.\n"
+    "- **A complement, not a replacement**: Use AKB together with other skills, repository\n"
+    "  instructions, official documentation and web research. Those keep their own authority.\n"
+    "- **Completed knowledge only**: Rely on records whose `knowledge_state` is `completed`. Label\n"
+    "  anything `provisional`, `caption_only` or `metadata_only` as unprocessed if you mention it.\n"
+)
 
 _SKILL_POLICY_SECTIONS = {
     "context_aware": (
         "## Consultation policy (Context-aware)\n\n"
-        "Proactively consult existing AKB knowledge when it could meaningfully improve the current\n"
+        "Proactively consult existing AKB knowledge when it could materially improve the current\n"
         "development, design, research, or other relevant task.\n\n"
+        + _GENERAL_KNOWLEDGE
+        + "- **Search early and lightly**: Run one short search before or alongside other research. Read\n"
+        "  only the records that fit, and continue without AKB if nothing does.\n"
         "- **Skip trivial or unrelated requests**: Do not search AKB for greetings, trivial edits,\n"
         "  general administrative tasks, or unrelated requests where saved knowledge is unlikely to help.\n"
         "- **Explicit opt-out always wins**: If the user says not to consult AKB, do not search or read\n"
@@ -269,7 +289,8 @@ _SKILL_POLICY_SECTIONS = {
         "## Consultation policy (Always consult)\n\n"
         "Consult existing AKB knowledge at the beginning of substantive tasks where saved knowledge\n"
         "could reasonably contribute.\n\n"
-        "- **Avoid noise and redundant lookups**: Skip greetings, trivial operations, unrelated\n"
+        + _GENERAL_KNOWLEDGE
+        + "- **Avoid noise and redundant lookups**: Skip greetings, trivial operations, unrelated\n"
         "  administrative tasks, and redundant searches when you already checked AKB for the same topic\n"
         "  in the current task.\n"
         "- **Explicit opt-out always wins**: If the user says not to consult AKB, do not search or read\n"
@@ -287,9 +308,9 @@ _SKILL_POLICY_SECTIONS = {
 
 _SKILL_STEP_ONE = {
     "context_aware": (
-        "1. Confirm the user has not asked to skip AKB, and verify that existing AKB knowledge could\n"
-        "   meaningfully improve this task (require an explicit user request before any write, import,\n"
-        "   processing, or acquisition operation)."
+        "1. Confirm the user has not asked to skip AKB and that this is a substantive task. A brief\n"
+        "   search shows whether AKB can help, so do not assume that it cannot (require an explicit\n"
+        "   user request before any write, import, processing, or acquisition operation)."
     ),
     "always": (
         "1. Confirm the user has not asked to skip AKB and that this is a substantive task rather than\n"
@@ -300,7 +321,7 @@ _SKILL_STEP_ONE = {
 
 _CODEX_SHORT_DESCRIPTIONS = {
     "explicit": "Consult and manage your local AKB when explicitly requested.",
-    "context_aware": "Proactively consult your local AKB when existing knowledge could improve a task.",
+    "context_aware": "Consult your saved knowledge for design, coding, AI and research tasks.",
     "always": "Consult your local AKB at the start of substantive tasks.",
 }
 
@@ -361,7 +382,7 @@ def materialize_skill_files(
     return rendered
 
 
-def _read_config_bytes(path: Path) -> bytes | None:
+def _read_config_bytes(path: Path, limit: int = MAX_CONFIG_BYTES) -> bytes | None:
     if not path.exists():
         return None
     info = path.lstat()
@@ -369,11 +390,19 @@ def _read_config_bytes(path: Path) -> bytes | None:
         raise RequestError(
             "Client configuration must be a regular file without links.", "unsafe_path"
         )
-    if info.st_size > MAX_CONFIG_BYTES:
+    # The client can write to its file at any time, so the read itself is bounded as well.
+    with path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        size = f"{limit // 1024} KiB" if limit < 1024 * 1024 else f"{limit // 1024**2} MiB"
         raise RequestError(
-            "Client configuration exceeds the 256 KiB safety limit.", "operation_limit_exceeded"
+            f"Client configuration exceeds the {size} safety limit.", "operation_limit_exceeded"
         )
-    return path.read_bytes()
+    return raw
+
+
+def _lookup_limit(client: ClientSpec) -> int:
+    return MAX_LOOKUP_BYTES if client.id == "claude-code" else MAX_CONFIG_BYTES
 
 
 def _parse_json_config(raw: bytes | None) -> dict:
@@ -385,6 +414,10 @@ def _parse_json_config(raw: bytes | None) -> dict:
         raise RequestError(
             "Existing JSON configuration is malformed or uses unsupported comments (JSONC); edit manually.",
             "unsupported_config_format",
+        ) from None
+    except RecursionError:
+        raise RequestError(
+            "Existing JSON configuration is nested too deeply.", "unsupported_config_format"
         ) from None
     if not isinstance(data, dict):
         raise RequestError(
@@ -447,7 +480,7 @@ def _load_manifest(skill_dir: Path) -> dict | None:
 
 def _has_mcp_entry(client: ClientSpec, mcp_path: Path) -> tuple[bool, bool]:
     """Return (entry_exists, is_managed_by_akb_marker_or_unknown)."""
-    raw = _read_config_bytes(_check_safe_path(mcp_path))
+    raw = _read_config_bytes(_check_safe_path(mcp_path), _lookup_limit(client))
     if raw is None:
         return False, False
     if client.config_format == "json":
@@ -581,7 +614,9 @@ def registration_status(
         _, project_mcp, _ = client_paths(spec, "project", project_root)
         other_registration = _has_mcp_entry(spec, project_mcp)[0]
     if spec.id == "claude-code":
-        document = _parse_json_config(_read_config_bytes(_check_safe_path(home / ".claude.json")))
+        document = _parse_json_config(
+            _read_config_bytes(_check_safe_path(home / ".claude.json"), _lookup_limit(spec))
+        )
         projects = document.get("projects", {})
         if isinstance(projects, dict):
             other_registration |= any(
@@ -601,7 +636,7 @@ def registration_status(
         return "conflict"
     if not status["installed"]:
         return "not_configured"
-    raw = _read_config_bytes(mcp_path)
+    raw = _read_config_bytes(mcp_path, _lookup_limit(spec))
     if spec.config_format == "json":
         entry = _parse_json_config(raw)["mcpServers"]["akb"]
     else:
@@ -633,6 +668,8 @@ def plan_integration(
     spec = resolve_client(client_name)
     root = _scope_root(scope, target)
     skill_dir, mcp_path, plugin_path = client_paths(spec, scope, root)
+    # Installation rewrites this file, so its size limit is the one for changes.
+    _read_config_bytes(_check_safe_path(mcp_path))
     status = inspect_status(spec.id, scope=scope, target=root)
     command, args = default_mcp_command(akb_config, executable=executable)
     policy = resolve_consultation_policy(akb_config, consultation_policy)
@@ -812,7 +849,7 @@ def install_integration(
 
 
 def _mcp_config_matches(client: ClientSpec, mcp_path: Path, akb_config: Path) -> bool:
-    raw = _read_config_bytes(_check_safe_path(mcp_path))
+    raw = _read_config_bytes(_check_safe_path(mcp_path), _lookup_limit(client))
     if raw is None:
         return False
     if client.config_format == "json":

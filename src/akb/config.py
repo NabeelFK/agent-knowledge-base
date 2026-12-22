@@ -148,6 +148,9 @@ class WatchConfig:
     window: str = ""
 
 
+# The highest daily allowance that an owner can choose. The default is far lower.
+MAX_DAILY_REQUESTS = 5000
+
 SEARCH_SCOPES = ("effective", "completed")
 CONSULTATION_POLICIES = ("explicit", "context_aware", "always")
 

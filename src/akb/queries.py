@@ -359,6 +359,8 @@ def show_results(found: dict, offset: int) -> None:
             if item["status"] != "complete":
                 details.append(f"status {item['status']}")
             print(f"   {SEPARATOR.join(part for part in details if part)}")
+            if item["knowledge_notice"]:
+                print(f"   {item['knowledge_notice']}")
         if item["tags"]:
             print(f"   Tags: {short(', '.join(item['tags']), 120)}")
         if item["match"]["excerpt"] not in ("", item["title"]):
@@ -444,9 +446,9 @@ def get_command(config: Config, args: argparse.Namespace) -> int:
             context = f"{shown(item['context'])} " if item["context"] else ""
             print(f"- {context}{shown(display_text(text))} [{item['evidence_id']}]")
     if found["observations"]:
-        print("\nFrame descriptions by a local model, not verified")
+        print(f"\n{observation_heading(found['observations'])}")
         for item in found["observations"]:
-            print(f"- {item['seconds']:g}s {shown(item['text'])}")
+            print(f"- {item['seconds']:g}s {shown(item['text'])} [{item['evidence_id']}]")
     if missing := (found["knowledge"] or {}).get("missing"):
         print(f"\nNot provided by the source: {', '.join(missing).replace('_', ' ')}")
     if found["resources"]:
@@ -464,6 +466,11 @@ def get_command(config: Config, args: argparse.Namespace) -> int:
             print(f"- {shown(item['message'])}")
     print(f"\nOriginal material: akb evidence {found['source_id']}")
     return 0
+
+
+def observation_heading(found: list[dict]) -> str:
+    models = sorted({shown(item["model"]) for item in found if item["model"]})
+    return f"Automatic frame descriptions, not verified ({', '.join(models) or 'model unknown'})"
 
 
 def relevance_line(found: dict) -> str:
@@ -528,9 +535,12 @@ def evidence_command(config: Config, args: argparse.Namespace) -> int:
                 f'- {label}: "{short(display_text(item["quote"]), 400)}" [{item["evidence_id"]}]{problem}'
             )
     if found["observations"]:
-        print("\nFrame descriptions by a local model, not verified")
+        print(f"\n{observation_heading(found['observations'])}")
         for item in found["observations"]:
-            print(f"- {item['seconds']:g}s {item['frame_id']}: {shown(item['text'])}")
+            print(
+                f"- {item['seconds']:g}s {item['evidence_id']} ({item['frame_id']}): "
+                f"{shown(item['text'])}"
+            )
     if found["visuals"]:
         print("\nRetained frames")
         for item in found["visuals"]:

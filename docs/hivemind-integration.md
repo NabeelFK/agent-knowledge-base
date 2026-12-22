@@ -48,7 +48,7 @@ Use the path to your copy of `HiveMind.exe` if it is installed elsewhere. The sc
 
 ## Install from a package folder
 
-The [v0.1.0 release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.0) includes the HiveMind module ZIP. Verify its checksum before extraction. Install HiveMind separately.
+The [v0.1.2 release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.2) includes the HiveMind module ZIP. Verify its checksum before extraction. Install HiveMind separately.
 
 1. On Windows, [download and install HiveMind](https://hive-mind.us/download/) and open it. [Install AKB and run setup](installation.md#quick-installation-by-operating-system). For a source build, use the directory printed by the script above. If you already have a prebuilt package ZIP, extract it and use the folder containing `app.json`. The .NET SDK is only needed for a source build.
 2. In HiveMind, open **Store → Install from folder…** and select the package folder. Then open **AKB** from HiveMind’s library.

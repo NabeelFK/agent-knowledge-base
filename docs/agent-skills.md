@@ -17,7 +17,10 @@ general questions must not trigger AKB merely because a topic exists in your vau
 You can also choose `context_aware` or `always` in AKB Setup or via `akb config set
 agents.consultation_policy <mode>` followed by `akb agents sync --yes`. Proactive modes encourage
 read-only retrieval of existing knowledge only, never grant extra permissions, and are always
-overridden by an explicit user instruction not to consult AKB. Tool selection remains dependent on
+overridden by an explicit user instruction not to consult AKB. They tell the agent that AKB holds
+reusable general knowledge, so a request for design, coding, architecture, planning, prompting or AI
+tooling can qualify even when it names no project. AKB complements other skills, repository
+instructions, official documentation and web research. Tool selection remains dependent on
 the agent and its harness; AKB does not guarantee that every client will automatically consult AKB
 on every relevant task.
 

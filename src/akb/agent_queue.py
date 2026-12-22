@@ -16,6 +16,7 @@ from akb.access_paths import allowed_import, outside
 from akb.agent_operations import Invocation, bounded, identifier, public_url
 from akb.collections import pagination
 from akb.errors import RequestError
+from akb.paths import source_platform
 from akb.queue_contracts import CONTRACTS
 from akb.storage import checkpointed, database, now, queued
 from akb.watch_resources import ResourceObserver
@@ -103,8 +104,9 @@ DECISIONS = {
         "Wait, or review 'akb providers runtime'.",
     ),
     "deferred_budget": (
-        "The owner's daily external request allowance for unattended processing has been reached.",
-        f"Wait for the next UTC day reset, check 'akb service status', or run '{RUN} --authorize-external'.",
+        "The owner's daily external request allowance has been reached.",
+        "Wait for the next UTC day reset, or ask the owner to review "
+        "providers.unattended_max_requests_per_day.",
     ),
     "deferred_schedule": (
         "The owner's processing window is closed.",
@@ -407,10 +409,11 @@ def _unacquired(conn, entry) -> str:
     """Describe what a registered URL still lacks. Registration is not acquisition."""
     row = conn.execute("SELECT payload FROM sources WHERE id = ?", (entry["source_id"],)).fetchone()
     post = json.loads(row["payload"]) if row else {}
-    if post.get("platform") in (None, "manual"):
+    platform = source_platform(post)
+    if platform in (None, "manual"):
         return ""
     if (
-        post.get("platform") in {"instagram", "tiktok"}
+        platform in {"instagram", "tiktok"}
         and entry["state"] != "completed"
         and not entry["remaining_work"]["visual_media"]
         and not entry["reusable_checkpoints"]

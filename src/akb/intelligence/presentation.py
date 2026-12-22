@@ -3,11 +3,14 @@
 import html
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from akb.intelligence.candidates import CODE, gated
+from akb.intelligence.evidence import content_words
 from akb.intelligence.spans import BULLET, display_text, match_key, needs_context
 from akb.paths import managed_child
+from akb.records import attributed
 
 CATEGORY_FOLDERS = {
     "design": ("01 - Knowledge", "UI and UX"),
@@ -294,37 +297,6 @@ class Citations:
         return rows
 
 
-# Name visible elements only. A repeated label across frames cannot establish motion.
-ELEMENT = re.compile(
-    r"\b(toggle|button|slider|switch|menu|dialog|navigation|search|skeleton|"
-    r"chart|diagram|layout|grid|form|table|toolbar|panel|modal|card|sidebar|"
-    r"terminal|editor|code|function|query|dashboard|timeline|icon)s?\b",
-    re.I,
-)
-
-
-def element_label(element: str, text: str) -> str:
-    """Use adjacent words only when they occur together in this frame."""
-    related = {
-        "skeleton": ("handoff", "skeleton handoff"),
-        "card": ("image", "card and image layout"),
-        "icon": ("button", "button icon placement"),
-        "menu": ("menu", "menu layout"),
-    }
-    if element in related:
-        other, label = related[element]
-        if re.search(rf"\b{other}s?\b", text, re.I):
-            return label
-    match = re.search(
-        rf"\b(?:(?:magnetic|toggle|search|loading|navigation|context|action|radio|"
-        rf"dropdown|primary|secondary|squash)\s+)?{element}s?"
-        rf"(?:\s+(?:handoff|field|switch|bar|state|expansion|squash|panel|layout))?\b",
-        text,
-        re.I,
-    )
-    return match[0].lower() if match else element
-
-
 READING_CUES = {
     "toggle": "Use the track as a reference when checking the shape and position of the toggle.",
     "button": "Check the space around the button to see where it could move without covering nearby controls.",
@@ -335,9 +307,120 @@ READING_CUES = {
 }
 
 
-def visual_sections(visuals: list[dict], observations: list[dict], cite: Citations) -> list[str]:
+# Text about the overlay or the speaker says nothing about the demonstrated screen.
+OVERLAY = re.compile(
+    r"\b(?:captions?|subtitles?|overla(?:y|ys|id)|headline|title (?:card|text)|on-screen (?:text|title))\b"
+    r"|\b(?:person|man|woman|presenter|speaker|face|desk|shel(?:f|ves)|background)\b",
+    re.I,
+)
+# A still cannot show motion, so a heading never repeats a claim about it.
+MOTION = re.compile(
+    r"\b(?:slid(?:es|ing) (?:in|into|out|up|down|open|over|across)|animat\w+|mov(?:es|ing)"
+    r"|transition(?:s|ing) (?:to|into|from)|expand(?:s|ing)|collaps(?:es|ing)|fad(?:es|ing)"
+    r"|appears?|disappears?|morph\w*|bounc(?:es|ing)|scroll(?:s|ing)|chang(?:es|ing))\b",
+    re.I,
+)
+DEPENDENT = re.compile(
+    r"(?:both|it|its|they|each|these|this|those|that|below|above|beside|inside|under|only)\b", re.I
+)
+STILL_KINDS = (
+    ("visible code", "Screen with code"),
+    ("visible prompt", "Screen with a prompt"),
+    ("visible link", "Screen with a link"),
+    ("interface text", "Interface screen"),
+    ("slide text", "Slide with text"),
+)
+
+
+def balanced(text: str) -> bool:
+    """Whether a shortened description still closes each quotation and bracket that it opens."""
+    return (
+        text.count('"') % 2 == 0
+        and text.count("“") == text.count("”")
+        and text.count("(") == text.count(")")
+        and len(re.findall(r"(?<!\w)['‘]", text))
+        == len(re.findall(r"(?<=[\w.!?…])['’](?!\w)", text))
+    )
+
+
+def described_title(observation: str) -> str:
+    """Take the first statement about the screen from one frame description, or nothing."""
+    text = " ".join(observation.split())
+    # The number of a list item is not the end of a sentence.
+    ends = re.finditer(r"(?<!\d)[.!?][\"'”’)]?(?=\s+[A-Z]|$)", text)
+    position = 0
+    for end in [*(match.end() for match in ends), len(text)]:
+        sentence, before, position = text[position:end], text[:position], end
+        if not balanced(before):
+            # This part belongs to a quotation that began earlier.
+            continue
+        sentence = sentence.strip().rstrip(".")
+        sentence = re.sub(r"\s*\([^()]*\)$", "", sentence)
+        # A later sentence can depend on an earlier one, as in "Both show the same list".
+        if OVERLAY.search(sentence) or DEPENDENT.match(sentence) or len(sentence.split()) < 3:
+            continue
+        if motion := MOTION.search(sentence):
+            subject = re.sub(r"^(?:an?|the)\s+", "", sentence[: motion.start()].strip(), flags=re.I)
+            words = subject.split()
+            if 1 <= len(words) <= 4 and words[-1].lower().rstrip("s") in READING_CUES:
+                return subject[0].upper() + subject[1:]
+            continue
+        if len(sentence) <= 78 and balanced(sentence):
+            return sentence
+        for mark in reversed(
+            list(
+                re.finditer(
+                    r"\s*[,;:(–—]\s|\s+(?:with|and|where|then|(?:at|in|on) the)\s", sentence
+                )
+            )
+        ):
+            part = re.sub(r"\s*\([^()]*\)$", "", sentence[: mark.start()].rstrip(" ,;:"))
+            if len(part) <= 78 and len(part.split()) >= 4 and balanced(part):
+                return part
+    return ""
+
+
+def readable_title(words: str, subject: set[str]) -> str:
+    """Accept recognized text only when nearly all of it belongs to what the source teaches."""
+    text = re.sub(r"^\s*\d+\s*(?:/\s*\d+|[.)])\s*", "", words).strip()
+    terms = content_words(text)
+    if (
+        not 2 <= len(text.split()) <= 10
+        or len(terms) < 2
+        or len(terms & subject) < max(2, 0.75 * len(terms))
+        or re.search(r"\d[.)]|[|\\_]|https?:|www\.", text)
+        or not balanced(text)
+    ):
+        return ""
+    return text
+
+
+def taught_words(knowledge: dict) -> set[str]:
+    """Collect the terms of the knowledge itself, without the on-screen text under review."""
+    written = knowledge.get("synthesis") or {}
+    texts = [written.get("title"), (written.get("overview") or {}).get("text")]
+    texts += [item["text"] for item in written.get("takeaways") or ()]
+    for field in ("summary", "recommendations", "concepts", "claims", "technical_list"):
+        texts += [item.get("display", item["quote"]) for item in knowledge.get(field) or ()]
+    return content_words(" ".join(text for text in texts if text))
+
+
+def visual_sections(
+    visuals: list[dict],
+    observations: list[dict],
+    cite: Citations,
+    *,
+    knowledge: dict | None = None,
+    creator: str | None = None,
+) -> list[str]:
+    """Show the retained stills in source order. A heading states only what its frame supports."""
     if not visuals:
         return []
+    models = {
+        f"{item['model']} ({item['provider']})" if item.get("provider") else item["model"]
+        for item in observations
+        if item.get("model")
+    }
     parts = [
         "",
         "## Visual references",
@@ -345,41 +428,65 @@ def visual_sections(visuals: list[dict], observations: list[dict], cite: Citatio
         "These stills were selected automatically. Each shows a single moment, not timing or motion. "
         "Use the headings as viewing cues and verify the readings against each image.",
     ]
-    seen = set()
-    for item in sorted(visuals, key=lambda row: row["seconds"]):
-        frame = item["frame_id"]
-        readings = []
+    if models:
+        parts[-1] += f" Automatic frame descriptions: {markdown(', '.join(sorted(models)))}."
+    described: dict[str, list[str]] = {}
+    for item in observations:
+        described.setdefault(item.get("frame_id"), []).append(item["text"])
+    readings: dict[str, list[tuple[str, str]]] = {}
+    for item in visuals:
         for key in item.get("evidence_ids", []):
             row = cite.index.get(key, {})
-            if row.get("frame_id") == frame and row.get("kind") == "ocr":
+            if row.get("frame_id") == item["frame_id"] and row.get("kind") == "ocr":
                 words = " ".join(str(row.get("raw", "")).split())
-                if 4 <= len(words) <= 72 and len(re.findall(r"[^\W\d_]", words)) >= 4:
-                    readings.append((words, key))
-        observations_here = [o["text"] for o in observations if o.get("frame_id") == frame]
-        labels = {}
-        for words, key in readings + [(text, "") for text in observations_here]:
-            for match in ELEMENT.finditer(words):
-                labels.setdefault(match[1].lower(), (words, key))
-        fresh = [label for label in labels if label not in seen]
-        if labels:
-            element = (fresh or list(labels))[0]
-            seen.add(element)
-            words, key = labels[element]
-            title = element_label(element, words).capitalize()
-            cue = READING_CUES.get(element, "Check its placement in the surrounding layout.")
-            if key:
-                detail = cue + cite(key)
-            else:
+                if len(words) <= 72:
+                    readings.setdefault(item["frame_id"], []).append((words, key))
+    # Text that several stills share is a fixed overlay or navigation, not what one of them shows.
+    shared = Counter(
+        words
+        for rows in readings.values()
+        for words in {match_key(text).casefold() for text, _ in rows}
+    )
+    # Burned-in subtitles repeat the speech in fragments and describe nothing on the screen.
+    spoken = " ".join(
+        match_key(str(row.get("raw", ""))).casefold()
+        for row in cite.index.values()
+        if row.get("kind") == "transcript"
+    )
+    spoken = " ".join(re.findall(r"[^\W_]+", spoken))
+    subject = taught_words(knowledge or {})
+    names = match_key(creator or "").casefold()
+    for item in sorted(visuals, key=lambda row: row["seconds"]):
+        frame = item["frame_id"]
+        title, detail = "", ""
+        for text in described.get(frame, []):
+            if title := described_title(text):
+                element = next(
+                    (name for name in READING_CUES if re.search(rf"\b{name}s?\b", title, re.I)),
+                    None,
+                )
+                cue = READING_CUES.get(element, "Compare the image with this description.")
                 detail = f"Unverified visual detail. {cue}"
-        elif readings:
-            words, key = readings[0]
-            title = shorten(words)
-            detail = "Use the still to check the wording and context of the on-screen text." + cite(
-                key
+                break
+        if not title:
+            for words, key in readings.get(frame, []):
+                plain = match_key(words).casefold()
+                bare = " ".join(re.findall(r"[^\W_]+", plain))
+                if shared[plain] > 1 or (names and plain in names) or bare in spoken:
+                    continue
+                if text := readable_title(words, subject):
+                    title = f"On-screen text: “{text}”"
+                    detail = (
+                        "Use the still to check the wording and context of the on-screen text."
+                        + cite(key)
+                    )
+                    break
+        if not title:
+            reasons = item.get("reasons") or ()
+            title = next(
+                (name for reason, name in STILL_KINDS if reason in reasons), "Source still"
             )
-        else:
-            title = "Source still"
-            detail = "No reliable label was available. Check the image before using it."
+            detail = "No reliable description was available. Check the image before using it."
         state = "Verified by you." if item["review"] == "verified" else ""
         parts.extend(
             [
@@ -444,7 +551,15 @@ def render(
         parts.extend(artifact_sections(record, cite))
     elif inferred:
         parts.extend(knowledge_sections(record, cite))
-    parts.extend(visual_sections(visuals or [], record.get("visual_observations", []), cite))
+    parts.extend(
+        visual_sections(
+            visuals or [],
+            attributed(record),
+            cite,
+            knowledge=record["knowledge"],
+            creator=meta["creator"],
+        )
+    )
     parts.extend(
         registry_sections(registry)
         if registry is not None

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from akb.agents import sync_integrations
-from akb.config import CONSULTATION_POLICIES, config_path, load_config
+from akb.config import CONSULTATION_POLICIES, MAX_DAILY_REQUESTS, config_path, load_config
 from akb.errors import AKBError, RequestError
 from akb.intelligence.providers import PROVIDER_SPECS, discover_models, model_for_provider
 from akb.permissions import PROFILES as PERMISSION_PROFILES
@@ -111,7 +111,7 @@ def add_setup_parser(commands) -> None:
     setup.add_argument(
         "--unattended-daily-requests",
         type=int,
-        help="Daily external request allowance for unattended processing (1-1000, recommended default: 50; not a guaranteed monetary spending limit)",
+        help="Daily external AI request allowance for background and manual processing (1-5000, recommended default: 50; not a guaranteed monetary spending limit)",
     )
     setup.add_argument("--vault", type=Path, help="Optional Obsidian vault directory")
     setup.add_argument(
@@ -559,12 +559,12 @@ def run_wizard(
                 )
                 if allow_unattended:
                     raw_limit = _ask(
-                        "Daily external request allowance (1-1000, recommended default 50)",
+                        f"Daily external request allowance (1-{MAX_DAILY_REQUESTS}, recommended default 50)",
                         str(current.providers.unattended_max_requests_per_day),
                         input_fn=input_fn,
                     )
                     if raw_limit.isdigit():
-                        daily_requests = max(1, min(1000, int(raw_limit)))
+                        daily_requests = max(1, min(MAX_DAILY_REQUESTS, int(raw_limit)))
                     else:
                         daily_requests = current.providers.unattended_max_requests_per_day
             intel = build_intelligence_updates(

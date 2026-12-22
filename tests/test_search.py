@@ -8,10 +8,11 @@ import unittest
 from unittest.mock import Mock, patch
 
 import scripted
-from test_knowledge import INJECTION, SUFFICIENT, TOPIC, KnowledgeCase, extraction, png
+from test_knowledge import FIXTURES, INJECTION, SUFFICIENT, TOPIC, KnowledgeCase, extraction, png
 
 from akb import retrieval, search
 from akb.errors import AKBError, RequestError
+from akb.importers.instagram import parse_export
 from akb.intelligence.ollama import Ollama
 from akb.notes import refresh
 from akb.paths import source_key
@@ -559,6 +560,68 @@ class RetrievalTests(SearchCase):
         self.akb("visuals", "reject", "visual-1")
         self.assertEqual(self.ids("frames", visuals=True), [])
 
+    def test_every_visual_reference_resolves_or_explains_itself(self):
+        key, _ = self.visual()
+        seen = [
+            {"frame_id": "frame-000002", "seconds": 2.0, "text": "A menu.", "model": "local"},
+            {"frame_id": "frame-000003", "seconds": 3.0, "text": "A sheet.", "model": "local"},
+        ]
+        described = self.seed("W", "Sheet frames", observations=seen)
+        for reference, texts in (
+            ("visual-2", ["A sheet."]),
+            ("frame-000002", ["A menu."]),
+        ):
+            found = self.json("evidence", described, "--ref", reference)
+            self.assertEqual([item["text"] for item in found["observations"]], texts)
+        self.assertEqual(
+            [item["evidence_id"] for item in self.json("evidence", described)["observations"]],
+            ["visual-1", "visual-2"],
+        )
+        with self.connect() as conn, conn:
+            conn.execute("UPDATE visuals SET id = 'visual-0a1b2c'")
+        still = self.json("evidence", key, "--ref", "visual-0a1b2c")
+        self.assertEqual([item["visual_id"] for item in still["visuals"]], ["visual-0a1b2c"])
+        for source, reference, reason in (
+            (described, "visual-3", "visual-1 to visual-2"),
+            (key, "visual-9", "no frame descriptions"),
+            (described, "visual-0a1b2c", f"belongs to {key}"),
+            (described, "visual-ffffff", "no evidence with that ID"),
+        ):
+            with self.subTest(reference=reference):
+                error = self.json("evidence", source, "--ref", reference, code=2)["error"]
+                self.assertIn(reason, error["message"])
+        error = self.json("visuals", "get", "visual-2", code=2)["error"]
+        self.assertIn("evidence of one source", error["message"])
+
+    def test_unprocessed_sources_are_never_presented_as_knowledge(self):
+        done = self.seed("A", "Spacing rules for lists")
+        partial = self.seed("B", "Spacing notes", status="incomplete")
+        (post,) = parse_export(FIXTURES / "instagram-posts.json").posts[:1]
+        with self.connect() as conn, conn:
+            for name, captions in (
+                ("caption", ["Spacing tips that nobody checked."]),
+                ("bare", []),
+            ):
+                payload = {**post, "id": source_key(name), "captions": captions}
+                conn.execute(
+                    "INSERT INTO sources(id, payload) VALUES (?, ?)",
+                    (payload["id"], json_text(payload)),
+                )
+        states = {
+            item["source_id"]: (item["knowledge_state"], item["knowledge_notice"])
+            for item in self.json("sources", "list")["sources"]
+        }
+        self.assertEqual(states[done], ("completed", None))
+        for key, state in (
+            (partial, "provisional"),
+            (source_key("caption"), "caption_only"),
+            (source_key("bare"), "metadata_only"),
+        ):
+            self.assertEqual(states[key][0], state)
+            self.assertTrue(states[key][1])
+        unread = self.json("get", source_key("caption"))
+        self.assertIn("caption_only", [item["code"] for item in unread["limitations"]])
+
     def test_stored_paths_cannot_leave_their_folder(self):
         key, _ = self.visual()
         secret = self.file("secret.png", png())
@@ -1019,7 +1082,7 @@ class MigrationTests(SearchCase):
         self.akb("sync")
         conn = sqlite3.connect(self.config.database)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
             self.assertEqual(
                 {name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in tables}, before
             )

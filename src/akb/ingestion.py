@@ -13,7 +13,7 @@ from akb.errors import AKBError, RequestError
 from akb.importers.tiktok import parse_tiktok_export
 from akb.library import IMAGE_SUFFIXES, read_file
 from akb.network_safety import safe_fetch_public_bytes, safe_resolve_redirect
-from akb.paths import SOURCE_ID, managed_child
+from akb.paths import SOURCE_ID, managed_child, source_platform
 from akb.queue_service import ACTIVE_STATES, require_source_reconciled
 from akb.storage import checkpointed, json_text, merge_post, now, queued, upgraded
 
@@ -363,7 +363,7 @@ def resolve_source(
             "canonical_url": data.get("url"),
             "network_accessed": False,
         }
-    platform = data.get("platform")
+    platform = source_platform(data)
     if platform not in {"tiktok", "instagram"}:
         raise RequestError(
             f"Short URL resolution is not supported for platform '{platform}'.",
@@ -428,7 +428,7 @@ def acquire_source(
     # New metadata would change what an uncertain job worked with.
     require_source_reconciled(conn, source_id, processor_locked=not dry_run)
     data = json.loads(row["payload"])
-    platform = data.get("platform", "instagram")
+    platform = source_platform(data)
     if dry_run:
         return {
             "dry_run": True,

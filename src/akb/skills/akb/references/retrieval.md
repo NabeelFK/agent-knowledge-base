@@ -31,6 +31,20 @@ Retrieve the minimum necessary context and stop once you have enough grounded ma
 5. Refine the query once or twice if needed; do not dump the entire knowledge base or paginate
    exhaustively.
 
+## Completed knowledge and unprocessed sources
+
+Each result has a `knowledge_state`, and `knowledge_notice` explains every state but the first.
+
+- `completed`: AKB finished the record and grounded it in evidence. Use this as knowledge.
+- `provisional`: processing did not finish. Name it as unfinished if you mention it.
+- `caption_only`: AKB stores the imported caption and has not examined the media. Its claims are
+  the creator's words. Never present them as verified or completed knowledge.
+- `metadata_only`: AKB has a link without content.
+- `irrelevant`: left out of normal search.
+
+Normal search returns finished records. `akb_list_sources` and explicit `status` or `relevance`
+filters also return unprocessed sources. Do not process them unless the user asks.
+
 ## Search modes and related knowledge
 
 - Omit `mode`. AKB then uses the owner's default and falls back to words if the model is missing.

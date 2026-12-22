@@ -15,8 +15,11 @@ from akb.agents import (
     CLIENTS,
     MANIFEST_NAME,
     MAX_CONFIG_BYTES,
+    MAX_LOOKUP_BYTES,
     install_integration,
     plan_integration,
+    registration_status,
+    sync_integrations,
     uninstall_integration,
 )
 from akb.errors import RequestError
@@ -289,6 +292,42 @@ class AgentIntegrationTests(test_organization.OrganizationCase):
         with self.assertRaises(RequestError) as err:
             plan_integration("claude-code", self.settings, scope="project", target=big_dir)
         self.assertEqual(err.exception.code, "operation_limit_exceeded")
+
+        # Looking up a registration only reads, so a long project history is no obstacle.
+        home = self.project / "home"
+        home.mkdir()
+        install_integration(
+            "claude-code", self.settings, scope="user", target=home, executable=self.fake_mcp
+        )
+        history = home / ".claude.json"
+        document = json.loads(history.read_text(encoding="utf-8"))
+        document["projects"] = {"/synthetic": {"history": ["x" * (MAX_CONFIG_BYTES + 10)]}}
+        history.write_text(json.dumps(document), encoding="utf-8")
+        before = history.read_bytes()
+        state = registration_status(
+            "claude-code", self.settings, scope="user", project=home, user_root=home
+        )
+        self.assertEqual(state, "configured")
+        synced = sync_integrations(
+            self.settings, target=home, clients=["claude-code"], consultation_policy="always"
+        )
+        self.assertEqual([item["client"] for item in synced["updated"]], ["claude-code"])
+        for change in (
+            lambda: plan_integration("claude-code", self.settings, scope="user", target=home),
+            lambda: uninstall_integration("claude-code", scope="user", target=home),
+        ):
+            with self.assertRaises(RequestError) as err:
+                change()
+            self.assertEqual(err.exception.code, "operation_limit_exceeded")
+        self.assertEqual(history.read_bytes(), before)
+        for content, code in (
+            (b" " * (MAX_LOOKUP_BYTES + 10), "operation_limit_exceeded"),
+            (b"[" * 200_000, "unsupported_config_format"),
+        ):
+            history.write_bytes(content)
+            with self.assertRaises(RequestError) as err:
+                registration_status("claude-code", self.settings, scope="user", user_root=home)
+            self.assertEqual(err.exception.code, code)
 
         # Path traversal and relative paths rejected.
         with self.assertRaises(RequestError):

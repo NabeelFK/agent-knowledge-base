@@ -342,14 +342,20 @@ def read_operation(ctx, action, args):
                 read_evidence=evidence_reader(ctx, source),
                 **ctx.page(args),
             )
-            return {key: found[key] for key in ("source_id", "evidence", "items", "counts", "page")}
+            names = ("source_id", "knowledge_state", "knowledge_notice", "evidence", "items")
+            result = {key: found[key] for key in (*names, "counts", "page")}
+            if reference is not None:
+                # A visual reference selects a frame description, which is not original text.
+                result["observations"] = found["observations"]
+                result["visual_ids"] = [item["visual_id"] for item in found["visuals"]]
+            return result
         if action == "visuals.get":
             conn = retrieval.ready(conn)
             row = conn.execute(
                 "SELECT * FROM visuals WHERE id = ?", (identifier(args, "visual_id", VISUAL_ID),)
             ).fetchone()
             if row is None:
-                raise RequestError("No registered visual matches that ID.", "not_found")
+                raise RequestError(retrieval.unknown_visual(args["visual_id"]), "not_found")
             return visual(ctx, row, image=boolean(args, "image"))
         if action == "visuals.list":
             conn = retrieval.ready(conn)

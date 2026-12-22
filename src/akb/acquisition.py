@@ -7,12 +7,12 @@ request pacing. Nothing here downloads media: the pipeline does that inside a no
 import json
 import sqlite3
 import time
+from collections import Counter
 
-from akb import ingestion, queue_service, records
+from akb import collections, ingestion, queue_service, reassessment, records
 from akb.config import Config
 from akb.errors import AKBError, RequestError
-from akb.intelligence.pipeline import downloadable_video
-from akb.paths import LockBusy, managed_child
+from akb.paths import LockBusy, managed_child, supported_video
 from akb.processing import defer_requests, next_request, published
 from akb.storage import agent_execution_enabled, database, processor_lock, queued
 
@@ -46,7 +46,7 @@ def recoverable(config: Config, post: dict, record: dict | None) -> bool:
     """
     if record is None or record.get("status") not in queue_service.UNRESOLVED_OUTCOMES:
         return False
-    if not downloadable_video(post) or media_present(config, post["id"]):
+    if not supported_video(post) or media_present(config, post["id"]):
         return False
     flags = set(record.get("review_flags") or ())
     if "media_download_not_permitted" in flags:
@@ -71,7 +71,7 @@ def _unsettled_videos(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         JOIN sources AS s ON s.id = j.source_id
         WHERE j.job_type = 'extract' AND j.state = 'completed' {owner_jobs}
           AND j.outcome_summary IN ({unresolved})
-          AND json_extract(s.payload, '$.platform') IN ('instagram', 'tiktok')
+          AND coalesce(json_extract(s.payload, '$.platform'), '') IN ('', 'instagram', 'tiktok')
           AND json_extract(s.payload, '$.kind') IN ('reel', 'video')
           AND j.id = (
             SELECT k.id FROM processing_jobs AS k
@@ -131,6 +131,106 @@ def recover(config: Config, *, permitted: bool) -> dict:
     if codes:
         details["reason_codes"] = sorted(codes)
     return details
+
+
+BATCH_RELEVANCE = ("review", "undecided", "relevant")
+MAX_BATCH = 100
+
+
+def _examined(config: Config, post: dict) -> bool:
+    """Whether an earlier run already used the video, or tried to and could not get it."""
+    if media_present(config, post["id"]):
+        return True
+    record = records.current_record(records.job_path(config, post["id"]))
+    flags = set((record or {}).get("review_flags") or ())
+    return bool(flags & (ACQUISITION_FAILED | {"media_relevance_unconfirmed"}))
+
+
+def queue_batch(
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    collection: str | None = None,
+    relevance: str = "review",
+    limit: int = 20,
+    priority: int | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """Queue a group of imported sources for ordinary processing.
+
+    This records no relevance decision. An uncertain source is judged from its video later, and
+    only under the download permission that applies to the run that processes it.
+    """
+    if relevance not in BATCH_RELEVANCE:
+        raise RequestError(f"Choose a relevance of {', '.join(BATCH_RELEVANCE)}.")
+    if type(limit) is not int or not 1 <= limit <= MAX_BATCH:
+        raise RequestError(f"Use a batch limit of 1 to {MAX_BATCH}.")
+    members = None
+    if collection is not None:
+        key = collections.resolve(conn, collection)
+        members = {
+            row["item_id"]
+            for row in conn.execute(
+                "SELECT item_id FROM collection_members WHERE collection_id = ? AND kind = 'source'",
+                (key,),
+            )
+        }
+    chosen = records.decisions(conn)
+    held = queue_service.held_sources(conn)
+    skipped: Counter = Counter()
+    sources, matched, remaining = [], 0, 0
+    for row in reassessment.source_rows(conn, None).fetchall():
+        key = row["id"]
+        if members is not None and key not in members:
+            continue
+        decision = chosen.get(key)
+        if decision and decision["decision"] in {"review", "irrelevant"}:
+            # The owner set this source aside, so a batch does not take it up again.
+            skipped["owner_decision"] += 1
+            continue
+        if records.relevance(key, row, decision)["effective"] != relevance:
+            continue
+        matched += 1
+        if key in held:
+            skipped["needs_reconciliation"] += 1
+            continue
+        try:
+            post = json.loads(reassessment.payload(conn, key))
+            if relevance == "review" and not supported_video(post):
+                skipped["no_supported_video"] += 1
+                continue
+            if _examined(config, post):
+                skipped["already_examined"] += 1
+                continue
+            preview = queue_service.enqueue_job(conn, config, key, dry_run=True)
+        except RequestError as exc:
+            skipped[exc.code] += 1
+            continue
+        except (AKBError, OSError, ValueError, TypeError):
+            skipped["unreadable"] += 1
+            continue
+        if preview["action"] != "would_create_job":
+            skipped["already_queued" if "active" in preview["action"] else "already_completed"] += 1
+            continue
+        if len(sources) >= limit:
+            remaining += 1
+            continue
+        if not dry_run:
+            result = queue_service.enqueue_job(conn, config, key, priority=priority)
+            if result["action"] != "created_job":
+                skipped["already_queued"] += 1
+                continue
+        sources.append(key)
+    return {
+        "dry_run": dry_run,
+        "relevance": relevance,
+        "matched": matched,
+        "queued": 0 if dry_run else len(sources),
+        "sources": sources,
+        "remaining": remaining,
+        "skipped": dict(sorted(skipped.items())),
+        "monitor_may_download": config.automatic_download,
+    }
 
 
 def resolve_link(config: Config, source_id: str) -> str:

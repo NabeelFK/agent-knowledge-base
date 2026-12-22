@@ -50,6 +50,29 @@ class ConsultationPolicyTests(test_organization.OrganizationCase):
         self.assertEqual(inspected["setting"]["origin"], "default")
         self.assertIsNone(inspected["setting"]["configured"])
 
+    def test_proactive_guidance_survives_a_client_that_shortens_it(self):
+        # Codex showed the first 250 characters of the server text before it opened any tool.
+        shown = server_instructions("context_aware")[:240]
+        for words in ("Proactively consult", "UI/UX", "frontend", "architecture", "no project"):
+            self.assertIn(words, shown)
+        self.assertIn("no project is named", server_instructions("always")[:240])
+        for spec in CLIENTS.values():
+            for policy in ("context_aware", "always"):
+                skill = materialize_skill_files(spec, consultation_policy=policy)["SKILL.md"]
+                text = " ".join(skill.decode("utf-8").split())
+                for words in (
+                    "not only project conventions",
+                    "names no project or design system",
+                    "A complement, not a replacement",
+                    "`knowledge_state` is `completed`",
+                    "Explicit opt-out always wins",
+                    "Read-only retrieval only",
+                ):
+                    self.assertIn(words, text)
+            skill = materialize_skill_files(spec, consultation_policy="explicit")["SKILL.md"]
+            self.assertNotIn("General knowledge counts", skill.decode("utf-8"))
+        self.assertNotIn("Proactively", server_instructions("explicit"))
+
     def test_invalid_consultation_policy_rejected(self):
         result = self.json("config", "set", "agents.consultation_policy", "proactive", code=2)
         self.assertIn("invalid", json.dumps(result).lower())

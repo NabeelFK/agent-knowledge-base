@@ -40,6 +40,8 @@ def run(path, request):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             stats = {"attempted": 0}
             failed = extract_knowledge(config, args, stats=stats)
+        if stopped := stats.pop("stopped", ""):
+            return {"error": stopped}
         return {"failed": bool(failed), **stats}
 
     if action not in ("preview", "import"):

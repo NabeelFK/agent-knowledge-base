@@ -206,7 +206,7 @@ class AgentExecutionTests(AgentQueueCase):
             self.call("queue.start", job_id=key)
             self.assertEqual(self.finished(key)["state"], "completed")
         with database(self.config.database, readonly=True) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], storage.VERSION)
 
     def test_media_grant_rejects_a_different_dispatch_url_and_never_refreshes_cached_metadata(self):
         job = self.video()

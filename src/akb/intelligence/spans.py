@@ -89,6 +89,37 @@ def whole_statement(raw: str, start: int, end: int) -> bool:
     )
 
 
+# Words of ordinary speech. A narrated list names things and has none of them.
+SPOKEN = re.compile(
+    r"\b(?:i|we|you|he|she|it|they|this|that|these|those|is|are|was|were|am|be|been|have|has|had"
+    r"|do|does|did|will|would|can|could|should|so|well|like|okay|ok|yeah|um|uh|just|really"
+    r"|actually|basically|literally|because|but|if|when|then|there|here|what|who)\b"
+    r"|\w['’](?:s|re|ve|ll|m|d|t)\b",
+    re.I,
+)
+MIN_LISTED = 5
+
+
+def narrated_list(raw: str, start: int, end: int) -> bool:
+    """Recognize a spoken list of short items, which a transcript often ends with a comma.
+
+    The excerpt has to begin and end between two items, so that no item is cut.
+    """
+    before, after = raw[:start].rstrip(), raw[end:].lstrip(" \t")
+    wording = raw[start:end].strip()
+    if before and not before.endswith((",", ";", ".", "!", "?", ":")):
+        return False
+    if after.strip() and not (wording.endswith((",", ";")) or after.startswith((",", ";", "."))):
+        return False
+    items = [" ".join(item.split()) for item in re.split(r"[,;]", wording.rstrip(",;. \r\n"))]
+    items[-1] = re.sub(r"^(?:and|or)\s+", "", items[-1], flags=re.I)
+    return (
+        len({item.casefold() for item in items}) >= MIN_LISTED
+        and all(1 <= len(item.split()) <= 5 and re.search(r"[^\W\d_]{2}", item) for item in items)
+        and not any(SPOKEN.search(item) or re.search(r"[.!?:]", item) for item in items)
+    )
+
+
 def needs_context(text: str) -> bool:
     return bool(FRAGMENT.match(BULLET.sub("", display_text(text)).strip()))
 

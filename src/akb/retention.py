@@ -13,7 +13,9 @@ from akb.processing import removed_media
 from akb.records import current_record, decisions, job_path, save_record
 from akb.storage import now, upgraded
 
-CHECKPOINT = re.compile(r"(?:topic|route|ocr|speech|synthesis-\d+|vision-[a-z]+-\d+)\.json")
+CHECKPOINT = re.compile(
+    r"(?:(?:media-|visual-)?topic|route|ocr|speech|(?:media-)?synthesis-\d+|vision-[a-z]+-\d+)\.json"
+)
 EVIDENCE = re.compile(r"(?:evidence(?:-[a-f0-9]{24})?|candidates)\.json")
 KNOWLEDGE = re.compile(r"(?:knowledge|review)\.json")
 HISTORY = re.compile(r"knowledge-[a-f0-9]{24}\.json")

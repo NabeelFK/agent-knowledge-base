@@ -82,19 +82,32 @@ AKB accepts a video link without downloading anything. A shared link usually has
 
 Video processing uses yt-dlp to acquire media and FFmpeg to extract audio and frames. Transcription also needs a Whisper-enabled FFmpeg build and model. Media requests follow `media.pace_seconds`. [Media setup](installation.md#media-tools-and-model-verification)
 
-With permission, a video without a caption is processed like this:
+With permission, a video whose caption is missing, short or vague is processed like this. A caption that is clearly outside your topics never leads to a download:
 
 1. AKB downloads the video and extracts its transcript and, when OCR is on, the text on screen.
 2. That text goes through the same topic check as a caption. Sharing a video does not make it relevant.
-3. A video that fits your topics becomes knowledge and is searchable. A video outside them becomes `irrelevant`, is kept as such and is not processed again when you share it again. When the check cannot decide, the source waits in review, as before.
+3. A video that fits your topics becomes knowledge and is searchable. A video outside them becomes `irrelevant`, is kept as such and is not processed again when you share it again. When the text stays unclear and image analysis is on, AKB describes a few frames and checks once more. If that does not decide it either, the source waits in review with the flag `media_relevance_unconfirmed`.
 
 Without permission, the job ends with `needs_review` and the flag `media_download_not_permitted`. Nothing is lost. When you turn on `media.automatic_download`, the running monitor queues such earlier captures again by itself, in batches of 20, and processes them. While the setting is off, the monitor reports how many captures wait for it (`waiting_for_download_permission`).
 
 - A TikTok short link such as `vm.tiktok.com/...` or an Instagram link that starts with `instagram.com/share/` is resolved to its real address before its first job, with the same pacing, when the monitor may download. If that fails, the job records `source_identity_unresolved` and downloads nothing. A short link that already has a result cannot be resolved automatically. See [A short link cannot be resolved](recovery.md#a-short-link-cannot-be-resolved).
 - A download that the platform refuses is recorded (`access_unavailable` or `video_missing`) and not tried again by itself. A temporary failure, such as a rate limit, waits and retries like any other job.
+- A caption that only announces what the video shows is not enough for a finished record. AKB gets the video when it may, and otherwise the result stays `incomplete`.
 - You can still decide yourself: `akb relevance relevant <source-id>` or `irrelevant`, then `akb inbox add --source-id <source-id> --reprocess`.
 - Sharing a video again that is still in review queues one new job. Results that the earlier job stored, such as the download and transcript, are reused.
 - Permission to download never permits an external AI provider. Captures held by Telegram stay outside this processing.
+
+### Process a group of earlier imports
+
+Queue the uncertain sources of a collection without deciding that they are relevant:
+
+```text
+akb collections import-instagram
+akb queue add --collection "<name>" --limit 20 --dry-run
+akb queue add --collection "<name>" --limit 20
+```
+
+The first command turns your imported Instagram folders into collections. `akb queue add` selects sources in review unless you choose `--relevance undecided` or `--relevance relevant`. It records no relevance decision, skips sources that you marked `review` or `irrelevant`, and leaves out videos that were already examined and jobs with an uncertain outcome. Run it again for the next group. The download permissions above apply when the jobs run.
 
 ## Fix a capture that does not arrive
 

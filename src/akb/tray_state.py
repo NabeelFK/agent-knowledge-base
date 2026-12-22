@@ -268,7 +268,7 @@ def detect_notifications(
         alerts.append(
             (
                 "AKB Request Allowance",
-                "Daily unattended external request allowance reached. Resets at UTC midnight.",
+                "Daily external request allowance reached. Resets at UTC midnight.",
             )
         )
     elif curr_ext.get("failure_limit_reached") and not prev_ext.get("failure_limit_reached"):

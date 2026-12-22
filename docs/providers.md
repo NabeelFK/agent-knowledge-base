@@ -53,7 +53,7 @@ Validation checks configuration and credential availability. If it passes and yo
 | Provider ID | Support Tier | Execution Assurance | Locality | Text | Vision | Structured JSON | Supported Modes | Verification Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ollama` | `standard_local` | `local_loopback` | `local` | Yes | Yes (model-dependent) | Native (`format`) | `supervised`, `unattended` | Live-verified locally (`qwen3.5:4b`) |
-| `claude-cli` | `standard_external` | `tool_disabled_restricted` | `external` | Yes | Yes (`--input-format stream-json --output-format stream-json --verbose` base64 stdin, `--tools ""`) | Native (`--json-schema`) | `supervised`, `unattended` | Live text inference passed. The structured-output audit rejected a live vision response. Transport, parsing and the audit correction passed fixture tests. Live visual interpretation remains unverified. |
+| `claude-cli` | `standard_external` | `tool_disabled_restricted` | `external` | Yes | Yes (`--input-format stream-json --output-format stream-json --verbose` base64 stdin, `--tools ""`) | Native (`--json-schema`) | `supervised`, `unattended` | Live text and image inference passed with a Claude subscription. Frame descriptions remain unverified until you review them. |
 | `codex-cli` | `experimental_cli` | `experimental_residual_tools` | `external` | Yes | Yes (`-i <tmp_img>`, all 11 `--disable` flags preserved) | Native (`--output-schema`) | `supervised` only | Individual text (2 turns) and vision (1 turn) live-verified (`codex-cli 0.177.4`, ChatGPT subscription, `0` unexpected tool events) |
 | `antigravity-cli` | `experimental_cli` | `experimental_residual_tools` | `external` | Yes | **No** (no official CLI image flag / undocumented stream-json image schema) | Native (`--json-schema`) | `supervised` only | Individual text inference live-verified (`agy 1.5.31`, 2 Stage 3 turns; 24 KiB `-p` cap) |
 | `openai-api` | `optional_api` | `stateless_api` | `external` | Yes | Yes (model-dependent) | Native (`json_schema`) | `supervised`, `unattended` | Deterministically verified (mocked HTTP only) |
@@ -101,6 +101,15 @@ akb providers models claude-cli --json      # Reports manual_or_default (zero in
 ### Exact model provenance
 
 Every completed inference records `requested_provider`, `requested_model`, effective `provider`, effective `model`, `used_provider_default`, `model_reported_by_provider`, `provider_version`, `operation`, and `usage`—never fabricating a resolved model ID when a client does not report one.
+
+## Daily request allowance
+
+`providers.unattended_max_requests_per_day` limits external AI requests per UTC day. Despite its name, it covers the monitor, `akb queue run`, `akb extract`, `akb reassess`, AKB Setup and `akb providers test`.
+
+- Each request sent counts once, including failed requests, retries and requests with an uncertain outcome. A provider test is one request.
+- Local models and media downloads never count. Neither do `validate`, `status` and `models`, which run no inference.
+- `--max-requests` still limits a single `akb queue run`. The lower of the two limits applies.
+- Reaching the limit does not switch work to a local model.
 
 ## CLI management (`akb providers`)
 

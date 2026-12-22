@@ -34,10 +34,34 @@ def hashed_source_key(prefix: str, canonical: str) -> str:
     return f"{prefix}-{digest}"
 
 
+def source_platform(post: dict) -> str | None:
+    """Return the platform of a stored source, or None when nothing establishes it.
+
+    Instagram exports imported before v0.1.2 have no platform. Their ID proves it, because AKB
+    derives it from the shortcode.
+    """
+    if named := post.get("platform"):
+        return named
+    shortcode = post.get("shortcode")
+    if isinstance(shortcode, str) and SHORTCODE.fullmatch(shortcode):
+        return "instagram" if post.get("id") == source_key(shortcode) else None
+    return None
+
+
+def supported_video(post: dict) -> bool:
+    """Whether a source is a video that AKB can download. A short link needs its address first."""
+    platform, kind = source_platform(post), post.get("kind")
+    return (platform == "instagram" and kind == "reel") or (
+        platform == "tiktok" and kind == "video" and post.get("identity_resolved", True)
+    )
+
+
 def expected_key(post: dict) -> str:
     """Return the ID that a stored source must have. Most Instagram IDs derive from a shortcode."""
     key = post.get("id", "")
     if post.get("platform", "instagram") != "instagram" or key.startswith("instagram-share-"):
+        return key
+    if "platform" not in post and "shortcode" not in post:
         return key
     return source_key(post["shortcode"])
 

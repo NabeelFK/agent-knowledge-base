@@ -116,7 +116,10 @@ class AgentOperationTests(AuthorizationCase):
         self.assertEqual(
             self.gateway.invoke("knowledge.get", {"source_id": source})["source_id"], source
         )
-        self.assertTrue(self.gateway.invoke("evidence.get", {"source_id": source})["items"])
+        original = self.gateway.invoke("evidence.get", {"source_id": source})
+        self.assertTrue(original["items"])
+        self.assertIn("knowledge_state", original)
+        self.assertNotIn("observations", original)
         self.assertNotIn(
             "path", self.gateway.invoke("evidence.get", {"source_id": source})["evidence"]
         )

@@ -194,6 +194,7 @@ These steps stay with you:
 | A video has not been downloaded, and its job still waits | `akb queue run --job <job-id>` |
 | A video has not been downloaded, and its job completed | `akb inbox add --source-id <source-id> --reprocess`, then `akb queue run` |
 | An earlier outcome is uncertain | `akb queue reconcile <job-id> --dry-run`, then `--confirm-stopped` |
+| Many uncertain imports should be examined | `akb queue add --collection "<name>" --limit <n>` |
 | A cooldown should end early | `akb providers clear-cooldown <provider>` |
 
 [Agent permissions](permissions.md#inbox-and-processing-permissions) | [MCP tools](mcp.md#inbox-and-queue-tools)

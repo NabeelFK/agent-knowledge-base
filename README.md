@@ -5,7 +5,7 @@
 
 [![Checks](https://github.com/NabeelFK/agent-knowledge-base/actions/workflows/checks.yml/badge.svg)](https://github.com/NabeelFK/agent-knowledge-base/actions/workflows/checks.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[Download v0.1.1](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.1) | [Discussions](https://github.com/NabeelFK/agent-knowledge-base/discussions) | [Release notes](CHANGELOG.md)
+[Download v0.1.2](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.2) | [Discussions](https://github.com/NabeelFK/agent-knowledge-base/discussions) | [Release notes](CHANGELOG.md)
 
 AKB gives you and your AI agents a searchable library of what you’ve saved. Import saved Instagram Reels and TikTok videos, capture new links from your phone or browser, and keep notes, prompts and files in the same workspace. AKB can transcribe supported videos, read text in frames, and turn that material into notes you can trace back to the source.
 
@@ -37,7 +37,7 @@ AKB gives you and your AI agents a searchable library of what you’ve saved. Im
 
 ## Quick start
 
-**Windows x64** users can download the [unsigned installer and checksums](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.1). It includes Python, the setup wizard, MCP and Telegram support. Read the [installation and security guidance](docs/installation.md#windows-x64-installer) before running it.
+**Windows x64** users can download the [unsigned installer and checksums](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.2). It includes Python, the setup wizard, MCP and Telegram support. Read the [installation and security guidance](docs/installation.md#windows-x64-installer) before running it.
 
 For a source checkout, use Python 3.11 or newer with pip and venv. Run the setup script for your platform.
 

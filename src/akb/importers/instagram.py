@@ -169,6 +169,7 @@ def parse_post(row: dict) -> dict | None:
     return {
         "id": source_key(location.shortcode),
         "shortcode": location.shortcode,
+        "platform": "instagram",
         "kind": location.kind,
         "url": location.canonical,
         "original_urls": urls,

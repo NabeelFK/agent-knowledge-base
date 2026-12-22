@@ -31,7 +31,11 @@ akb providers runtime
 akb providers clear-cooldown ollama
 ```
 
-Waiting is usually enough. Clear a cooldown only after you fixed the cause, for example after starting Ollama. Clearing it does not restore a quota and permits nothing. If `owner_action_required` is set, sign in again or check billing at the provider first. If the retry time is unknown, AKB shows a cautious estimate.
+Waiting is usually enough. Clear a cooldown only after you fixed the cause, for example after starting Ollama. Clearing it does not restore a quota and permits nothing. If `owner_action_required` is set, sign in again or check billing at the provider first. Clearing then ends that hold too. A job with an uncertain outcome still needs `akb queue reconcile`. If the retry time is unknown, AKB shows a cautious estimate.
+
+## The daily request allowance is used
+
+`daily_request_limit_reached` means that today's external AI requests reached `providers.unattended_max_requests_per_day`. The limit covers background and manual work. Queued jobs wait for the next day (00:00 UTC). A stopped `akb extract` continues when you run it again, and a stopped reassessment continues with `akb reassess resume <run-id>`. Finished steps are not repeated.
 
 ## Resources or the processing window
 
