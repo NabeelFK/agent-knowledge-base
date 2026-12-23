@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from akb import notes, search, telegram_privacy
+from akb import notes, resource_notes, search, telegram_privacy
 from akb.errors import AKBError, RequestError
 from akb.paths import SOURCE_ID, linked, managed_child
 from akb.queue_service import unreconciled_job
@@ -192,12 +192,18 @@ def apply(conn, config, confirmed, now):
     except (OSError, AKBError):
         result["failed_sources"].extend(map(failure, cleared))
         cleared = []
+    registered = {row["id"] for row in conn.execute("SELECT id FROM resources")}
     for item in cleared:
         _forget(conn, item["source_id"])
         result["removed_sources"].append(item["source_id"])
     if cleared:
         search.update(conn, config)
         if config.vault is not None:
+            registered -= {row["id"] for row in conn.execute("SELECT id FROM resources")}
+            try:
+                result["kept_notes"].extend(resource_notes.remove(config.vault, registered))
+            except OSError:
+                result["failed_sources"].extend(map(failure, cleared))
             notes.refresh_indexes(conn, config)
     return result
 

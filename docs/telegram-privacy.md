@@ -56,6 +56,8 @@ The following stay unencrypted because consent checks, keyless deletion, expiry 
 - Telegram inbox rows: the part ID, part kind (URL, text or file), encrypted file path and size, timestamps and hold status.
 - Tombstone expiry times, pending cleanup IDs, and file sizes and times on disk. Encrypted sizes approximate plaintext sizes.
 
+The workspace file `telegram.health.json` holds the times of the last successful and failed polls and a reason code, so that AKB can show the connection state. It contains no identifiers and no content. After a longer outage, AKB sends one short notice to your own chat with the bot.
+
 These choices are AKB's own. Telegram has not reviewed or approved them, and they do not certify compliance with its terms.
 
 ### Limits

@@ -119,6 +119,30 @@ akb resources update <resource-id> --verification verified
 akb resources update <resource-id> --type detected
 ```
 
+The type comes from the source's own wording. "Comment PROMPTS" offers a prompt, while "improve your design skills" or "works with any MCP client" names no resource. After an AKB update improves these rules, apply them to the resources you already have.
+
+```text
+akb resources reclassify --dry-run
+akb resources reclassify --write-note
+akb resources unverified
+```
+
+`reclassify` reads only stored evidence and uses no AI. It changes the detected type and name and nothing else: IDs, sources, evidence, attachments and your own corrections stay as they are. `unverified` lists repository links that were only read from the screen. Such a link can contain reading errors, so AKB does not register it. Check it yourself, then register it.
+
+### Resource notes
+
+With a vault, some resources also get a note of their own.
+
+| Resource | Folder |
+| --- | --- |
+| Prompts shown in full or supplied by you | `02 - Prompts` |
+| Skills you supplied | `03 - Agent Skills` |
+| MCP servers you supplied | `04 - MCP Servers` |
+| Repositories that a source links to | `05 - GitHub Repositories` |
+| Other material you supplied | `06 - Resources/Tools` |
+
+Each note says whether AKB holds the material or only a link. A gated or merely mentioned resource gets no note, because AKB does not have it. You can move, rename and extend these notes. AKB updates only its own section. It never installs, opens or runs what a note describes.
+
 ## Missing and gated resources
 
 When a creator offers something for a comment, a message or a visit to their profile, AKB records the offer, its wording, the keyword and the creator. It never comments, sends messages or signs in, and never guesses the missing content.

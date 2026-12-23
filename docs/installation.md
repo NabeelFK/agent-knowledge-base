@@ -4,10 +4,10 @@ The core CLI can import and search offline without extra Python packages. For AI
 
 ## Windows x64 installer
 
-Download `AKB-0.1.2-win-x64.exe` and `SHA256SUMS.txt` from the [official release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.2). In the download folder, compare the following output with the installer entry in the manifest.
+Download `AKB-0.1.3-win-x64.exe` and `SHA256SUMS.txt` from the [official release](https://github.com/NabeelFK/agent-knowledge-base/releases/tag/v0.1.3). In the download folder, compare the following output with the installer entry in the manifest.
 
 ~~~powershell
-Get-FileHash -Algorithm SHA256 .\AKB-0.1.2-win-x64.exe
+Get-FileHash -Algorithm SHA256 .\AKB-0.1.3-win-x64.exe
 ~~~
 
 The installer is unsigned. A matching hash checks file integrity against the manifest. It cannot authenticate the publisher. Keep antivirus protection enabled. Stop on a mismatch or security alert and see the [security policy](../SECURITY.md).
@@ -18,9 +18,34 @@ Run the installer as your normal Windows user. Open **AKB Setup** from Start. Th
 & "$env:LOCALAPPDATA\Programs\AKB\payload\runtime\python.exe" -m akb --config "$env:LOCALAPPDATA\AKB\config.toml" doctor
 ~~~
 
+Programs that ask for an `akb.exe`, such as the HiveMind module, can use `%LOCALAPPDATA%\Programs\AKB\payload\runtime\Lib\site-packages\bin\akb.exe` from v0.1.3 on.
+
 For an upgrade, stop the monitor, exit the tray and Setup, and disconnect AKB MCP servers in coding apps. Install in the existing directory. If the installer identifies a possible folder user, close that application normally and retry. Keep any reported Windows error code. Avoid deleting installation folders during a failed update.
 
-You can upgrade from v0.1.0 or v0.1.1 directly. Your configuration, workspace, vault, credentials and agent connections stay in place. Setup, imports and agent registration do not need to be repeated. AKB upgrades its database the first time it needs to write, and saves a verified copy in the workspace's `backups` folder first. **Earlier versions cannot open the upgraded database.** To go back, restore that copy before you open the earlier version. [Upgrade and roll back](migration.md#upgrade-an-older-database)
+You can upgrade from any earlier version directly. Your configuration, workspace, vault, credentials and agent connections stay in place. Setup, imports and agent registration do not need to be repeated. AKB upgrades its database the first time it needs to write, and saves a verified copy in the workspace's `backups` folder first. **Earlier versions cannot open the upgraded database.** To go back, restore that copy before you open the earlier version. [Upgrade and roll back](migration.md#upgrade-an-older-database)
+
+### Update AKB
+
+AKB looks for new stable releases in its official GitHub repository. Drafts, prereleases and older versions are never offered. The tray and AKB Setup check when they start and once a day. You can check at any time with **Check for updates** in either of them, or on the command line.
+
+~~~text
+akb update check
+akb update status
+akb update download
+akb update install --wait 600
+~~~
+
+With the Windows installer, an update has three separate steps, and AKB takes none of them without you.
+
+1. **Review.** AKB shows your version, the new version and its release notes.
+2. **Download and verify.** AKB downloads the installer from the official release only. It keeps the file only if its size and SHA-256 match the digest in GitHub's release data and the entry in `SHA256SUMS.txt`. At least one of the two must exist, and they must agree.
+3. **Install.** After you confirm, AKB asks its monitor to finish, closes the tray, saves a verified database copy in the `backups` folder and opens the installer. A running job is never interrupted: if one is still busy after the wait, AKB cancels the update and carries on as before.
+
+A matching checksum shows that the file is the one in the GitHub release. It is not a code signature. The installer is unsigned, so Windows may still warn about an unknown publisher. AKB does not hide that warning and does not ask for administrator rights.
+
+Disconnect AKB from open coding agents first, because the installer cannot replace files that they use. Open the tray or AKB Setup after the update. If the monitor ran before, it starts again then. `akb update resume` does the same.
+
+For Python installations and source checkouts, `akb update check` shows the matching instructions instead of an installer. Turn automatic checks off with `akb config set updates.automatic false`.
 
 To uninstall, stop monitoring, remove login startup and disconnect agent integrations first. Use Windows **Settings > Apps > Installed apps > AKB > Uninstall**. Configuration, credentials, workspace and vault are separate from the installed files. Remove private data separately only if you intend to discard it.
 

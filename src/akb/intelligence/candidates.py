@@ -52,8 +52,40 @@ CONTACT = re.compile(
     re.I,
 )
 DELIVERY = re.compile(r"\b(?:send|sent|receive|get|access|share|reply|for|link)\b", re.I)
-RESOURCE_NAME = re.compile(
-    r"\b(?:prompt|skill|template|repository|repo|source code|workflow|download|guide|resource|tool|example)\b",
+# A named artifact says more than a general word such as guide or tool in the same invitation.
+ARTIFACT = re.compile(
+    r"\b(?:(?P<mcp>mcps?(?P<server>[\s-]+servers?)?|model context protocol servers?)"
+    r"|(?P<prompt>prompts?)|(?P<skill>skills?)|(?P<template>templates?)"
+    r"|(?P<repository>repos?|repositor(?:y|ies)|github\s+(?:link|page|project|url)))\b",
+    re.I,
+)
+GENERAL = re.compile(
+    r"\b(?:source code|(?P<word>workflow|download|guide|resource|tool|example|checklist|playbook"
+    r"|cheat\s?sheet|tutorial|course)s?)\b",
+    re.I,
+)
+# In "prompt engineering guide" the offer is a guide.
+HEAD = re.compile(
+    r"[\s-]+(?:(?:building|creation|engineering|writing)\s+)?"
+    r"(guide|course|tutorial|checklist|playbook|workflow|cheat\s?sheet)s?\b",
+    re.I,
+)
+AGENT_SKILL = re.compile(r"\b(?:agent|claude|claude code|codex|cursor|gemini)\s+$", re.I)
+# Abilities of a person, as in "improve your design skills" or "skill level".
+ABILITY_BEFORE = re.compile(
+    r"\b(?:your|our|their|his|her|soft|improve|sharpen|boost|grow|master|learn(?:ing)?"
+    r"|level(?:ing|led)? up|build(?:ing)?)\s+(?:[\w-]+\s+){0,2}$",
+    re.I,
+)
+ABILITY_AFTER = re.compile(r"[\s-]*(?:levels?|sets?|gaps?|issue|building)\b", re.I)
+PROMPTING = re.compile(r"\s+(?:you|it|claude|chatgpt|the\s+(?:ai|model)|engineering)\b", re.I)
+# The protocol itself is not a server: "MCP support", "connect any MCP client".
+MCP_OFFER = re.compile(
+    r"(?:\b(?:the|this|these|my|all|an?|free|\d+)\s+(?:[\w.-]+\s+){0,2}|[\"'“‘])$", re.I
+)
+MCP_PROTOCOL = re.compile(
+    r"[\s-]+(?:apps?|clients?|config\w*|connections?|ecosystem|explained|integrations?|is|protocol"
+    r"|setup|spec\w*|standard|support\w*)\b",
     re.I,
 )
 FENCES = re.compile(
@@ -75,6 +107,9 @@ def urls(text: str) -> list[tuple[int, str]]:
     return output
 
 
+UNNAMED = "referenced resource"
+
+
 def gated(text: str) -> str | None:
     wording = display_text(text)
     if BIO.search(wording):
@@ -87,11 +122,33 @@ def gated(text: str) -> str | None:
 
 
 def resource_name(text: str) -> str:
-    match = RESOURCE_NAME.search(display_text(text))
-    if not match:
-        return "referenced resource"
-    name = match.group().casefold()
-    return "repository" if name == "repo" else name
+    """Name the kind of artifact that a line offers, from its own wording only."""
+    wording = display_text(text)
+    keyword = KEYWORD.search(wording)
+    trigger = next((n for n in (1, 2, 3) if keyword and keyword[n]), 0)
+    for match in ARTIFACT.finditer(wording):
+        before, after = wording[: match.start()], wording[match.end() :]
+        if head := HEAD.match(after):
+            return " ".join(head[1].casefold().split())
+        # A word that the creator asks viewers to send names the offer.
+        chosen = trigger and keyword.span(trigger) == match.span()
+        if match["skill"] and not chosen and not AGENT_SKILL.search(before):
+            if ABILITY_BEFORE.search(before) or ABILITY_AFTER.match(after):
+                continue
+        if match["prompt"] and not chosen:
+            if PROMPTING.match(after) or re.search(r"\bto\s+$", before, re.I):
+                continue
+        if match["mcp"]:
+            named = match["server"] or " " in match["mcp"] or match["mcp"].casefold() == "mcps"
+            if not (named or chosen) and (
+                MCP_PROTOCOL.match(after) or not MCP_OFFER.search(before)
+            ):
+                continue
+            return "mcp server"
+        return match.lastgroup
+    if match := GENERAL.search(wording):
+        return " ".join((match["word"] or match.group()).casefold().split())
+    return UNNAMED
 
 
 def extract_candidates(evidence: list, polluted) -> list[dict]:

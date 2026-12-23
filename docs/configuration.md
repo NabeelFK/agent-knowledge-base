@@ -149,6 +149,10 @@ The macOS Keychain grants access to the Python program that stored an entry, so 
 - `[service]` configures optional user-login execution (`akb service install`): `write_note` (`false`, sensitive), `log_max_bytes` (`1048576`, 64 KiB–10 MiB, sensitive), and `log_backups` (`3`, 1–10, sensitive). Agents cannot view or modify `[service]` settings.
 - `[tray]` configures the tray and menu bar (`akb tray` or `akb-tray`). Notifications default to `false`. `poll_seconds` defaults to 5 and accepts values from 1 to 60. [Login startup and tray](service-and-tray.md)
 
+## Updates
+
+`updates.automatic` (`true`) lets the tray and AKB Setup ask GitHub for the newest stable release when they start and then every `updates.interval_hours` (24, from 1 to 720). The monitor, the MCP server and ordinary commands never check. A check sends no version, identifier or workspace detail, and it downloads nothing. [Update AKB](installation.md#update-akb)
+
 ## Search
 
 Search defaults to `[search].scope = "effective"` (or `"completed"` to include all completed records regardless of effective relevance), with per-query `--limit` and `--scope` overrides. The index is part of the workspace database. [Search and retrieval](search.md)

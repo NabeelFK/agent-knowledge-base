@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from akb import queue_watch, service
+from akb import connectivity, queue_watch, service
 from akb.config import Config, config_path
 from akb.queries import add_json, emit
 
@@ -128,6 +128,16 @@ def service_command(config: Config, args, overrides: dict) -> int:
                 f"Service: {output['service_id']} | platform={output['platform']} | "
                 f"installed={output['installed']} | state={output['state']}"
             )
+            if output["running"] and output["responding"] is False:
+                print(
+                    "Monitor: the process is running but has not reported since "
+                    f"{output['last_report_at']}. Its state is not confirmed."
+                )
+            if connection := output["telegram_connection"]:
+                print(f"Telegram: {connection['label']}")
+                print(connectivity.NETWORK_LABELS[connection["network"]])
+            if output["waiting_for_network"]:
+                print(f"Waiting for a connection: {output['waiting_for_network']} job(s)")
             ext = output["unattended_external"]
             print(
                 f"Local-only inference: {output['local_only_inference']} | "

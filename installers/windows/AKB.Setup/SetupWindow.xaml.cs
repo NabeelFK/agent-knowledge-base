@@ -41,10 +41,30 @@ public partial class SetupWindow : Window
         InitializeComponent();
         this.python = python;
         this.config = config;
-        Loaded += async (_, _) => await Execute(LoadSetup);
+        Loaded += async (_, _) =>
+        {
+            await Execute(LoadSetup);
+            await LookForUpdate();
+        };
         Closed += (_, _) => client?.Dispose();
         Closing += (_, e) => e.Cancel = busy;
     }
+
+    private async Task LookForUpdate()
+    {
+        // The updates.* settings and the cached answer decide whether GitHub is asked at all.
+        try
+        {
+            await UpdateWindow.CallAsync(python, config, "resume");
+            var state = await UpdateWindow.CallAsync(python, config, "check", "--automatic");
+            if (state.TryGetProperty("update_available", out var found) && found.GetBoolean())
+                Updates.Content = $"AKB {Text(state, "latest")} is available…";
+        }
+        catch (Exception error) when (error is IOException or JsonException or System.ComponentModel.Win32Exception) { }
+    }
+
+    private void UpdatesClicked(object sender, RoutedEventArgs e) =>
+        new UpdateWindow(python, config) { Owner = this }.ShowDialog();
 
     private async Task Execute(Func<Task> work)
     {

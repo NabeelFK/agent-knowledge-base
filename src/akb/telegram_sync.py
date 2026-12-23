@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
-from akb import capture, inbox, telegram_privacy
+from akb import capture, connectivity, inbox, telegram_privacy
 from akb.credentials import TELEGRAM_TOKEN
 from akb.errors import RequestError
 from akb.intelligence.providers import _matches_image_signature
@@ -23,6 +23,10 @@ from akb.telegram_api import TelegramError, positive_id
 BATCH = 10
 MAX_PENDING = 500
 MAX_ATTEMPTS = 4
+# A lost connection is tried again soon, so that recovery needs no restart. Other failures of the
+# service wait longer.
+RECONNECT_SECONDS = (5, 60)
+SERVICE_SECONDS = (30, 300)
 OFFSET_LIFETIME = telegram_privacy.UPDATE_SECONDS
 FILE_ID = re.compile(r"[A-Za-z0-9_-]{1,512}")
 FILE_TOKEN = re.compile(TELEGRAM_TOKEN.pattern.encode("ascii"))
@@ -176,8 +180,11 @@ def _bot(token):
     return int(token.split(":", 1)[0])
 
 
-def record_updates(conn, vault, state, updates, token, user, now):
-    """Record recoverable, encrypted work before a subsequent request may confirm the batch."""
+def record_updates(conn, vault, state, updates, token, user, now, gap=None):
+    """Record recoverable, encrypted work before a subsequent request may confirm the batch.
+
+    gap is the time in which AKB could not reach Telegram. A message sent in it is marked delayed.
+    """
     if not updates:
         return 0
     bot = _bot(token)
@@ -202,6 +209,12 @@ def record_updates(conn, vault, state, updates, token, user, now):
                 for index in range(len(parts))
             ]
             payload = {"message_id": message, "sent_at": date, "parts": parts}
+            if (
+                gap is not None
+                and date >= gap["from"] - connectivity.WRITE_SECONDS
+                and now - date >= connectivity.DELAY_SECONDS
+            ):
+                payload["delayed"] = {"kind": gap["kind"], "received_at": now}
             listed = json.dumps(submissions)
             inserted += conn.execute(
                 """INSERT OR IGNORE INTO telegram_captures
@@ -417,6 +430,43 @@ FAILURE_NOTICES = {
 }
 
 
+def _utc(seconds):
+    moment = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=int(seconds))
+    return moment.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def delay_text(payload):
+    """Explain a late receipt. Call this only once the parts of the message are stored."""
+    delayed = payload.get("delayed")
+    if not delayed:
+        return ""
+    queued = any(part.get("queued") not in {None, "already_completed"} for part in payload["parts"])
+    cause = (
+        "after a connectivity interruption"
+        if delayed["kind"] == "connectivity"
+        else "late, because AKB was not running when you sent it"
+    )
+    minutes = max(1, round((delayed["received_at"] - payload["sent_at"]) / 60))
+    return (
+        f"Your submission was received {cause}"
+        f"{' and has been added to the queue' if queued else ''}. "
+        f"Sent {_utc(payload['sent_at'])}, received {_utc(delayed['received_at'])} "
+        f"({minutes} min later). "
+    )
+
+
+def reconnect_text(gap):
+    text = (
+        "AKB has reconnected to Telegram. Pending submissions are being retrieved. "
+        f"It could not reach Telegram since {_utc(gap['from'])}."
+    )
+    if gap["to"] - gap["from"] >= telegram_privacy.UPDATE_SECONDS:
+        text += (
+            " Telegram keeps undelivered messages for at most 24 hours, so send older ones again."
+        )
+    return text
+
+
 def receipt_text(parts):
     """Say what happened to each accepted part, and never that processing has finished."""
     actions = [part.get("queued") for part in parts if "submission" in part]
@@ -472,8 +522,10 @@ def _deliver(conn, config, client, vault, row, now, stopping):
             sub = _hold_part(conn, config, client, vault, row, payload, index, stopping)
         except RequestError as error:
             if isinstance(error, TelegramError) and (
-                error.retry_after is not None or error.code in PAUSE_CODES | {"telegram_stopping"}
+                error.retry_after is not None
+                or error.code in PAUSE_CODES | {"telegram_stopping", "telegram_unreachable"}
             ):
+                # Without a connection the part was not tried, so no attempt is used up.
                 raise
             attempts = part.get("attempts", 0) + 1
             transient = isinstance(error, TelegramError) and error.temporary
@@ -500,17 +552,39 @@ def _deliver(conn, config, client, vault, row, now, stopping):
 
 def _receipt(conn, client, vault, row, user, now):
     payload = vault.open(row["payload"], payload_context(row["message_key"], row["submissions"]))
+    if payload.get("sending"):
+        # AKB stopped between sending and recording it. A second reply could repeat the first.
+        _save(conn, vault, row, payload, "receipt_failed", reason="telegram_receipt_uncertain")
+        return
+    notice = payload.get("notice", "")
+    parts = payload["parts"]
+    text = delay_text(payload) + (failure_notice(parts) if notice else receipt_text(parts))
+    attempts, due, reason = row["attempts"], row["eligible_at"], row["reason"]
+    _save(
+        conn,
+        vault,
+        row,
+        payload | {"sending": True},
+        "receipt",
+        attempts=attempts,
+        due=due,
+        reason=reason,
+    )
     try:
-        notice = payload.get("notice", "")
-        parts = payload["parts"]
-        client.receipt(
-            user, payload["message_id"], failure_notice(parts) if notice else receipt_text(parts)
-        )
+        client.receipt(user, payload["message_id"], text)
     except TelegramError as error:
-        if error.retry_after is not None or error.code in PAUSE_CODES | {"telegram_stopping"}:
+        if error.retry_after is not None or error.code in PAUSE_CODES | {
+            "telegram_stopping",
+            "telegram_unreachable",
+        }:
+            # Telegram did not take the reply, so it stays due and uses up no attempt.
+            _save(conn, vault, row, payload, "receipt", attempts=attempts, due=due, reason=reason)
             raise
-        attempts = row["attempts"] + 1
-        retry = error.temporary and attempts < MAX_ATTEMPTS
+        attempts += 1
+        # Telegram has no way to recognize a repeated reply. One that may have arrived is not sent
+        # again. The submission itself is already stored.
+        uncertain = error.temporary and not error.answered
+        retry = error.temporary and not uncertain and attempts < MAX_ATTEMPTS
         _save(
             conn,
             vault,
@@ -519,16 +593,42 @@ def _receipt(conn, client, vault, row, user, now):
             "receipt" if retry else "receipt_failed",
             attempts=attempts,
             due=now + 30 * 2 ** (attempts - 1) if retry else 0,
-            reason=error.code,
+            reason="telegram_receipt_uncertain" if uncertain else error.code,
         )
     else:
         _save(conn, vault, row, payload, "failed" if notice else "sent", reason=notice)
 
 
+def _announce(config, client, user, gap, now):
+    """Tell the owner once that a longer outage is over. A lost notice is never repeated."""
+    data = connectivity.read(config.workspace)
+    # A notice that certainly never left this computer is still due.
+    gap = data.get("unsent_gap") or gap
+    if not connectivity.notice_due(data, gap, now):
+        return
+    # Recorded first, so that a crash while sending cannot lead to a second notice.
+    connectivity.noticed(config.workspace, now, "uncertain")
+    try:
+        client.notice(user, reconnect_text(gap))
+    except TelegramError as error:
+        paused = error.retry_after is not None or error.code in PAUSE_CODES | {"telegram_stopping"}
+        if paused or error.code == "telegram_unreachable":
+            connectivity.noticed(config.workspace, data.get("noticed_at"), "not_sent", gap)
+        if paused:
+            raise
+    else:
+        connectivity.noticed(config.workspace, now, "sent")
+
+
 def _cooldown(conn, state, error, now):
     failures = min(state["failures"] + 1, 8)
+    first, most = 30, 3600
+    if error.code in connectivity.UNREACHED:
+        first, most = SERVICE_SECONDS if error.answered else RECONNECT_SECONDS
     delay = (
-        error.retry_after if error.retry_after is not None else min(30 * 2 ** (failures - 1), 3600)
+        error.retry_after
+        if error.retry_after is not None
+        else min(first * 2 ** (failures - 1), most)
     )
     if error.code in PAUSE_CODES:
         delay = float("inf")
@@ -537,6 +637,7 @@ def _cooldown(conn, state, error, now):
             "UPDATE telegram_link SET eligible_at=?, failures=?, reason=? WHERE slot=1",
             (now + delay, failures, error.code),
         )
+    return now + delay
 
 
 def counts(conn):
@@ -572,15 +673,22 @@ def synchronize(conn, config, client, vault, *, clock, stopping):
     telegram_privacy.maintain(conn, config, now)
     received, reason = 0, ""
     if now < state["eligible_at"]:
+        connectivity.alive(config.workspace, now)
         return {"received": 0, "states": counts(conn), "reason_code": state["reason"]}
     try:
         backlog = counts(conn)
         if not stopping() and backlog.get("pending", 0) + backlog.get("receipt", 0) < MAX_PENDING:
             offset, offset_at = cursor(vault, state)
             offset = offset if 0 <= now - offset_at < OFFSET_LIFETIME else None
-            received = record_updates(
-                conn, vault, state, client.updates(offset), token, user, clock()
-            )
+            updates = client.updates(offset)
+            now = clock()
+            # The outage is closed only after the messages that waited in it are stored.
+            gap = connectivity.gap(connectivity.read(config.workspace), now)
+            received = record_updates(conn, vault, state, updates, token, user, now, gap)
+            connectivity.reached(config.workspace, now)
+            _announce(config, client, user, gap, now)
+        elif not stopping():
+            connectivity.alive(config.workspace, now)
         rows = conn.execute(
             """SELECT * FROM telegram_captures WHERE state IN ('pending','receipt')
                AND eligible_at<=? ORDER BY eligible_at, seq LIMIT ?""",
@@ -600,6 +708,14 @@ def synchronize(conn, config, client, vault, *, clock, stopping):
                 )
     except TelegramError as error:
         if error.code != "telegram_stopping":
-            _cooldown(conn, state, error, clock())
+            retry_at = _cooldown(conn, state, error, clock())
             reason = error.code
+            connectivity.failed(
+                config.workspace,
+                clock(),
+                reason,
+                offline=error.offline,
+                retry_at=retry_at,
+                kind="problem" if error.answered and reason == "telegram_unavailable" else "",
+            )
     return {"received": received, "states": counts(conn), "reason_code": reason}

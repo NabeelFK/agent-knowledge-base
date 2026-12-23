@@ -54,7 +54,7 @@ Whether a link's video is downloaded and processed depends on your settings on t
 
 Telegram's sent indicator means Telegram has the message. AKB's reply is the receipt: it means AKB saved the message, and it says whether a link was queued, was already queued, or was already in AKB. It never means processing has finished.
 
-When your computer is off or AKB is not running, Telegram keeps the message for up to 24 hours, and the receipt arrives after AKB collects it. If the pending update expires, AKB cannot collect it even if the message still appears in your chat. Send it again. [Delivery and receipts](telegram.md#delivery-and-receipts)
+When your computer is off or AKB is not running, Telegram keeps the message for up to 24 hours, and the receipt arrives after AKB collects it. After a lost connection, the receipt says that the message was delayed. AKB cannot answer while it is offline, so a missing receipt is the only sign on your phone. If the pending update expires, AKB cannot collect it even if the message still appears in your chat. Send it again. [Delivery and receipts](telegram.md#delivery-and-receipts)
 
 ## iPhone Shortcut
 

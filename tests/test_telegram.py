@@ -562,7 +562,7 @@ class TelegramTests(EncryptedCase):
         self.assertEqual(len(self.rows("processing_jobs")), 1)
         self.assertNotEqual(rows[0]["runtime_channel"], rows[1]["runtime_channel"])
 
-    def test_ambiguous_receipt_failure_retries_without_reaccepting(self):
+    def test_ambiguous_receipt_failure_is_not_repeated_or_reaccepted(self):
         self.bot.updates = [message(1, 1, text="note")]
         self.run_pass()
         for _ in range(sync.MAX_ATTEMPTS):
@@ -570,7 +570,9 @@ class TelegramTests(EncryptedCase):
             self.run_pass()
             self.now += 300
         self.assertEqual(self.run_pass()["states"], {"receipt_failed": 1})
-        self.assertEqual(self.bot.calls.count("sendMessage"), sync.MAX_ATTEMPTS)
+        # The connection broke after the reply was sent, so a second one could be a duplicate.
+        self.assertEqual(self.bot.calls.count("sendMessage"), 1)
+        self.assertEqual(self.rows("telegram_captures")[0]["reason"], "telegram_receipt_uncertain")
         self.assertEqual(len(self.rows("inbox_submissions")), 1)
         self.assertNotIn(TOKEN, json.dumps(self.payloads()))
 

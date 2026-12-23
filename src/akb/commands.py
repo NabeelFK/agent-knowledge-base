@@ -13,6 +13,7 @@ from akb.intelligence.pipeline import import_record
 from akb.intelligence.visuals import review_visual
 from akb.library import Supplied, checked_text, import_source, label, read_file, store, validate_url
 from akb.notes import note_paths, refresh, refresh_indexes
+from akb.paths import managed_child
 from akb.processing import cleanup
 from akb.queries import resources_query, shown, update_index, visuals_query
 from akb.records import (
@@ -23,9 +24,21 @@ from akb.records import (
     decision_for,
     effective_status,
     job_path,
+    read_record,
     source_payload,
 )
-from akb.resources import AVAILABILITY, TYPES, attach, correct, detach, listing, resource
+from akb.resources import (
+    AVAILABILITY,
+    TYPES,
+    attach,
+    correct,
+    detach,
+    linked_resource,
+    listing,
+    reclassifications,
+    reclassify,
+    resource,
+)
 from akb.retention import apply, plan
 from akb.storage import database, processor_lock
 
@@ -75,6 +88,15 @@ def add_parsers(commands) -> None:
     unlink = actions.add_parser("detach", help="Unlink an attachment. Its stored file is kept")
     unlink.add_argument("id", help="Attachment ID from akb resources show")
     unlink.add_argument("--write-note", action="store_true", help="Update the configured vault")
+    again = actions.add_parser(
+        "reclassify", help="Detect resource types again from stored wording, without a model"
+    )
+    again.add_argument("--dry-run", action="store_true", help="Only show what would change")
+    again.add_argument("--write-note", action="store_true", help="Update the configured vault")
+    screen = actions.add_parser(
+        "unverified", help="List repository links that AKB only read from video frames"
+    )
+    queries.add_json(again, screen)
     update = actions.add_parser("update", help="Correct a resource or record your own check")
     update.add_argument("id")
     update.add_argument("--name")
@@ -178,6 +200,10 @@ def add_command(config: Config, args: argparse.Namespace) -> int:
 def resources_command(config: Config, args: argparse.Namespace) -> int:
     if args.action in {"list", "show"}:
         return resources_query(config, args)
+    if args.action == "reclassify":
+        return reclassify_command(config, args)
+    if args.action == "unverified":
+        return unverified_command(config, args)
     with processor_lock(config.workspace), database(config.database) as conn:
         if args.action == "attach":
             resource(conn, args.id)
@@ -211,6 +237,66 @@ def resources_command(config: Config, args: argparse.Namespace) -> int:
         item = resource(conn, key)
         print(f"Acquisition: {item['acquisition']} | Verification: {item['verification']}")
         finish(conn, config, [ref["source_id"] for ref in item["references"]], args.write_note)
+    return 0
+
+
+def reclassify_command(config: Config, args: argparse.Namespace) -> int:
+    """Classify withheld resources again. IDs, sources, attachments and corrections stay."""
+
+    def stored_evidence(key):
+        path = managed_child(job_path(config, key), "evidence.json")
+        return read_record(path) if path.is_file() else None
+
+    if args.dry_run:
+        with database(config.database, readonly=True) as conn:
+            changes = reclassifications(conn, stored_evidence)
+    else:
+        with processor_lock(config.workspace), database(config.database) as conn:
+            changes = reclassifications(conn, stored_evidence)
+            reclassify(conn, changes)
+            if changes or args.write_note:
+                keys = [item["source_id"] for item in changes]
+                with contextlib.redirect_stdout(sys.stderr):
+                    finish(conn, config, keys, args.write_note)
+    if args.json:
+        queries.emit({"dry_run": args.dry_run, "changed": changes})
+        return 0
+    for item in changes:
+        note = " (your own type is kept)" if item["corrected_by_user"] else ""
+        print(f"{item['resource_id']} {item['from']} -> {item['to']} | {item['to_name']}{note}")
+    print(f"{len(changes)} resource(s) {'would change' if args.dry_run else 'reclassified'}.")
+    return 0
+
+
+def unverified_command(config: Config, args: argparse.Namespace) -> int:
+    """List on-screen repository links. Text recognition misreads characters, so none is trusted."""
+    found: dict[str, dict] = {}
+    with database(config.database, readonly=True) as conn:
+        rows = conn.execute("SELECT id FROM sources ORDER BY rowid").fetchall() if conn else []
+        known = {item["id"] for item in listing(conn)}
+    for row in rows:
+        try:
+            record = current_record(job_path(config, row["id"]))
+        except AKBError:
+            continue
+        for item in (record or {}).get("candidates", []):
+            if item["kind"] != "repository" or item["status"] != "review_required":
+                continue
+            entry = linked_resource(item["text"], [])
+            if entry["id"] not in known:
+                shown_link = found.setdefault(entry["id"], {"url": item["text"], "source_ids": []})
+                if row["id"] not in shown_link["source_ids"]:
+                    shown_link["source_ids"].append(row["id"])
+    links = list(found.values())
+    if args.json:
+        queries.emit({"unverified_links": links})
+        return 0
+    for item in links:
+        print(f"{shown(item['url'])} | {', '.join(item['source_ids'])}")
+    print(
+        f"{len(links)} on-screen repository link(s), not in the registry. Compare each with its "
+        "video, then register a correct one with 'akb add --url URL --type repository'."
+    )
     return 0
 
 

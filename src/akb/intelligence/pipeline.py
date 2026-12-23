@@ -378,14 +378,19 @@ class Timings:
         self.started = time.perf_counter()
         self.stages: list[dict] = []
         self.provenance: list[dict] = []
+        self.client: object = None
 
     def measure(self, name: str, action: Callable):
         before = time.perf_counter()
         entry = {"stage": name, "status": "ok"}
         try:
             return action()
-        except Exception:
+        except Exception as error:
             entry["status"] = "error"
+            if isinstance(error, ProcessingError):
+                entry["error"] = error.code
+                if error.detail:
+                    entry["detail"] = error.detail
             raise
         finally:
             entry["seconds"] = round(time.perf_counter() - before, 4)
@@ -406,12 +411,17 @@ class Timings:
             nonlocal hit
             hit = False
             self.progress(stage)
-            return build()
+            try:
+                return build()
+            except AKBError:
+                # The provider answered and AKB refused the answer, so that request is settled.
+                self.settle()
+                raise
 
         try:
             # A fresh run repeats model requests. OCR and speech results stay valid.
             fresh = self.fresh and name not in {"ocr.json", "speech.json"}
-            return self.measure(
+            result = self.measure(
                 stage,
                 lambda: checkpoint(
                     self.job,
@@ -423,10 +433,20 @@ class Timings:
                     usable=usable,
                 ),
             )
+            if not hit:
+                self.settle()
+            return result
         finally:
             self.stages[-1]["cache_hit"] = hit
 
+    def settle(self) -> None:
+        """Tell a managed client that its answers are on disk, before anything else can fail."""
+        settle = getattr(self.client, "settle_saved", None)
+        if settle is not None:
+            settle()
+
     def request(self, stage: str, client: Ollama | ProviderRouter, *args, **kwargs) -> dict:
+        self.client = client
         op = kwargs.pop("operation", None)
         if op is not None and (
             isinstance(client, ProviderRouter) or getattr(client, "supports_operation", False)

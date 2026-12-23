@@ -9,7 +9,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akb import acquisition, inbox, queue_service, queue_watch, queue_worker
+from akb import acquisition, connectivity, inbox, queue_service, queue_watch, queue_worker
 from akb.config import Config, config_path, load_config
 from akb.errors import RequestError
 from akb.intelligence.providers import (
@@ -487,11 +487,28 @@ def workload_routes(config: Config, args) -> tuple[WorkloadRoute, ...]:
 def queue_command(config: Config, args: argparse.Namespace) -> int:
     action = args.queue_action
     if action == "monitor-status":
-        status = queue_watch.monitor_status(config.workspace)
+        status = queue_watch.monitor_health(config.workspace)
+        status["paused"] = queue_watch.monitor_paused(config.workspace)
+        if config.telegram_enabled:
+            status["telegram"] = connectivity.describe(config.workspace, active=status["active"])
+        with database(config.database, readonly=True) as conn:
+            status["ai_providers"] = connectivity.provider_status(conn)
         if args.json:
             emit(status)
-        else:
-            print("Queue monitor is active." if status["active"] else "Queue monitor is inactive.")
+            return 0
+        print("Queue monitor is active." if status["active"] else "Queue monitor is inactive.")
+        if status["active"] and status["responding"] is False:
+            print(f"It has not reported since {status['last_report_at']}.")
+        if status["paused"]:
+            print("Processing is paused.")
+        if status["waiting_for_network"]:
+            print(f"{status['waiting_for_network']} job(s) wait for a connection.")
+        if found := status.get("telegram"):
+            print(f"Telegram: {found['label']}")
+            print(connectivity.NETWORK_LABELS[found["network"]])
+        for item in status["ai_providers"]:
+            detail = f" ({item['last_error_code']})" if item["last_error_code"] else ""
+            print(f"AI provider {item['provider_id']}: {item['availability']}{detail}")
         return 0
     if action == "watch":
         return watch_command(config, args)

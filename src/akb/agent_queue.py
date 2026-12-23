@@ -112,6 +112,10 @@ DECISIONS = {
         "The owner's processing window is closed.",
         f"Wait for the window, or run '{RUN} --no-download'.",
     ),
+    "deferred_network": (
+        "The network is unreachable. The job stays queued and uses up no attempt.",
+        "Check the internet connection. The monitor continues by itself.",
+    ),
     "deferred_resources": (
         "Available resources are below the owner's threshold, or could not be measured.",
         "Free resources, or review the watch.min_* settings.",

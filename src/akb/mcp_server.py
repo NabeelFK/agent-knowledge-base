@@ -78,7 +78,7 @@ def package_version() -> str:
     try:
         return version("agent-knowledge-base")
     except PackageNotFoundError:
-        return "0.1.2"
+        return "0.1.3"
 
 
 def load_sdk():

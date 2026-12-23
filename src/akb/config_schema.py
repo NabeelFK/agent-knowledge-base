@@ -23,6 +23,7 @@ from akb.config import (
     SearchConfig,
     ServiceConfig,
     TrayConfig,
+    UpdatesConfig,
     WatchConfig,
 )
 from akb.errors import AKBError, RequestError
@@ -177,6 +178,7 @@ _watch = WatchConfig()
 _search = SearchConfig()
 _service = ServiceConfig()
 _tray = TrayConfig()
+_updates = UpdatesConfig()
 _agents = AgentsConfig()
 _model_setup = "Verify the locally installed model with akb doctor when using intelligence."
 _ocr_setup = "Configure local PaddleOCR and model files before enabling OCR."
@@ -821,6 +823,20 @@ SETTINGS = MappingProxyType(
             _tray.poll_seconds,
             1,
             60,
+            affects_processing=False,
+        ),
+        "updates.automatic": boolean(
+            "Let the tray and AKB Setup ask GitHub for new stable releases. Nothing about the "
+            "workspace is sent, and nothing is downloaded or installed.",
+            _updates.automatic,
+            external_access=True,
+            affects_processing=False,
+        ),
+        "updates.interval_hours": number(
+            "Hours between automatic update checks.",
+            _updates.interval_hours,
+            1,
+            720,
             affects_processing=False,
         ),
         "agents.consultation_policy": string(

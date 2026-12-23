@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from akb import queue_watch, scheduler
+from akb import connectivity, queue_watch, scheduler
 from akb.config import Config, config_path, load_config
 from akb.errors import AKBError, RequestError
 from akb.paths import managed_child
@@ -369,7 +369,7 @@ def service_status(
     plat = normalize_platform(platform_name)
     workspace = config.workspace.expanduser().resolve()
     sid = service_id(workspace)
-    mon = queue_watch.monitor_status(workspace)
+    mon = queue_watch.monitor_health(workspace)
     paused = queue_watch.monitor_paused(workspace)
     snapshot = queue_watch.read_monitor_status(workspace)
     installed = False
@@ -412,6 +412,13 @@ def service_status(
         "state": (
             "paused" if mon["active"] and paused else ("running" if mon["active"] else "stopped")
         ),
+        "responding": mon["responding"],
+        "last_report_at": mon["last_report_at"],
+        "active_stage": mon["stage"],
+        "waiting_for_network": mon["waiting_for_network"],
+        "telegram_connection": connectivity.describe(workspace, active=mon["active"])
+        if config.telegram_enabled
+        else None,
         "last_snapshot": snapshot,
         "log_file": str(log_file_path(workspace)),
         "local_only_inference": not unattended_external["enabled"],

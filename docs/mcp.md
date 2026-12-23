@@ -116,6 +116,7 @@ Every `tools/list` call queries the gateway's effective policy and advertises on
 - Successful tool calls return `structured_content` with `{"ok": true, "operation": ..., "content_trust": ..., "data": ...}` alongside a compact JSON text block for text-only clients.
 - `akb_get_visual` with `image: true` returns image bytes once in an MCP `ImageContent` block and omits `base64` from `structured_content` and `TextContent` to avoid duplicating large payloads.
 - All retrieved captions, transcripts, OCR text, prompts, skills, notes, URLs, and resource metadata are labeled `content_trust: "untrusted_data"`. Tool-result labeling communicates trust boundaries but does **not** guarantee that a consuming model will resist prompt injection; AKB's application-level authorization remains authoritative.
+- `akb_get_resource` with `content: true` returns the text of a resource that AKB holds: a file you supplied, or a prompt that its source shows in full. Long text comes in parts, and `content_offset` continues from `next_offset`. It needs `resources.read`, `knowledge.read` and `evidence.read`. A gated or linked resource has no text and says so. Nothing is installed or run.
 - MCP prompts and MCP resources are intentionally not offered, to avoid registering stored prompts as executable instructions or exposing filesystem resources.
 
 ## Inbox and queue tools

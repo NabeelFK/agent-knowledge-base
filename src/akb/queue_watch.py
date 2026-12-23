@@ -19,6 +19,7 @@ from pathlib import Path
 from akb import (
     acquisition,
     capture,
+    connectivity,
     queue_service,
     queue_worker,
     scheduler,
@@ -110,6 +111,8 @@ def resume_monitor(workspace: Path) -> dict:
 def request_monitor_stop(workspace: Path) -> dict:
     """Create a cooperative stop marker so a running monitor drains and exits cleanly."""
     workspace.mkdir(parents=True, exist_ok=True)
+    # A stop overrides the restart that an earlier update left behind.
+    managed_child(managed_child(workspace, "updates"), "pending.json").unlink(missing_ok=True)
     marker = managed_child(workspace, "watch.stop")
     temporary = managed_child(workspace, f".watch.stop.{uuid.uuid4().hex}.tmp")
     # Publish after closing the file so Windows can remove it as soon as the monitor sees it.
@@ -139,6 +142,38 @@ def read_monitor_status(workspace: Path) -> dict | None:
         return None
 
 
+HEARTBEAT_SECONDS = 15
+# A monitor that has not reported for this long is not described as working.
+SILENT_SECONDS = 90
+
+
+def monitor_health(workspace: Path, *, now: datetime | None = None) -> dict:
+    """Combine the process lock with the age of the last report.
+
+    responding is None when the running monitor comes from a version without a heartbeat.
+    """
+    active = monitor_status(workspace)["active"]
+    snapshot = read_monitor_status(workspace) or {}
+    reported, responding = snapshot.get("heartbeat_at"), None
+    if active and isinstance(reported, str):
+        try:
+            age = (now or datetime.now(timezone.utc)) - datetime.fromisoformat(reported)
+            responding = abs(age.total_seconds()) <= SILENT_SECONDS
+        except (TypeError, ValueError):
+            responding = False
+    current = active and responding is not False
+    return {
+        "active": active,
+        "responding": responding if active else False,
+        "last_report_at": reported or snapshot.get("updated_at"),
+        # A stopped or silent monitor leaves its last state behind. That is history, not status.
+        "stage": snapshot.get("stage", "")
+        if current and snapshot.get("state") == "processing"
+        else "",
+        "waiting_for_network": int(snapshot.get("waiting_for_network") or 0) if current else 0,
+    }
+
+
 def _write_monitor_status(workspace: Path, payload: dict) -> None:
     """Atomically persist privacy-safe aggregate monitor state (counts and codes only)."""
     try:
@@ -159,6 +194,7 @@ def inspect_queue(
     write_note: bool,
     max_selected: int = 1,
     after: tuple | None = None,
+    network: connectivity.Gate | None = None,
 ) -> dict:
     """Inspect one page of the queue read-only, without starting a session or provider.
 
@@ -220,7 +256,7 @@ def inspect_queue(
         )
         result["inspection_complete"] = result["position"] is None
         for ev in page:
-            ev = admit(config, resources, ev, write_note=write_note)
+            ev = admit(config, resources, ev, write_note=write_note, network=network)
             if ev["decision"] in scheduler.READY:
                 result["selected"].append(ev)
                 if len(result["selected"]) >= max_selected:
@@ -235,9 +271,19 @@ def inspect_queue(
     return result
 
 
-def admit(config: Config, resources: ResourceObserver, ev: dict, *, write_note: bool) -> dict:
+def admit(
+    config: Config,
+    resources: ResourceObserver,
+    ev: dict,
+    *,
+    write_note: bool,
+    network: connectivity.Gate | None = None,
+) -> dict:
     if ev["decision"] not in scheduler.READY:
         return ev
+    if network is not None and network.blocked(config.workspace, ev):
+        # The job stays queued and uses up no attempt. Jobs that need no network can go first.
+        return {**ev, "decision": "deferred_network", "reason_code": "network_unavailable"}
     condition = resources.evaluate(config, ev["remaining_work"], write_note=write_note)
     result = {**ev, "resources": condition}
     if not condition["ready"]:
@@ -288,6 +334,10 @@ def _prepare_link(config: Config, source_id: str, failures: dict[str, int]) -> t
         return "link_resolved", False
     if result == "wait":
         return "", True
+    if result == "network_unavailable" and connectivity.confirmed_outage(
+        config.workspace, connectivity.source_host(source_id)
+    ):
+        return result, True
     failures[source_id] = (
         failures.get(source_id, 0) + 1 if result == "network_unavailable" else LINK_ATTEMPTS
     )
@@ -298,6 +348,8 @@ def _waiting_state(plan: dict) -> str:
     if not plan["window_open"]:
         return "paused_by_schedule"
     decisions = {entry["decision"] for entry in plan["skipped"]}
+    if "deferred_network" in decisions:
+        return "waiting_for_network"
     if "deferred_resources" in decisions:
         return "waiting_for_resources"
     if "deferred_budget" in decisions:
@@ -328,6 +380,7 @@ def watch(
     monotonic: Callable[[], float] = time.monotonic,
     wait: Callable[[float], None] | None = None,
     client_factory=None,
+    network: connectivity.Gate | None = None,
 ) -> dict:
     """Watch one local workspace. Session budgets count claimed attempts, including retries.
 
@@ -390,6 +443,22 @@ def watch(
     remote_off: dict[str, threading.Event] = {}
     remote_busy = threading.Event()
     remote_stop = threading.Event()
+    network = network or connectivity.Gate(monotonic=monotonic, clock=lambda: utcnow().timestamp())
+    offline: set[str] = set()
+    status_lock = threading.Lock()
+    reported: dict = {}
+    beat_stop = threading.Event()
+
+    def report(**changes) -> None:
+        """Write the status file. The heartbeat shows that this process still runs."""
+        with status_lock:
+            reported.update(changes)
+            reported["heartbeat_at"] = utcnow().isoformat(timespec="seconds")
+            _write_monitor_status(workspace, reported)
+
+    def beat() -> None:
+        while not beat_stop.wait(HEARTBEAT_SECONDS):
+            report()
 
     def emit(state: str, **details) -> dict:
         nonlocal last_event
@@ -415,23 +484,21 @@ def watch(
                 if isinstance(remote_state.get("telegram"), dict)
                 else {}
             )
-            _write_monitor_status(
-                workspace,
-                {
-                    "schema_version": 1,
-                    "monitor_id": monitor_id,
-                    "pid": os.getpid(),
-                    "state": state,
-                    "paused": monitor_paused(workspace),
-                    **counts,
-                    "blocked": len(blocked),
-                    "deferred": len(deferred),
-                    "job_id": details.get("job_id", ""),
-                    "stage": details.get("stage", ""),
-                    "stop_reason": details.get("stop_reason", ""),
-                    "telegram_reason_code": tg.get("reason_code", ""),
-                    "updated_at": stamp,
-                },
+            report(
+                schema_version=1,
+                monitor_id=monitor_id,
+                pid=os.getpid(),
+                state=state,
+                paused=monitor_paused(workspace),
+                **counts,
+                blocked=len(blocked),
+                deferred=len(deferred),
+                waiting_for_network=len(offline),
+                job_id=details.get("job_id", ""),
+                stage=details.get("stage", ""),
+                stop_reason=details.get("stop_reason", ""),
+                telegram_reason_code=tg.get("reason_code", ""),
+                updated_at=stamp,
             )
             if on_event is not None:
                 on_event({**event, "at": stamp})
@@ -578,6 +645,8 @@ def watch(
     ):
         stop_marker.unlink(missing_ok=True)
         emit("starting")
+        heartbeat = threading.Thread(target=beat, name="akb-monitor-heartbeat", daemon=True)
+        heartbeat.start()
         try:
             while not (stop_reason := reason()):
                 config = current_config()
@@ -593,6 +662,7 @@ def watch(
                 held = False
                 if position is None:
                     waits, scan_next_at = {}, None
+                    offline.clear()
                     counts["polls"] += 1
                     captures, more_captures = collect()
                     if recovery["permitted"] != downloads or monotonic() >= recovery["next"]:
@@ -628,6 +698,7 @@ def watch(
                         after=position,
                         no_download=not downloads,
                         write_note=write_note,
+                        network=network,
                     )
                 except sqlite3.OperationalError as exc:
                     if exc.sqlite_errorcode not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
@@ -638,6 +709,8 @@ def watch(
                     for skipped in plan["skipped"]:
                         seen = deferred if skipped["decision"].startswith("deferred_") else blocked
                         seen.add(skipped["job_id"])
+                        if skipped["decision"] == "deferred_network":
+                            offline.add(skipped["job_id"])
                         # One example of each condition explains the wait for any queue length.
                         waits.setdefault((skipped["decision"], skipped["reason_code"]), skipped)
                     when = plan["next_eligible_at"]
@@ -680,10 +753,11 @@ def watch(
                             "decision": "deferred_schedule",
                             "reason_code": "processing_window_closed",
                         }
-                    return admit(config, observer, ev, write_note=write_note)
+                    return admit(config, observer, ev, write_note=write_note, network=network)
 
                 if candidate is not None and downloads and not reason():
                     link, hold = _prepare_link(config, candidate["source_id"], link_failures)
+                    network.observe(link)
                     if link:
                         emit("link_checked", source_id=candidate["source_id"], reason_code=link)
                     if hold:
@@ -736,6 +810,7 @@ def watch(
                         attempt = run["results"][0]
                         job = attempt["job"]
                         state = job["state"]
+                        network.observe(attempt.get("error_code") or "")
                         counts["attempted"] += 1
                         if state in {"completed", "failed", "canceled"}:
                             counts[state] += 1
@@ -811,6 +886,7 @@ def watch(
             raise
         finally:
             remote_stop.set()
+            beat_stop.set()
             stop_marker.unlink(missing_ok=True)
         emit("stopping", stop_reason=stop_reason)
     return emit("stopped", stop_reason=stop_reason)

@@ -18,7 +18,7 @@ Run `akb doctor`, `akb status` and `akb process --dry-run` against the restored 
 
 ## Upgrade an older database
 
-AKB v0.1.2 uses SQLite schema version 13. Upgrading from any earlier version is supported, including directly from v0.1.0 and v0.1.1, which both use version 12. Opening an upgraded database with an earlier AKB is not. The earlier version stops with "File is not a supported AKB database" and changes nothing.
+AKB v0.1.2 and v0.1.3 use SQLite schema version 13. Upgrading from any earlier version is supported, including directly from v0.1.0 and v0.1.1, which both use version 12. Opening an upgraded database with an earlier AKB is not. The earlier version stops with "File is not a supported AKB database" and changes nothing.
 
 The first command that writes to the workspace upgrades the database. Read-only commands and dry runs leave it alone. AKB does this in one step:
 

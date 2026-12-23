@@ -90,7 +90,15 @@ All commands accept `--json`. Setup, sync and identify need `telegram.enabled`. 
 
 ## Delivery and receipts
 
-Telegram keeps unconsumed updates for at most 24 hours. Telegram's sent indicator means Telegram received the message. An AKB receipt follows durable acceptance of all capture parts and says what happened to each: a link was queued for processing, was already queued, or was already in AKB, and other parts were saved and held. A receipt never says that processing finished. Check the inbox if possible and resend captures without a receipt. A resend can be a new submission. An interrupted receipt attempt can produce a repeated receipt. AKB cannot notify you about expiry of a capture it never received. [Telegram update retention](https://core.telegram.org/bots/api#getting-updates)
+Telegram keeps unconsumed updates for at most 24 hours. Telegram's sent indicator means Telegram received the message. An AKB receipt follows durable acceptance of all capture parts and says what happened to each: a link was queued for processing, was already queued, or was already in AKB, and other parts were saved and held. A receipt never says that processing finished. Check the inbox if possible and resend captures without a receipt. A resend can be a new submission. If the connection breaks while AKB sends a receipt, AKB cannot know whether it arrived and does not send it again. `akb telegram status` then shows `telegram_receipt_uncertain`, and the capture itself is safe. A receipt that certainly never left your computer is sent later. AKB cannot notify you about expiry of a capture it never received. [Telegram update retention](https://core.telegram.org/bots/api#getting-updates)
+
+### After an interruption
+
+While Telegram is out of reach, the bot cannot answer. AKB retries by itself with pauses of at most one minute and needs no restart. If Telegram answers with a server error, the pauses grow to at most five minutes. After an outage of five minutes or more, the bot writes once: "AKB has reconnected to Telegram. Pending submissions are being retrieved." It does so at most once an hour.
+
+The receipt for a message that waited in an outage says that it was received after a connectivity interruption, with the time it was sent and the delay. It is sent only after the message is stored. Messages that waited longer than Telegram's 24 hours are lost, and AKB cannot know about them.
+
+`akb telegram status` and the tray show when Telegram last answered. A running monitor alone is not shown as a connection.
 
 The receiver records update work before acknowledging it to Telegram. The same Telegram message and part map to the same inbox submission. Supported attachments are PNG, JPEG, WebP, UTF-8 text, and Markdown, within the configured inbox limit and the hosted Bot API download limit. A message that AKB cannot accept, such as a video, gets one reply that names the reason ("Not saved in AKB." or "Partly saved") without repeating its content. A bad attachment can leave a successfully accepted caption or URL in the inbox. Inspect `akb telegram status` for the reason. [Telegram file limits](https://core.telegram.org/bots/api#getfile)
 

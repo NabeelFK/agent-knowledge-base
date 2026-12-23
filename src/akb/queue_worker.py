@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from akb import (
+    connectivity,
     external_usage,
     inbox,
     library,
@@ -422,6 +423,31 @@ def _retry_delay(conn: sqlite3.Connection, config: Config, attempts: int, code: 
     return delay
 
 
+# Attempts of one job that look like a lost connection but are not confirmed as one. A single host
+# that never answers still ends in an ordinary failure. A confirmed outage has no such limit.
+OFFLINE_ATTEMPTS = 5
+
+
+def _offline(
+    conn: sqlite3.Connection, config: Config, job_id: str, source_id: str, code: str
+) -> bool:
+    """Report whether an attempt failed because this computer had no connection."""
+    if code not in connectivity.NETWORK_CODES | {"download_transient"}:
+        return False
+    if connectivity.confirmed_outage(config.workspace, connectivity.source_host(source_id)):
+        return True
+    if code == "download_transient":
+        return False
+    if code != "download_dns" and not connectivity.Gate().suspected(config.workspace):
+        return False
+    marks = ",".join("?" * len(connectivity.NETWORK_CODES))
+    earlier = conn.execute(
+        f"SELECT COUNT(*) FROM processing_attempts WHERE job_id = ? AND error_code IN ({marks})",
+        (job_id, *sorted(connectivity.NETWORK_CODES)),
+    ).fetchone()[0]
+    return earlier < OFFLINE_ATTEMPTS
+
+
 def _ensure_manual_source_ready(
     conn: sqlite3.Connection,
     config: Config,
@@ -531,8 +557,10 @@ class _FencedTrackingClient:
         now_iso: str | None = None,
         config_file: Path | None = None,
         budget: _RequestBudget | None = None,
+        owner_fence: Callable[[], None] | None = None,
     ) -> None:
         self._inner = inner
+        self._owner_fence = owner_fence or fence
         self._conn = conn
         self._config = config
         self._config_file = config_file
@@ -743,6 +771,15 @@ class _FencedTrackingClient:
                 [(now(), mid) for mid in self.completed_dispatch_ids],
             )
         self.completed_dispatch_ids.clear()
+
+    def settle_saved(self) -> None:
+        """Close the window of answers that a pipeline stage saved or refused.
+
+        A later failure, such as a download, says nothing about them. A request without a known
+        outcome is not among them and keeps its protection.
+        """
+        if self.completed_dispatch_ids:
+            self.settle_received(self._owner_fence)
 
     def mark_unpersisted_uncertain(self) -> str | None:
         """Preserve uncertainty if a crash/abort occurs after response receipt before durable persistence."""
@@ -1346,6 +1383,7 @@ def _execute_claimed_job(
                 now_iso=now_iso,
                 config_file=config_file,
                 budget=budget,
+                owner_fence=lambda: _fence(check_cancel=False),
             )
 
             def _stage_cb(msg: str) -> None:
@@ -1715,6 +1753,10 @@ def _execute_claimed_job(
             error_code=code,
             error_summary=str(exc),
             retry_after_seconds=_retry_delay(conn, config, job["attempts"], code),
+            # The shared media pause stopped this source before it sent anything, and a lost
+            # connection says nothing about the source.
+            counted=code != "request_cooldown"
+            and not _offline(conn, config, job_id, job["source_id"], code),
         )
         return {
             "job": done["job"],

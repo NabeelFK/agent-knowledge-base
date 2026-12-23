@@ -204,6 +204,14 @@ class TrayConfig:
 
 
 @dataclass(frozen=True)
+class UpdatesConfig:
+    """Checks for new stable releases in the official public repository."""
+
+    automatic: bool = True
+    interval_hours: int = 24
+
+
+@dataclass(frozen=True)
 class Config:
     workspace: Path
     vault: Path | None = None
@@ -231,6 +239,7 @@ class Config:
     capture: CaptureConfig = CaptureConfig()
     service: ServiceConfig = ServiceConfig()
     tray: TrayConfig = TrayConfig()
+    updates: UpdatesConfig = UpdatesConfig()
     agents: AgentsConfig = AgentsConfig()
     telegram_user_id: str = ""
     telegram_enabled: bool = False
@@ -315,6 +324,7 @@ def config_from_settings(values: dict) -> Config:
         capture=CaptureConfig(**section("capture")),
         service=ServiceConfig(**section("service")),
         tray=TrayConfig(**section("tray")),
+        updates=UpdatesConfig(**section("updates")),
         agents=AgentsConfig(**section("agents")),
         telegram_user_id=values["telegram.user_id"],
         telegram_enabled=values["telegram.enabled"],

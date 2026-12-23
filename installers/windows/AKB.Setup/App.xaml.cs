@@ -29,6 +29,7 @@ public partial class App : Application
             if (e.Args[i] == "--config") config = Path.GetFullPath(e.Args[i + 1]);
         }
         if (e.Args.Contains("--import")) new ImportWindow(python, config).Show();
+        else if (e.Args.Contains("--update")) new UpdateWindow(python, config).Show();
         else new SetupWindow(python, config).Show();
     }
 }

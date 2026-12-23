@@ -74,13 +74,16 @@ The AKB icon in the tray or menu bar opens a status and control menu.
 
 ### Capabilities
 
-- The dot on the AKB icon is green while running, amber when paused or attention is needed, and gray when stopped. The menu also shows the active processing stage when busy.
-- **Telegram connection status:** Disabled, not configured, consent required, not paired, paired (idle), connected (polling), cooldown, or issue — read without touching OS credentials.
+- The dot on the AKB icon is green while the monitor runs and, if you use Telegram, Telegram answers. It is amber when processing is paused, the connection is lost, an AI provider is held or attention is needed, and gray when the monitor is stopped. Green does not test the internet or an AI provider. It means that AKB knows of no problem. The menu also shows the active processing stage when busy.
+- **Monitor state:** Running, paused, stopped, waiting for the network or not responding. A monitor that has not reported for 90 seconds is shown as not responding, not as running.
+- **Telegram connection status:** Connected, reconnecting, disconnected, token refused, cooldown, issue or not polling, with the time Telegram last answered. This comes from real polls, not from the running process, and is read without touching OS credentials.
+- **Internet and AI providers:** A lost connection is shown apart from the state of each AI provider. Jobs that need the network wait during an outage without using up attempts, while local jobs continue.
+- **Updates:** **Check for updates** asks GitHub for the newest stable release. When one is available, the entry opens it. [Update AKB](installation.md#update-akb)
 - **External AI authorization & request allowance:** Shows whether unattended external processing is active and the remaining daily request allowance (`remaining/limit reqs left`), or `Local-only monitor (manual external)` when off. Turns amber and notifies (if notifications are enabled) if the daily request allowance or hourly failure limit is reached.
 - **Queue activity:** Live aggregate counts (queued, running, blocked, completed).
 - **Pause / resume processing:** Toggles `watch.pause` cleanly so a running monitor stops claiming new jobs without killing work in progress.
 - **Start / stop monitor:** Starts a detached local monitor or requests a graceful stop.
-- **Desktop notifications.** When enabled with `tray.notifications`, alerts show counts and states for jobs, Telegram and the monitor. They omit source content, titles and tokens. Notifications start disabled.
+- **Desktop notifications.** When enabled with `tray.notifications`, alerts show counts and states for jobs, Telegram, updates and the monitor. A lost Telegram connection is announced after two minutes, and an unstable one at most every 15 minutes. They omit source content, titles and tokens. Notifications start disabled.
 - **Startup at login toggle:** Installs or uninstalls the user-level login service for the current workspace.
 
 ### Platform requirements

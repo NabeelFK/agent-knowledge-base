@@ -7,6 +7,7 @@ import re
 import sqlite3
 import tempfile
 import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
 
 from akb.collections import member_entries
@@ -180,9 +181,8 @@ def index_path(vault: Path, parts: tuple[str, str]) -> Path:
     return target
 
 
-def note_paths(vault: Path) -> dict[str, Path]:
-    """Map source IDs to their notes, including notes the user moved or renamed."""
-    found: dict[str, Path] = {}
+def vault_notes(vault: Path) -> Iterator[Path]:
+    """Yield every Markdown file of the vault without following links or hidden folders."""
     for root, folders, names in os.walk(vault, followlinks=False):
         folder = Path(root)
         folders[:] = [
@@ -190,22 +190,28 @@ def note_paths(vault: Path) -> dict[str, Path]:
         ]
         for name in names:
             path = folder / name
-            if not name.endswith(".md") or linked(path):
-                continue
-            stem = name[:-3]
-            key = stem.rpartition("--")[2]
-            # A readable title can look like a short hexadecimal key, such as "facade".
-            legacy = "--" in stem or len(key) >= 16
-            for candidate in (key, f"instagram-{key}" if legacy else "", stem.removeprefix("AKB-")):
-                if key and SOURCE_ID.fullmatch(candidate):
-                    found[candidate] = path
-                    break
-            else:
-                with path.open("rb") as handle:
-                    head = handle.read(8192).decode("utf-8", "replace")
-                match = re.search(r'(?m)^source_id: "?([a-z0-9-]+)"?\s*$', head)
-                if match and BEGIN in head and SOURCE_ID.fullmatch(match[1]):
-                    found.setdefault(match[1], path)
+            if name.endswith(".md") and not linked(path):
+                yield path
+
+
+def note_paths(vault: Path) -> dict[str, Path]:
+    """Map source IDs to their notes, including notes the user moved or renamed."""
+    found: dict[str, Path] = {}
+    for path in vault_notes(vault):
+        stem = path.name[:-3]
+        key = stem.rpartition("--")[2]
+        # A readable title can look like a short hexadecimal key, such as "facade".
+        legacy = "--" in stem or len(key) >= 16
+        for candidate in (key, f"instagram-{key}" if legacy else "", stem.removeprefix("AKB-")):
+            if key and SOURCE_ID.fullmatch(candidate):
+                found[candidate] = path
+                break
+        else:
+            with path.open("rb") as handle:
+                head = handle.read(8192).decode("utf-8", "replace")
+            match = re.search(r'(?m)^source_id: "?([a-z0-9-]+)"?\s*$', head)
+            if match and BEGIN in head and SOURCE_ID.fullmatch(match[1]):
+                found.setdefault(match[1], path)
     return found
 
 
@@ -399,7 +405,7 @@ def source_links(conn: sqlite3.Connection) -> dict[str, dict]:
     return result
 
 
-def resource_line(item: dict, links: dict[str, dict]) -> list[str]:
+def resource_line(item: dict, links: dict[str, dict], note: str = "") -> list[str]:
     sources = []
     details = []
     for ref in item["references"]:
@@ -408,7 +414,11 @@ def resource_line(item: dict, links: dict[str, dict]) -> list[str]:
         sources.append(f"{source['link']}{author}")
         if ref["keyword"]:
             details.append(f"keyword {markdown(ref['keyword'])}")
-    head = [f"**{markdown(item['name'])}**"]
+    name = markdown(item["name"])
+    if note:
+        alias = re.sub(r"[\[\]|#^\\]", " ", item["name"])
+        name = f"[[{note.removesuffix('.md')}|{' '.join(alias.split())}]]"
+    head = [f"**{name}**"]
     if item["type"] != item["name"]:
         head.append(item["type"])
     head.extend(dict.fromkeys(details))
@@ -427,8 +437,11 @@ def refresh_indexes(conn: sqlite3.Connection, config: Config) -> dict[str, str]:
     """Rebuild the generated resource and collection pages from SQLite."""
     if config.vault is None:
         raise AKBError("Configure paths.vault or AKB_VAULT before requesting notes.")
+    from akb import resource_notes
+
     links = source_links(conn)
     items = listing(conn)
+    own = resource_notes.refresh(conn, config, items, links)
     pending = [item for item in items if unresolved(item)]
     body = [
         "# Missing and gated resources",
@@ -479,7 +492,7 @@ def refresh_indexes(conn: sqlite3.Connection, config: Config) -> dict[str, str]:
         body.extend(["", f"## {kind.replace('-', ' ').capitalize()}", ""])
         for item in items:
             if item["type"] == kind:
-                body.extend(resource_line(item, links))
+                body.extend(resource_line(item, links, own.get(item["id"], "")))
     if not items:
         body.extend(["", "No resources are registered."])
     result["registry"] = publish_index(

@@ -1,0 +1,35 @@
+<Window x:Class="AkbSetup.UpdateWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="AKB – Updates"
+        Width="640" MinWidth="420" Height="560" MinHeight="380"
+        Background="{DynamicResource Paper}" Foreground="{DynamicResource Ink}"
+        FontFamily="Segoe UI" FontSize="14" WindowStartupLocation="CenterScreen">
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock x:Name="Heading" Text="Updates" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock x:Name="Versions" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+        </StackPanel>
+        <TextBox x:Name="Notes" Grid.Row="1" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"
+                 VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Visibility="Collapsed"
+                 AutomationProperties.Name="Release notes"/>
+        <StackPanel Grid.Row="2" Margin="0,12,0,0">
+            <TextBlock x:Name="Feedback" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <ProgressBar x:Name="Busy" Height="3" Margin="0,8,0,0" Visibility="Collapsed"
+                         Foreground="{DynamicResource Accent}" IsIndeterminate="True"
+                         AutomationProperties.Name="AKB is working"/>
+        </StackPanel>
+        <WrapPanel x:Name="Actions" Grid.Row="3" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button Content="Check for updates" Margin="0,0,8,0" Click="CheckClicked"/>
+            <Button Content="Open release page" Margin="0,0,8,0" Click="PageClicked"/>
+            <Button x:Name="Download" Content="Download and verify" Margin="0,0,8,0"
+                    Visibility="Collapsed" Click="DownloadClicked"/>
+            <Button x:Name="Install" Content="Install…" Style="{StaticResource Primary}" Margin="0"
+                    Visibility="Collapsed" Click="InstallClicked"/>
+        </WrapPanel>
+    </Grid>
+</Window>

@@ -375,7 +375,15 @@ def read_operation(ctx, action, args):
                 "page": retrieval.page(total, page["limit"], page["offset"], len(items)),
             }
         if action == "resources.get":
-            return retrieval.resource(conn, config, identifier(args, "resource_id", RESOURCE_ID))
+            key = identifier(args, "resource_id", RESOURCE_ID)
+            content = boolean(args, "content")
+            offset = args.get("content_offset", 0)
+            if type(offset) is not int or offset < 0 or (offset and not content):
+                raise invalid()
+            found = retrieval.resource(conn, config, key)
+            if content:
+                found["resource_text"] = retrieval.resource_text(conn, config, key, offset=offset)
+            return found
         if action == "resources.list":
             return retrieval.resources(
                 conn,

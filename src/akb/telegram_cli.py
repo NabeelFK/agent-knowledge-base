@@ -9,7 +9,14 @@ import warnings
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from akb import credentials, telegram_api, telegram_privacy, telegram_removal, telegram_sync
+from akb import (
+    connectivity,
+    credentials,
+    telegram_api,
+    telegram_privacy,
+    telegram_removal,
+    telegram_sync,
+)
 from akb.errors import RequestError
 from akb.paths import LockBusy, file_lock, managed_child
 from akb.storage import database, processor_lock
@@ -114,6 +121,18 @@ def _ready(conn, config):
 
 
 def run_sync(config, *, clock=time.time, stopping=lambda: False):
+    try:
+        return _run_sync(config, clock=clock, stopping=stopping)
+    except LockBusy:
+        raise
+    except RequestError as error:
+        # Consent, pairing and credential problems are local. They say nothing about the network.
+        if error.code != "telegram_disabled":
+            connectivity.failed(config.workspace, clock(), error.code, kind="local")
+        raise
+
+
+def _run_sync(config, *, clock, stopping):
     telegram_api.require_enabled(config)
     if not config.telegram_user_id:
         raise RequestError("Configure telegram.user_id first.", "telegram_not_configured")
@@ -125,6 +144,7 @@ def run_sync(config, *, clock=time.time, stopping=lambda: False):
         vault = _ready(conn, config)
         state, _ = telegram_sync.check_link(conn, config, vault)
         if stopping() or clock() < state["eligible_at"]:
+            connectivity.alive(config.workspace, clock())
             return {"received": 0, "states": {}, "reason_code": state["reason"]}
         token = credentials.load_telegram(config.workspace)
         if token is None:
@@ -237,13 +257,20 @@ def status(config):
             states=telegram_sync.counts(conn),
         )
         result["problems"] = [
-            dict(row)
+            dict(row) | {"receipt": receipt_outcome(row["state"], row["reason"])}
             for row in conn.execute(
                 """SELECT state, reason, eligible_at FROM telegram_captures
                    WHERE reason!='' ORDER BY seq DESC LIMIT 20"""
             )
         ]
     return result
+
+
+def receipt_outcome(state, reason):
+    """Tell a reply that may have arrived from one that was never delivered."""
+    if state == "receipt_failed":
+        return "uncertain" if reason == "telegram_receipt_uncertain" else "not_sent"
+    return "sent" if state == "failed" else "waiting"
 
 
 def _disconnect(config):
@@ -389,7 +416,12 @@ def _show(config, submission_id, out=None):
 def telegram_command(config, args):
     match args.telegram_action:
         case "status":
-            result = status(config)
+            from akb.queue_watch import monitor_status
+
+            active = monitor_status(config.workspace)["active"]
+            result = status(config) | {
+                "connection": connectivity.describe(config.workspace, active=active)
+            }
         case "notice":
             result = telegram_privacy.disclosure()
         case "consent":

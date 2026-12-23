@@ -9,7 +9,7 @@ compatibility: >-
   Requires a configured local AKB MCP server (akb mcp / akb-mcp) with an enabled owner policy.
 metadata:
   project: agent-knowledge-base
-  version: "0.1.2"
+  version: "0.1.3"
 ---
 
 # Agent Knowledge Base (AKB)

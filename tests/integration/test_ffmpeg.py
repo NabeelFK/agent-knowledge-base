@@ -69,6 +69,35 @@ class FFmpegIntegration(unittest.TestCase):
         self.assertEqual(result["transcription"], "no_audio")
         self.assertEqual(result["frames"], 1)
 
+    def test_a_reserved_color_value_keeps_every_pixel(self):
+        path = self.directory / "input.mp4"
+        tags = ["-color_primaries", "bt709", "-colorspace", "bt709", "-movflags", "write_colr"]
+        source = ["-f", "lavfi", "-i", "testsrc2=size=128x96:rate=10", "-t", "2.2"]
+        made = run([self.ffmpeg, "-v", "error", *source, "-c:v", "mpeg4", *tags, str(path)])
+        self.assertEqual(made.returncode, 0, made.stderr)
+        valid = path.read_bytes()
+        at = valid.index(b"nclx") + 4
+        frames = []
+        for number, data in enumerate((valid, valid[:at] + b"\0\0" + valid[at + 2 :])):
+            path.write_bytes(data)
+            output = self.directory / f"assets{number}"
+            output.mkdir()
+            result = extract_path(
+                self.ffmpeg, self.ffprobe, path, output, Config(self.directory), None
+            )
+            self.assertEqual(path.read_bytes(), data)
+            frames.append(
+                [
+                    run([self.ffmpeg, "-v", "error", "-i", str(p), "-f", "framemd5", "-"]).stdout
+                    for p in sorted((output / "frames").iterdir())
+                ]
+            )
+            if number == 0:
+                self.assertNotIn("reserved_color_replaced", result)
+        # FFmpeg before version 9 accepts the value, so only the pictures have to be the same.
+        self.assertGreaterEqual(len(frames[0]), 2)
+        self.assertEqual(*frames)
+
     @unittest.skipUnless(
         os.environ.get("AKB_TEST_MODEL"), "set AKB_TEST_MODEL to an existing small.en file"
     )

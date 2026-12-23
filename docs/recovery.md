@@ -63,6 +63,14 @@ akb queue run --job <job-id>
 | `ocr_backend_unavailable`, `speech_backend_unavailable` | Check the tool with `akb doctor` |
 | `storage_full` | Free some disk space. Earlier knowledge is unchanged |
 | `access_unavailable` | The post is private, removed or restricted |
+| `download_auth_required` | The site shows the post only after sign-in |
+| `rate_limited` | The site asked AKB to slow down. The job waits and tries again |
+| `download_failed` | The download failed for another reason. The error names it when yt-dlp did |
+| `media_probe_failed`, `frame_extraction_failed`, `audio_extraction_failed` | FFmpeg could not read the video. The error names the reason when FFmpeg did |
+
+Media errors end with what the tool reported, such as `HTTP 404` or `the video file is incomplete`, and its exit code. `no recognized reason` means that the tool gave none that AKB knows. AKB does not store the tool's own output, because it can contain names, addresses or tokens.
+
+A failed download or video does not affect the AI answers that AKB already saved for the source. They stay recorded as received, and a retry uses them again without another request. Only a request without a known outcome needs `akb queue reconcile`.
 
 Each retry allows one more attempt. An agent cannot retry a job that used all its attempts and gets `attempt_limit_reached`.
 

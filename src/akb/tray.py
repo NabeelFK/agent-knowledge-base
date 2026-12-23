@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from akb import tray_state
+from akb import tray_state, updates
 from akb.config import Config, config_path, load_config
 from akb.credentials import claim_environment
 from akb.errors import AKBError
@@ -53,6 +53,36 @@ def load_pystray():
     return pystray, Image
 
 
+# The first check waits until the tray is up. The settings and the cache decide how often GitHub is
+# really asked.
+UPDATE_DELAY = 10
+UPDATE_LOOK_SECONDS = 900
+
+
+def _update_loop(load, config_file: Path, stop: threading.Event) -> None:
+    """Restore what an update stopped, then look for new releases until the tray closes."""
+    delay = UPDATE_DELAY
+    try:
+        updates.resume(load(), config_file)
+    except (AKBError, OSError):
+        pass
+    while not stop.wait(delay):
+        delay = UPDATE_LOOK_SECONDS
+        try:
+            updates.check(load(), automatic=True)
+        except (AKBError, OSError):
+            pass
+
+
+def _stop_requested(workspace: Path) -> bool:
+    """Report and clear a request to close the tray, which an update makes before it installs."""
+    marker = managed_child(workspace, "tray.stop")
+    if not marker.is_file():
+        return False
+    marker.unlink(missing_ok=True)
+    return True
+
+
 def _status_icon(status: dict[str, Any]) -> Path:
     """Select the branded icon with the existing green, amber, or gray indicator."""
     mon = status["monitor"]["state"]
@@ -60,12 +90,17 @@ def _status_icon(status: dict[str, Any]) -> Path:
     tg_state = status["telegram"].get("state")
     ext = status.get("unattended_external") or {}
     ext_limited = bool(ext.get("daily_limit_reached") or ext.get("failure_limit_reached"))
+    held = ext.get("enabled") and any(item["held"] for item in status.get("ai_providers") or [])
+    tg_ready = tg_state in {"connected", "disabled", "not_configured"}
     if (
         mon == "running"
         and blocked == 0
-        and not status["queue"].get("failed")
+        and not status["queue"].get("unresolved_failed")
+        and not status["queue"].get("waiting_for_network")
         and not ext_limited
-        and tg_state not in {"cooldown", "error"}
+        and not held
+        and status["monitor"].get("responding") is not False
+        and tg_ready
     ):
         name = "running"
     elif mon in {"running", "paused"}:
@@ -81,10 +116,13 @@ def run_pystray(config_file: Path | None, *, overrides: dict[str, Any] | None = 
     resolved_cfg = config_path(config_file)
     stop_event = threading.Event()
     state_holder: dict[str, Any] = {"last": None}
+    alerts = tray_state.AlertFilter()
+
+    def load() -> Config:
+        return load_config(resolved_cfg if resolved_cfg.exists() else None, overrides=overrides)
 
     def refresh_snapshot() -> dict[str, Any]:
-        cfg = load_config(resolved_cfg if resolved_cfg.exists() else None, overrides=overrides)
-        return tray_state.collect_status(cfg, resolved_cfg)
+        return tray_state.collect_status(load(), resolved_cfg)
 
     def load_icon(snapshot):
         with Image.open(_status_icon(snapshot)) as image:
@@ -111,8 +149,10 @@ def run_pystray(config_file: Path | None, *, overrides: dict[str, Any] | None = 
 
                 def _handler(_icon, _item, aid=action_id):
                     try:
-                        tray_state.perform_action(aid, resolved_cfg, overrides=overrides)
-                    except AKBError:
+                        done = tray_state.perform_action(aid, resolved_cfg, overrides=overrides)
+                        if message := done.get("notify"):
+                            _icon.notify(message[1], message[0])
+                    except (AKBError, OSError, NotImplementedError):
                         pass
                     _sync_icon(_icon)
 
@@ -130,9 +170,9 @@ def run_pystray(config_file: Path | None, *, overrides: dict[str, Any] | None = 
         icon.icon = load_icon(curr)
         icon.menu = make_menu(icon)
         icon.update_menu()
-        for title, message in tray_state.detect_notifications(prev, curr):
+        if alert := alerts.check(prev, curr):
             try:
-                icon.notify(message, title)
+                icon.notify(alert[1], alert[0])
             except Exception:
                 pass
 
@@ -156,6 +196,9 @@ def run_pystray(config_file: Path | None, *, overrides: dict[str, Any] | None = 
         active_icon.visible = True
         thread = threading.Thread(target=poll_loop, daemon=True)
         thread.start()
+        threading.Thread(
+            target=_update_loop, args=(load, resolved_cfg, stop_event), daemon=True
+        ).start()
 
     try:
         icon.run(setup=setup_icon)
@@ -360,9 +403,23 @@ def run_windows_tray(
         "pending_notify": None,
     }
 
+    alerts = tray_state.AlertFilter()
+
+    def load() -> Config:
+        return load_config(resolved_cfg if resolved_cfg.exists() else None, overrides=overrides)
+
     def fetch_status(*, check_startup: bool = False) -> dict[str, Any]:
-        cfg = load_config(resolved_cfg if resolved_cfg.exists() else None, overrides=overrides)
-        return tray_state.collect_status(cfg, resolved_cfg, check_startup=check_startup)
+        return tray_state.collect_status(load(), resolved_cfg, check_startup=check_startup)
+
+    def check_updates(hwnd) -> None:
+        # GitHub can take seconds to answer, so the menu does not wait for it.
+        try:
+            done = tray_state.perform_action("check_updates", resolved_cfg, overrides=overrides)
+            state["last"] = fetch_status()
+            state["pending_notify"] = done["notify"]
+            user32.PostMessageW(hwnd, WM_REFRESH, 0, 0)
+        except (AKBError, OSError):
+            pass
 
     def update_tray(hwnd, *, add: bool = False, notify: tuple[str, str] | None = None) -> None:
         curr = state["last"] or fetch_status()
@@ -420,10 +477,12 @@ def run_windows_tray(
             if action_id == "quit":
                 stop_event.set()
                 user32.DestroyWindow(hwnd)
+            elif action_id == "check_updates":
+                threading.Thread(target=check_updates, args=(hwnd,), daemon=True).start()
             else:
                 try:
                     tray_state.perform_action(action_id, resolved_cfg, overrides=overrides)
-                except AKBError:
+                except (AKBError, OSError):
                     pass
                 state["last"] = fetch_status()
                 update_tray(hwnd)
@@ -481,17 +540,22 @@ def run_windows_tray(
     def poll_loop() -> None:
         while not stop_event.wait(max(1, int((state["last"] or {}).get("poll_seconds", 5)))):
             try:
+                if _stop_requested(load().workspace):
+                    user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                    return
                 prev = state["last"]
                 curr = fetch_status()
                 state["last"] = curr
-                alerts = tray_state.detect_notifications(prev, curr)
-                if alerts:
-                    state["pending_notify"] = alerts[0]
+                if alert := alerts.check(prev, curr):
+                    state["pending_notify"] = alert
                 user32.PostMessageW(hwnd, WM_REFRESH, 0, 0)
             except Exception:
                 pass
 
     threading.Thread(target=poll_loop, daemon=True).start()
+    threading.Thread(
+        target=_update_loop, args=(load, resolved_cfg, stop_event), daemon=True
+    ).start()
     msg = wintypes.MSG()
     try:
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -522,6 +586,7 @@ def run_tray(
         cfg.workspace.mkdir(parents=True, exist_ok=True)
         try:
             with file_lock(managed_child(cfg.workspace, "tray.lock"), "Tray already running."):
+                _stop_requested(cfg.workspace)
                 return run_windows_tray(config_file, overrides=overrides)
         except LockBusy:
             return 0

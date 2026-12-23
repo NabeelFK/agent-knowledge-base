@@ -89,6 +89,13 @@ Function CheckDirectory
     MessageBox MB_ICONSTOP "This folder already has a separately managed AKB installation. Choose another location." /SD IDOK
     Abort
   ${EndIf}
+  ; An update that ran while AKB was open can leave files that were in use. Retire them now.
+  ${If} ${FileExists} "$INSTDIR\previous\owned-files.json"
+  ${AndIf} ${FileExists} "$INSTDIR\payload\akb-install.marker"
+  ${AndIfNot} ${FileExists} "$INSTDIR\incoming\*.*"
+    nsExec::Exec '"$INSTDIR\payload\runtime\python.exe" -I -B "$INSTDIR\payload\retire_payload.py" "$INSTDIR"'
+    Pop $1
+  ${EndIf}
   ${If} ${FileExists} "$INSTDIR\incoming\*.*"
   ${OrIf} ${FileExists} "$INSTDIR\previous\*.*"
     MessageBox MB_ICONSTOP "A previous install needs attention. Keep this folder and choose repair after reviewing its incoming and previous folders." /SD IDOK
@@ -104,6 +111,17 @@ Section "AKB"
   SetOutPath "$INSTDIR"
   ClearErrors
   ${If} ${FileExists} "$INSTDIR\payload\akb-install.marker"
+    ; Windows can rename the folder of a running program, which would lose files that it needs.
+    nsExec::ExecToStack /TIMEOUT=15000 '"$INSTDIR\incoming\runtime\python.exe" -I -B "$INSTDIR\incoming\lock_owners.py" "$INSTDIR\payload"'
+    Pop $2
+    Pop $3
+    ${If} $2 == 0
+    ${AndIf} $3 != ""
+      !insertmacro RemovePayload "$INSTDIR\incoming"
+      MessageBox MB_ICONSTOP "AKB is still in use, so nothing was changed.$\r$\n$3$\r$\nClose AKB Setup and the tray, stop the monitor, and disconnect AKB MCP sessions in your coding apps. Then run this installer again." /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
     ; Capture GetLastError immediately, before cleanup can overwrite it.
     System::Call 'kernel32::MoveFileW(w "$INSTDIR\payload", w "$INSTDIR\previous") i.r0 ?e'
     Pop $1

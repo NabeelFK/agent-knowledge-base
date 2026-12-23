@@ -42,6 +42,7 @@ from akb.service_cli import add_service_parser, service_command
 from akb.setup_cli import add_setup_parser, setup_command
 from akb.storage import candidates, database, processor_lock, save_import
 from akb.telegram_cli import add_telegram_parser, telegram_command
+from akb.update_cli import add_update_parser
 from akb.vault import initialize
 
 
@@ -204,6 +205,7 @@ def parser() -> argparse.ArgumentParser:
         "status", help="Inspect the same live status snapshot headless (no GUI)"
     )
     add_json(tray_status)
+    add_update_parser(commands)
     commands.add_parser("mcp", help="Run the local permission-controlled MCP server over stdio")
 
     model = commands.add_parser("model", help="Download or verify a local Whisper model")
@@ -628,6 +630,10 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config, overrides=overrides)
         if args.command == "service":
             return service_command(config, args, overrides)
+        if args.command == "update":
+            from akb.update_cli import update_command
+
+            return update_command(config, args)
         if args.command == "tray":
             from akb.tray import tray_command
 

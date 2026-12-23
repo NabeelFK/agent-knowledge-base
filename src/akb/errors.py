@@ -28,7 +28,11 @@ DOWNLOAD_HELP = {
 
 
 class ProcessingError(AKBError):
-    def __init__(self, code: str, *, retryable: bool = False) -> None:
-        super().__init__(DOWNLOAD_HELP.get(code, code))
+    """A failed step. detail holds only AKB's own words, never the output of a tool."""
+
+    def __init__(self, code: str, *, retryable: bool = False, detail: str = "") -> None:
+        message = DOWNLOAD_HELP.get(code, code)
+        super().__init__(f"{message} Reported: {detail}." if detail else message)
         self.code = code
+        self.detail = detail
         self.retryable = retryable

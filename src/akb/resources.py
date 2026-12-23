@@ -7,6 +7,7 @@ import sqlite3
 from urllib.parse import urlsplit
 
 from akb.errors import AKBError
+from akb.intelligence.candidates import UNNAMED, resource_name
 from akb.records import assessment_sql, decisions, indexed_status
 from akb.storage import json_text, now, storable, upgraded
 
@@ -31,6 +32,12 @@ NAMED_TYPES = {
     "repository": "repository",
     "tool": "tool",
     "guide": "documentation",
+    "checklist": "documentation",
+    "playbook": "documentation",
+    "cheat sheet": "documentation",
+    "cheatsheet": "documentation",
+    "tutorial": "documentation",
+    "course": "documentation",
     "mcp server": "mcp-server",
 }
 FRAMEWORKS = {"swiftui", "react native", "react", "expo", "flutter", "tailwind"}
@@ -111,11 +118,33 @@ def linked_resource(url: str, evidence: list[dict]) -> dict:
     )
 
 
+def classify(name: str, references: list[dict], evidence: dict | None = None) -> tuple[str, str]:
+    """Return the type and name of a withheld resource from the wording that offers it.
+
+    Only stored source text decides. Wording that names several kinds of artifact changes nothing.
+    """
+    texts = {item["id"]: item["raw"] for item in (evidence or {}).get("text", [])}
+    names = set()
+    for ref in references:
+        quote = ref.get("quote")
+        if not quote and ref.get("length"):
+            quote = texts.get(ref["evidence_id"], "")[ref["offset"] :][: ref["length"]]
+        if quote:
+            names.add(resource_name(quote))
+    if len(names) > 1:
+        names.discard(UNNAMED)
+    if len(names) == 1:
+        name = names.pop()
+    return NAMED_TYPES.get(name.casefold(), "other"), name
+
+
 def found_resources(record: dict, evidence: dict | None) -> list[dict]:
     """Derive registry entries from one validated record."""
     source = record["source_id"]
     knowledge = record["knowledge"]
     found: list[dict] = []
+    # Types under the recorded names, so that a better classification retires no earlier entry.
+    recorded = set()
     imported = record.get("imported")
     if imported and imported["type"] and imported["kind"] != "url":
         found.append(
@@ -149,9 +178,13 @@ def found_resources(record: dict, evidence: dict | None) -> list[dict]:
         kind = NAMED_TYPES.get(name.casefold(), "other")
         access = item["availability"].replace("_", "-")
         keyword = item.get("keyword", "")
+        # The recorded name keeps the ID stable when a later version classifies the wording better.
+        identity = ("gated", source, kind, access, keyword.casefold())
+        recorded.add(kind)
+        kind, name = classify(name, quoted, evidence)
         found.append(
             entity(
-                ("gated", source, kind, access, keyword.casefold()),
+                identity,
                 kind,
                 name,
                 "gated",
@@ -186,8 +219,9 @@ def found_resources(record: dict, evidence: dict | None) -> list[dict]:
                     evidence=[{**ref, "quote": item["text"]} for ref in item["references"][:8]],
                 )
             )
+    recorded.update(item["type"] for item in found if item["availability"] != "gated")
     for kind, pattern in WITHHELD.items():
-        if kind in knowledge.get("missing", []) and not any(item["type"] == kind for item in found):
+        if kind in knowledge.get("missing", []) and kind not in recorded:
             if quote := mention(evidence, pattern):
                 found.append(
                     entity(
@@ -229,7 +263,7 @@ def register(conn: sqlite3.Connection, record: dict, evidence: dict | None = Non
         known = {
             row["resource_id"]: row
             for row in conn.execute(
-                "SELECT x.*, r.type, r.availability FROM resource_references x "
+                "SELECT x.*, r.type, r.name, r.availability FROM resource_references x "
                 "JOIN resources r ON r.id = x.resource_id WHERE source_id = ?",
                 (source,),
             )
@@ -238,14 +272,31 @@ def register(conn: sqlite3.Connection, record: dict, evidence: dict | None = Non
         kept = set()
         for item in found:
             if item["availability"] == "gated" and item["id"] not in known:
-                # A repeated extraction can recover or lose the keyword of the same invitation.
-                twins = [
-                    key
+                # A repeated extraction can recover or lose the keyword of the same invitation, and
+                # a newer version can classify it better. The same quoted line is the same offer.
+                free = {
+                    key: row
                     for key, row in known.items()
                     if row["availability"] == "gated"
-                    and (row["type"], row["access"]) == (item["type"], item["access"])
-                    and not (row["keyword"] and item["keyword"])
+                    and row["access"] == item["access"]
                     and key not in found_ids | kept
+                }
+                places = {(ref["evidence_id"], ref.get("offset")) for ref in item["evidence"]}
+                twins = [
+                    key
+                    for key, row in free.items()
+                    if (
+                        not (row["keyword"] and item["keyword"])
+                        or row["keyword"].casefold() == item["keyword"].casefold()
+                    )
+                    and any(
+                        (ref["evidence_id"], ref.get("offset")) in places
+                        for ref in json.loads(row["evidence"])
+                    )
+                ] or [
+                    key
+                    for key, row in free.items()
+                    if row["type"] == item["type"] and not (row["keyword"] and item["keyword"])
                 ]
                 if len(twins) == 1:
                     item["id"] = twins[0]
@@ -282,6 +333,14 @@ def synchronize(
             "UPDATE resources SET type = ?, name = ?, updated_at = ? WHERE id = ?",
             (item["type"], item["name"], stamp, key),
         )
+    elif item["availability"] == "gated" == stored["availability"] and any(
+        stored[name] != detected[name] for name in ("type", "name")
+    ):
+        # Detected values only. The user's own corrections are stored apart and still win.
+        conn.execute(
+            "UPDATE resources SET type = ?, name = ?, updated_at = ? WHERE id = ?",
+            (item["type"], item["name"], stamp, key),
+        )
     values = (item["access"], item["keyword"], item["url"], json_text(item["evidence"]))
     if old is None:
         conn.execute(
@@ -296,6 +355,50 @@ def synchronize(
             "UPDATE resource_references SET access = ?, keyword = ?, url = ?, evidence = ?, "
             "current = 1 WHERE resource_id = ? AND source_id = ?",
             (*values, key, source),
+        )
+
+
+def reclassifications(conn: sqlite3.Connection | None, load_evidence) -> list[dict]:
+    """List withheld resources whose stored wording supports another type than the recorded one.
+
+    load_evidence returns the stored evidence of one source, or None. Nothing is changed here.
+    """
+    if conn is None or not upgraded(conn):
+        return []
+    changes = []
+    rows = conn.execute(
+        "SELECT r.id, r.type, r.name, r.user_fields, x.source_id, x.evidence FROM resources r "
+        "JOIN resource_references x ON x.resource_id = r.id "
+        "WHERE r.availability = 'gated' AND x.current = 1 ORDER BY r.id"
+    )
+    for row in rows.fetchall():
+        references = json.loads(row["evidence"])
+        partial = any(not ref.get("quote") for ref in references)
+        evidence = load_evidence(row["source_id"]) if partial else None
+        kind, name = classify(row["name"], references, evidence)
+        if (kind, name) != (row["type"], row["name"]):
+            changes.append(
+                {
+                    "resource_id": row["id"],
+                    "source_id": row["source_id"],
+                    "from": row["type"],
+                    "to": kind,
+                    "from_name": row["name"],
+                    "to_name": name,
+                    "corrected_by_user": "type" in json.loads(row["user_fields"]),
+                }
+            )
+    return changes
+
+
+def reclassify(conn: sqlite3.Connection, changes: list[dict]) -> None:
+    """Store detected types and names. IDs, references, attachments and corrections stay."""
+    stamp = now()
+    with conn:
+        conn.executemany(
+            "UPDATE resources SET type = :to, name = :to_name, updated_at = :stamp "
+            "WHERE id = :resource_id AND availability = 'gated' AND type = :from",
+            [{**item, "stamp": stamp} for item in changes],
         )
 
 

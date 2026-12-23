@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 from http.client import HTTPException, HTTPSConnection
 
+from akb.connectivity import offline_error
 from akb.credentials import Secret, parse_telegram_token
 from akb.errors import RequestError
 
@@ -20,10 +21,13 @@ PAGE = 50
 
 
 class TelegramError(RequestError):
-    def __init__(self, code, *, temporary=False, retry_after=None):
+    def __init__(self, code, *, temporary=False, retry_after=None, answered=False, offline=False):
         super().__init__("Telegram could not complete the request.", code)
         self.temporary = temporary
         self.retry_after = retry_after
+        # Whether Telegram answered at all, and whether this computer had no connection.
+        self.answered = answered
+        self.offline = offline
 
 
 def require_enabled(config):
@@ -45,6 +49,13 @@ def live_request(method, path, body):
     # http.client uses the specified TLS host directly and does not follow redirects or proxies.
     connection = HTTPSConnection(HOST, timeout=NETWORK_TIMEOUT)
     try:
+        try:
+            connection.connect()
+        except (OSError, HTTPException) as error:
+            # Nothing was sent, so repeating the request cannot repeat its effect.
+            raise TelegramError(
+                "telegram_unreachable", temporary=True, offline=offline_error(error)
+            ) from None
         headers = {"Accept-Encoding": "identity"}
         if body is not None:
             headers["Content-Type"] = "application/json"
@@ -79,7 +90,7 @@ def envelope_rate_limit(envelope, header):
 
 def status_error(status, *, file=False):
     if status >= 500:
-        return TelegramError("telegram_unavailable", temporary=True)
+        return TelegramError("telegram_unavailable", temporary=True, answered=True)
     if status == 401:
         return TelegramError("telegram_authentication_failed")
     if status == 403 and not file:
@@ -236,13 +247,19 @@ class Client:
 
     def receipt(self, user_id, message_id, text=None):
         """Reply to one message. Without text, confirm acceptance; otherwise explain a failure."""
-        result = self._call(
-            "sendMessage",
+        self._send(
             {
                 "chat_id": user_id,
                 "text": text or "Received by AKB.",
                 "reply_parameters": {"message_id": message_id},
-            },
+            }
         )
+
+    def notice(self, user_id, text):
+        """Tell the paired owner something that answers no particular message."""
+        self._send({"chat_id": user_id, "text": text})
+
+    def _send(self, fields):
+        result = self._call("sendMessage", fields)
         if not isinstance(result, dict) or not positive_id(result.get("message_id")):
             raise TelegramError("telegram_invalid_receipt", temporary=True)

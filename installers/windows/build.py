@@ -1,6 +1,7 @@
 """Assemble an offline Windows installer from local, prebuilt inputs."""
 
 import argparse
+import base64
 import csv
 import hashlib
 import json
@@ -13,6 +14,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
+ZIP_START = b"PK\x03\x04"
 
 
 def digest(path):
@@ -22,6 +24,33 @@ def digest(path):
 
 def check(command, **kwargs):
     return subprocess.run([str(arg) for arg in command], check=True, **kwargs)
+
+
+def repoint_launchers(site):
+    """Let pip's launchers start the bundled Python, wherever AKB is installed.
+
+    pip writes the path of the Python that built the payload into each launcher. That Python is not
+    on the user's computer, or it is one without AKB.
+    """
+    target = rb"#!<launcher_dir>\..\..\..\python.exe"
+    changed = {}
+    for path in sorted((site / "bin").glob("*.exe")):
+        # A launcher is a program, then one #! line, then a ZIP archive.
+        program, mark, rest = path.read_bytes().rpartition(b"\n" + ZIP_START)
+        start = program.rfind(b"#!")
+        if not mark or start < 0:
+            raise ValueError(f"Unexpected launcher format: {path.name}")
+        data = program[:start] + target + mark + rest
+        path.write_bytes(data)
+        value = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+        changed[f"../../bin/{path.name}"] = [f"sha256={value}", str(len(data))]
+    for record in site.glob("*.dist-info/RECORD"):
+        with record.open(encoding="utf-8", newline="") as fp:
+            rows = [[r[0], *changed.pop(r[0], r[1:])] for r in csv.reader(fp)]
+        with record.open("w", encoding="utf-8", newline="") as fp:
+            csv.writer(fp).writerows(rows)
+    if changed:
+        raise ValueError("A launcher is missing from its package record.")
 
 
 def build(args):
@@ -65,6 +94,7 @@ def build(args):
         origin.unlink()
         with record.open("w", encoding="utf-8", newline="") as fp:
             csv.writer(fp).writerows(r for r in rows if r[0] != origin.relative_to(site).as_posix())
+    repoint_launchers(site)
     # Run before bundled .pth initializers, which can import packages before sitecustomize.
     (runtime / "Lib/site-packages/00-akb-settings.pth").write_text(
         "import sys; sys.dont_write_bytecode = True\n", encoding="ascii"
@@ -79,6 +109,11 @@ def build(args):
         ]
     )
     installed = check([python, "-m", "akb", "-V"], capture_output=True, text=True).stdout.strip()
+    for name in ("akb", "akb-mcp", "akb-tray"):
+        check([site / "bin" / f"{name}.exe", "--help"], cwd=output, capture_output=True)
+    launched = check([site / "bin/akb.exe", "-V"], cwd=output, capture_output=True, text=True)
+    if launched.stdout.strip() != installed:
+        raise ValueError("The bundled akb.exe does not start the bundled runtime.")
     if any(runtime.rglob("*.pyc")):
         raise ValueError("The embedded runtime wrote loose bytecode during verification.")
     version = installed.removeprefix("akb ")

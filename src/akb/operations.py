@@ -169,10 +169,11 @@ OPERATIONS = MappingProxyType(
             limit="results",
         ),
         "resources.get": op(
-            "Read registered resource metadata and source references.",
+            "Read registered resource metadata and source references, and on request the stored "
+            "text of a resource that AKB holds.",
             "resources.read knowledge.read evidence.read",
             "db.read workspace.read resources.read knowledge.read evidence.read",
-            "resource_id",
+            "resource_id content content_offset",
         ),
         "resources.register": op(
             "Store a resource URL and its manual source without fetching it.",

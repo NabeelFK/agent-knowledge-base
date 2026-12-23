@@ -428,6 +428,7 @@ SECTIONS = (
                 ),
             ),
             Field("tray.notifications", "Show tray notifications", "bool"),
+            Field("updates.automatic", "Check GitHub for new AKB releases", "bool"),
         ),
     ),
 )
@@ -791,6 +792,7 @@ def setup_summary_rows(config, draft, routes, discovery, config_file):
         "tray": [
             schedule[schedule_value],
             f"Tray notifications: {enabled(config.tray.notifications)}",
+            f"Automatic update checks: {enabled(config.updates.automatic)}",
         ],
     }
 
